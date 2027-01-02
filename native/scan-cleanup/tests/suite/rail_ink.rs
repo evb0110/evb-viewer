@@ -54,69 +54,69 @@ fn digit_at_rail(scale: usize, side: usize, text: bool) -> (Vec<u8>, BinaryImage
     (encode_gray(&sheet).unwrap(), authored)
 }
 
-#[test]
-fn digit_at_rail_survives_preview_and_export() {
+fn assert_digit_at_rail(scale: usize, sides: impl IntoIterator<Item = usize>) {
     let mut failed = Vec::new();
-    for scale in [1, 2, 4] {
-        for side in 0..4 {
-            for text in [false, true] {
-                let (input, authored) = digit_at_rail(scale, side, text);
-                for output_mode in [
-                    OutputMode::Bw,
-                    OutputMode::Grayscale,
-                    OutputMode::Mixed,
-                    OutputMode::Color,
-                ] {
-                    let options = CleanupOptions {
-                        dpi: (150 * scale) as f64,
-                        layout: LayoutMode::Single,
-                        output_mode,
-                        crop_content: false,
-                        match_page_size: false,
-                        margins_mm: None,
-                        ..CleanupOptions::default()
-                    };
-                    for final_render in [false, true] {
-                        let (_, outputs) = render_planes(RenderPlan {
-                            options: &options,
-                            source_page_index: 0,
-                            rasters: Rasters {
-                                input: &input,
-                                analysis: None,
-                                mask: None,
-                                background: None,
-                            },
-                            trusted_foreground_jbig2: false,
-                            analysis_dpi: None,
-                            document_prior: None,
-                            canvas_scope: CanvasScope::Page,
-                            document_canvas: None,
-                            pdf_page: None,
-                            ink: None,
-                            final_render,
-                            outputs: vec![],
+    for side in sides {
+        for text in [false, true] {
+            let (input, authored) = digit_at_rail(scale, side, text);
+            for output_mode in [
+                OutputMode::Bw,
+                OutputMode::Grayscale,
+                OutputMode::Mixed,
+                OutputMode::Color,
+            ] {
+                let options = CleanupOptions {
+                    dpi: (150 * scale) as f64,
+                    layout: LayoutMode::Single,
+                    output_mode,
+                    crop_content: false,
+                    match_page_size: false,
+                    margins_mm: None,
+                    ..CleanupOptions::default()
+                };
+                for final_render in [false, true] {
+                    let (_, outputs) = render_planes(RenderPlan {
+                        options: &options,
+                        source_page_index: 0,
+                        rasters: Rasters {
+                            input: &input,
+                            analysis: None,
+                            mask: None,
+                            background: None,
+                        },
+                        trusted_foreground_jbig2: false,
+                        analysis_dpi: None,
+                        document_prior: None,
+                        canvas_scope: CanvasScope::Page,
+                        document_canvas: None,
+                        pdf_page: None,
+                        ink: None,
+                        final_render,
+                        outputs: vec![],
+                    })
+                    .unwrap();
+                    let output = &outputs[0];
+                    let transform: Affine =
+                        serde_json::from_value(output.metadata["forwardTransform"].clone())
+                            .unwrap();
+                    let image = decode_gray(&output.planes["path"], 32_000_000, 8000).unwrap();
+                    eprintln!(
+                        "{} dpi, edge {side}, text {text}, {output_mode:?}, final {final_render}",
+                        options.dpi
+                    );
+                    if std::panic::catch_unwind(|| {
+                        assert_authored_pixels(&authored, |x, y| {
+                            let p = transform.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                            p.x >= 0.
+                                && p.y >= 0.
+                                && p.x < image.width() as f64
+                                && p.y < image.height() as f64
+                                && image.get(p.x as usize, p.y as usize) < 200
                         })
-                        .unwrap();
-                        let output = &outputs[0];
-                        let transform: Affine =
-                            serde_json::from_value(output.metadata["forwardTransform"].clone())
-                                .unwrap();
-                        let image = decode_gray(&output.planes["path"], 32_000_000, 8000).unwrap();
-                        eprintln!("{} dpi, edge {side}, text {text}, {output_mode:?}, final {final_render}",options.dpi);
-                        if std::panic::catch_unwind(|| {
-                            assert_authored_pixels(&authored, |x, y| {
-                                let p = transform.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
-                                p.x >= 0.
-                                    && p.y >= 0.
-                                    && p.x < image.width() as f64
-                                    && p.y < image.height() as f64
-                                    && image.get(p.x as usize, p.y as usize) < 200
-                            })
-                        })
-                        .is_err()
-                        {
-                            failed.push((scale, side, text, output_mode, final_render));
-                        }
+                    })
+                    .is_err()
+                    {
+                        failed.push((scale, side, text, output_mode, final_render));
                     }
                 }
             }
@@ -127,4 +127,34 @@ fn digit_at_rail_survives_preview_and_export() {
         "lost ink in {} cases: {failed:?}",
         failed.len()
     );
+}
+
+#[test]
+fn digit_at_rail_survives_preview_and_export_150dpi() {
+    assert_digit_at_rail(1, 0..4);
+}
+
+#[test]
+fn digit_at_rail_survives_preview_and_export_300dpi() {
+    assert_digit_at_rail(2, 0..4);
+}
+
+#[test]
+fn digit_at_rail_survives_preview_and_export_600dpi_left() {
+    assert_digit_at_rail(4, [0]);
+}
+
+#[test]
+fn digit_at_rail_survives_preview_and_export_600dpi_right() {
+    assert_digit_at_rail(4, [1]);
+}
+
+#[test]
+fn digit_at_rail_survives_preview_and_export_600dpi_top() {
+    assert_digit_at_rail(4, [2]);
+}
+
+#[test]
+fn digit_at_rail_survives_preview_and_export_600dpi_bottom() {
+    assert_digit_at_rail(4, [3]);
 }

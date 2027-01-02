@@ -535,16 +535,17 @@ impl Rig {
     }
 }
 
-#[gpui::test]
-fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
+fn first_frame_rig(cx: &mut TestAppContext) -> Rig {
     cx.executor().allow_parking();
-    let root = crate::store::testing::scratch("first-frame");
-    let mut rig = Rig::new(root.clone(), cx);
+    Rig::new(crate::store::testing::scratch("first-frame"), cx)
+}
+
+fn check_first_frame_actions(rig: &mut Rig, widths: &[f32]) {
     let (pdf, djvu, scan) = (rig.pdf.clone(), rig.djvu.clone(), rig.scan.clone());
     let sidebar = Action::Reader(Command::ToggleSidebar);
     let review = Action::Reader(Command::ToggleTextReview);
 
-    for width in WIDTHS {
+    for &width in widths {
         rig.check("resize", |rig| rig.resize(width));
         for (name, action) in [
             ("split right", Action::SplitRight),
@@ -601,7 +602,33 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
         }
         rig.show(&pdf);
     }
+}
 
+#[gpui::test]
+fn first_frame_actions_at_narrow_widths(cx: &mut TestAppContext) {
+    let mut rig = first_frame_rig(cx);
+    let mid = WIDTHS.len() / 2;
+    check_first_frame_actions(&mut rig, &WIDTHS[..mid]);
+    rig.finish();
+}
+
+#[gpui::test]
+fn first_frame_actions_at_wide_widths(cx: &mut TestAppContext) {
+    let mut rig = first_frame_rig(cx);
+    let mid = WIDTHS.len() / 2;
+    rig.resize(WIDTHS[mid - 1]);
+    rig.settle();
+    check_first_frame_actions(&mut rig, &WIDTHS[mid..]);
+    rig.finish();
+}
+
+#[gpui::test]
+fn first_frame_pdf_panel_sweeps(cx: &mut TestAppContext) {
+    let mut rig = first_frame_rig(cx);
+    let sidebar = Action::Reader(Command::ToggleSidebar);
+    let review = Action::Reader(Command::ToggleTextReview);
+    rig.resize(*WIDTHS.last().unwrap());
+    rig.settle();
     rig.sweep("a PDF");
     rig.viewer_action(sidebar);
     rig.sweep("the sidebar");
@@ -613,6 +640,15 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     rig.run(Action::ToggleAssistant);
     rig.sweep("the assistant");
     rig.run(Action::ToggleAssistant);
+    rig.finish();
+}
+
+#[gpui::test]
+fn first_frame_split_and_fullscreen_sweeps(cx: &mut TestAppContext) {
+    let mut rig = first_frame_rig(cx);
+    let sidebar = Action::Reader(Command::ToggleSidebar);
+    rig.resize(480.);
+    rig.settle();
     rig.run(Action::SplitRight);
     rig.sweep("a split");
     rig.resize(1400.);
@@ -633,7 +669,14 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     });
     rig.viewer_action(sidebar);
     rig.close_front();
+    rig.finish();
+}
 
+#[gpui::test]
+fn first_frame_djvu_and_scan_sweeps(cx: &mut TestAppContext) {
+    let mut rig = first_frame_rig(cx);
+    let (djvu, scan) = (rig.djvu.clone(), rig.scan.clone());
+    let sidebar = Action::Reader(Command::ToggleSidebar);
     rig.show(&djvu);
     rig.sweep("a DjVu file");
     rig.viewer_action(sidebar);
@@ -643,6 +686,14 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     rig.viewer_action(Action::Reader(Command::ScanCleanup));
     rig.sweep("scan cleanup");
     rig.viewer_action(Action::Reader(Command::ScanCleanup));
+    rig.finish();
+}
+
+#[gpui::test]
+fn first_frame_tool_page_sweeps(cx: &mut TestAppContext) {
+    let mut rig = first_frame_rig(cx);
+    rig.resize(480.);
+    rig.settle();
     rig.run(Action::NewTab);
     rig.sweep("Start");
     rig.viewer_action(Action::Reader(Command::Settings));
@@ -654,8 +705,14 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     rig.run(Action::TaskManager);
     rig.sweep("Task Manager");
     rig.close_front();
-    rig.show(&pdf);
+    rig.finish();
+}
 
+#[gpui::test]
+fn first_frame_preferences_saving_and_edit(cx: &mut TestAppContext) {
+    let mut rig = first_frame_rig(cx);
+    let pdf = rig.pdf.clone();
+    let sidebar = Action::Reader(Command::ToggleSidebar);
     let shared = rig.view.read(|cx| {
         rig.handle.read(cx).unwrap().tabs[&pdf]
             .read(cx)

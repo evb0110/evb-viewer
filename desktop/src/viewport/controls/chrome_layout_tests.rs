@@ -251,14 +251,22 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn settled_chrome_controls_fit() {
+fn chrome_fit_app() -> TestAppContext {
     let mut app = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,
         crate::field::test_text_system(),
     );
     app.executor().allow_parking();
+    app
+}
+
+fn check_chrome_locales(
+    scales: &[f32],
+    check_font_and_labels: bool,
+    mut include_locale: impl FnMut(&str) -> bool,
+) {
+    let mut app = chrome_fit_app();
     let (dir, view, cx) = editable_tab("chrome-fit", &mut app);
     let handle = cx.update(|window, cx| {
         crate::application::update::test_support::install_mock(
@@ -269,62 +277,65 @@ fn settled_chrome_controls_fit() {
         window.replace_root(cx, |_, _| Bars(view.clone()));
         window.window_handle()
     });
-    // The default GPUI test platform uses NoopTextSystem. Check that this
-    // window actually has the embedded font and proportional glyph advances.
-    cx.update(|window, cx| {
-        let style = gpui::TextStyle {
-            font_family: crate::ui::FONT.into(),
-            ..Default::default()
-        };
-        assert!(
-            cx.text_system()
-                .all_font_names()
-                .iter()
-                .any(|font| font == crate::ui::FONT)
-        );
-        let measure = |value: &'static str| {
-            window
-                .text_system()
-                .shape_line(value.into(), px(13.), &[style.to_run(value.len())], None)
-                .width
-        };
-        assert!(measure("WWWW") > measure("iiii"));
-    });
-    // The last label ZZ is narrower than WW. Measure the rendered glyphs
-    // with the embedded font, including the separately painted ordinal.
-    cx.simulate_window_resize(handle, size(px(1600.), px(800.)));
-    cx.update(|window, cx| {
-        view.update(cx, |viewer, _| {
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages.resize(52, PAGE);
-            doc.labels = PageLabels::from_ranges(
-                &[LabelRange {
-                    start_page: 1,
-                    style: Some("A".into()),
-                    prefix: String::new(),
-                    start_number: 1,
-                }],
-                52,
+    if check_font_and_labels {
+        // The default GPUI test platform uses NoopTextSystem. Check that this
+        // window actually has the embedded font and proportional glyph advances.
+        cx.update(|window, cx| {
+            let style = gpui::TextStyle {
+                font_family: crate::ui::FONT.into(),
+                ..Default::default()
+            };
+            assert!(
+                cx.text_system()
+                    .all_font_names()
+                    .iter()
+                    .any(|font| font == crate::ui::FONT)
             );
-            viewer.page = 49;
+            let measure = |value: &'static str| {
+                window
+                    .text_system()
+                    .shape_line(value.into(), px(13.), &[style.to_run(value.len())], None)
+                    .width
+            };
+            assert!(measure("WWWW") > measure("iiii"));
         });
-        window.draw(cx).clear(cx);
-        let layout = &cx.global::<TextLayouts>().0["page-label-text"].1;
-        assert_eq!(layout.text(), "WW");
-        assert!(
-            layout.line_layouts()[0].unwrapped_layout.width <= layout.bounds().size.width + px(0.5)
-        );
-    });
-    let ww_slot = cx.debug_bounds("page-current-slot").unwrap();
-    cx.update(|window, cx| {
-        view.update(cx, |viewer, _| viewer.page = 52);
-        window.draw(cx).clear(cx);
-        assert_eq!(
-            cx.global::<TextLayouts>().0["page-label-text"].1.text(),
-            "ZZ"
-        );
-    });
-    assert_eq!(ww_slot, cx.debug_bounds("page-current-slot").unwrap());
+        // The last label ZZ is narrower than WW. Measure the rendered glyphs
+        // with the embedded font, including the separately painted ordinal.
+        cx.simulate_window_resize(handle, size(px(1600.), px(800.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages.resize(52, PAGE);
+                doc.labels = PageLabels::from_ranges(
+                    &[LabelRange {
+                        start_page: 1,
+                        style: Some("A".into()),
+                        prefix: String::new(),
+                        start_number: 1,
+                    }],
+                    52,
+                );
+                viewer.page = 49;
+            });
+            window.draw(cx).clear(cx);
+            let layout = &cx.global::<TextLayouts>().0["page-label-text"].1;
+            assert_eq!(layout.text(), "WW");
+            assert!(
+                layout.line_layouts()[0].unwrapped_layout.width
+                    <= layout.bounds().size.width + px(0.5)
+            );
+        });
+        let ww_slot = cx.debug_bounds("page-current-slot").unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| viewer.page = 52);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                cx.global::<TextLayouts>().0["page-label-text"].1.text(),
+                "ZZ"
+            );
+        });
+        assert_eq!(ww_slot, cx.debug_bounds("page-current-slot").unwrap());
+    }
     let original = cx.read(|cx| view.read(cx).edit_snapshot().unwrap().1);
     let mut dirty = original.clone();
     let mut note = NoteDraft::sticky(0, PAGE, [50., 50.], "#ffd400").unwrap();
@@ -341,8 +352,14 @@ fn settled_chrome_controls_fit() {
     );
     let mut failures = Failures::new();
     for (language, &(locale, _)) in LANGUAGES.iter().enumerate() {
+        if !include_locale(locale) {
+            continue;
+        }
         let strings = Strings::new(language);
-        for scale in [0.9, 1.0, 1.1, 1.25] {
+        let max_zoom = strings
+            .text("scanCleanup.preview.zoomValue")
+            .replace("{zoom}", "6400");
+        for &scale in scales {
             // Sweep every width at each scale in English. In other locales,
             // exercise every transition at 100% and the constrained side of
             // every transition at the other scales.
@@ -378,6 +395,25 @@ fn settled_chrome_controls_fit() {
                 active.strings = strings.clone();
                 active.set_scale_override_for_test(Some(scale));
             });
+            let (zoom_width, stress_ordinal_width, plain_ordinal_width) = cx.update(|window, _| {
+                let style = gpui::TextStyle {
+                    font_family: crate::ui::FONT.into(),
+                    font_features: crate::ui::tabular_digits(),
+                    ..Default::default()
+                };
+                let measure = |value: &str| {
+                    window
+                        .text_system()
+                        .shape_line(
+                            value.to_owned().into(),
+                            px(tokens::TEXT_SIZE_BODY * scale),
+                            &[style.to_run(value.len())],
+                            None,
+                        )
+                        .width
+                };
+                (measure(&max_zoom), measure(" (12344)"), measure(" (1)"))
+            });
             let cases = widths.into_iter().map(|width| (width, true)).chain(
                 [480, 600, 660, 960, 1120, 1200, 1360, 1440, 1513, 1600, 1920]
                     .into_iter()
@@ -385,6 +421,11 @@ fn settled_chrome_controls_fit() {
             );
             for (width, stress) in cases {
                 let page = if stress { 12344 } else { 1 };
+                let ordinal_width = if stress {
+                    stress_ordinal_width
+                } else {
+                    plain_ordinal_width
+                };
                 cx.simulate_window_resize(handle, size(px(width as f32), px(800.)));
                 let (mut buttons, sidebar) = cx.update(|window, cx| {
                     cx.global_mut::<Settings>().active.assistant = stress;
@@ -474,28 +515,6 @@ fn settled_chrome_controls_fit() {
                 let ordinal = cx.debug_bounds("page-ordinal-text");
                 let label = cx.debug_bounds("page-label-text");
                 let current = cx.debug_bounds("page-current-slot");
-                let max_zoom = strings
-                    .text("scanCleanup.preview.zoomValue")
-                    .replace("{zoom}", "6400");
-                let (zoom_width, ordinal_width) = cx.update(|window, _| {
-                    let style = gpui::TextStyle {
-                        font_family: crate::ui::FONT.into(),
-                        font_features: crate::ui::tabular_digits(),
-                        ..Default::default()
-                    };
-                    let measure = |value: &str| {
-                        window
-                            .text_system()
-                            .shape_line(
-                                value.to_owned().into(),
-                                px(tokens::TEXT_SIZE_BODY * scale),
-                                &[style.to_run(value.len())],
-                                None,
-                            )
-                            .width
-                    };
-                    (measure(&max_zoom), measure(&format!(" ({page})")))
-                });
                 assert!(
                     zoom_width <= zoom.size.width - px(12. * scale),
                     "{case}: zoom"
@@ -586,6 +605,63 @@ fn settled_chrome_controls_fit() {
     cx.update(|_, cx| {
         cx.remove_global::<TextLayouts>();
     });
+    assert!(failures.is_empty(), "{failures:#?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn check_non_english_chrome_group(group: usize) {
+    let mut non_english = 0usize;
+    check_chrome_locales(&[0.9, 1.0, 1.1, 1.25], false, |locale| {
+        if locale == "en" {
+            return false;
+        }
+        let index = non_english;
+        non_english += 1;
+        index % 4 == group
+    });
+}
+
+#[test]
+fn settled_chrome_controls_fit_english_small_scales() {
+    check_chrome_locales(&[0.9, 1.0], true, |locale| locale == "en");
+}
+
+#[test]
+fn settled_chrome_controls_fit_english_large_scales() {
+    check_chrome_locales(&[1.1, 1.25], false, |locale| locale == "en");
+}
+
+#[test]
+fn settled_chrome_controls_fit_locales_group_0() {
+    check_non_english_chrome_group(0);
+}
+
+#[test]
+fn settled_chrome_controls_fit_locales_group_1() {
+    check_non_english_chrome_group(1);
+}
+
+#[test]
+fn settled_chrome_controls_fit_locales_group_2() {
+    check_non_english_chrome_group(2);
+}
+
+#[test]
+fn settled_chrome_controls_fit_locales_group_3() {
+    check_non_english_chrome_group(3);
+}
+
+#[test]
+fn settled_chrome_detail_bars_and_tab_strip_fit() {
+    let mut app = chrome_fit_app();
+    let (dir, view, cx) = editable_tab("chrome-fit", &mut app);
+    cx.update(|_, cx| {
+        crate::application::update::test_support::install_mock(
+            crate::application::update::StateSummary::Idle,
+            cx,
+        );
+    });
+    let mut failures = Failures::new();
     check_detail_bars(&view, cx, &mut failures);
     assert!(failures.is_empty(), "{failures:#?}");
     check_tab_strip(&mut app, &dir);
