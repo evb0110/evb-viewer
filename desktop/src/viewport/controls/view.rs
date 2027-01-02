@@ -3624,16 +3624,14 @@ impl Viewer {
                     now_ms,
                     strings,
                 );
-                let progress =
-                    entry
-                        .stopped_at()
-                        .filter(|_| !entry.unavailable())
-                        .map(|(page, total)| {
-                            strings
-                                .text("scanCleanup.preview.page")
-                                .replace("{page}", &strings.format_uint(page as u64))
-                                .replace("{total}", &strings.format_uint(total as u64))
-                        });
+                let progress = session::opening_page(entry, cx)
+                    .filter(|_| !entry.unavailable())
+                    .map(|(page, total)| {
+                        strings
+                            .text("scanCleanup.preview.page")
+                            .replace("{page}", &strings.format_uint(page as u64))
+                            .replace("{total}", &strings.format_uint(total as u64))
+                    });
                 let details: Vec<_> = compact_table
                     .then(|| opened.clone())
                     .into_iter()
@@ -4585,7 +4583,9 @@ mod tests {
             assert!(recent.remember(path, &fact, view).unwrap());
         }
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            let mut settings = Settings::load(None);
+            settings.active.remember_view = true;
+            cx.set_global(settings);
             crate::ui::install(cx);
             crate::field::install(cx);
             application::install_test_workspace(cx);
@@ -4623,6 +4623,16 @@ mod tests {
                 );
             }
         }
+
+        // A file opens on its first page with the setting off, so no row names another one.
+        cx.simulate_window_resize(handle, gpui::size(px(1280.), px(800.)));
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.remember_view = false;
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("recent-row-0").is_some());
+        assert!(cx.debug_bounds("recent-details-0").is_none());
     }
 
     /// The column headings keep their place while the rows move under them, with the rail beside the

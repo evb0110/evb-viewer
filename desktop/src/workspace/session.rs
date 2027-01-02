@@ -12,8 +12,8 @@ pub(crate) mod memory;
 pub(crate) mod tests;
 pub use history::{
     RecentLoad, clear_recent, has_gone_recent, open_recent, open_recent_in_new_tab, opened_file,
-    reading_view, reading_views, recent_entries, recent_files, recent_load, remember_view,
-    remove_gone_recent, remove_recent, restore_removed_recent, retry_recent,
+    opening_page, reading_view, reading_views, recent_entries, recent_files, recent_load,
+    remember_view, remove_gone_recent, remove_recent, restore_removed_recent, retry_recent,
 };
 pub(crate) use memory::{
     maybe_release_on_low_available, release_memory_manual, start_memory_pressure_watcher,
