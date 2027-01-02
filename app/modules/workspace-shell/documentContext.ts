@@ -1,4 +1,5 @@
 import { useTextReview } from '@app/modules/workspace-shell/composables/useTextReview';
+import type { IPageIdentityDelta } from '@contracts/electronApiPageOps';
 import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import type { InjectionKey } from 'vue';
 import { createWorkspaceDocumentRecovery } from '@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery';
@@ -97,10 +98,21 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
     // Save and annotation failures reach the user through this surface; an
     // open's failure is told by the tab's document session.
     const failure = useWorkspaceFailureSurface();
+    const textReview = useTextReview(computed(() => controller.snapshot.value.identity.documentInstanceId));
+    const mapPageIdentity = (delta: IPageIdentityDelta, checkpoint?: string) => {
+        views.mapPageIdentity(delta);
+        textReview.mapPageIdentity(delta, checkpoint);
+    };
     const file = useWorkspaceFileLifecycleController({
         documentAnnotations: () => pdfDocumentAnnotations,
-        mapPageIdentity: views.mapPageIdentity,
-        prepareHistoryRevisionSwap: (revision, delta) => prepareDocumentViewsForHistorySwap(views, totalPages.value, revision, delta),
+        mapPageIdentity,
+        prepareHistoryRevisionSwap: (revision, delta, checkpoint) =>
+            prepareDocumentViewsForHistorySwap(
+                { viewPorts: views.viewPorts, mapPageIdentity: (nextDelta) => mapPageIdentity(nextDelta, checkpoint) },
+                totalPages.value,
+                revision,
+                delta,
+            ),
         createViewerLifecycleHooks: () => [createReadingViewLifecycleHooks(controller)],
         // The opens the document starts itself (a converted DjVu, a moved
         // tab's restore) are of documents with one view at most.
@@ -225,7 +237,6 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         metadata,
         reportFailure: reportRecoveryFailure,
     });
-    const textReview = useTextReview(computed(() => controller.snapshot.value.identity.documentInstanceId));
     const hasSaveableUnsavedChanges = computed(
         () =>
             pdfViewerRef.value?.hasCanonicalAnnotationChanges?.() === true ||
