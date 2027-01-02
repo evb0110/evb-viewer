@@ -3327,10 +3327,14 @@ impl Viewer {
     }
 
     fn jump(&mut self, page: usize) {
+        let before = self.page;
         self.clear_quiet();
         self.wheel.fence(&mut self.scroll);
         self.scroll_dir.1 = if page == self.pages().len() { -1 } else { 0 };
         self.position_page(page);
+        if self.page != before {
+            self.quiet.turn();
+        }
     }
 
     /// Shared placement for commands, layout and paged wheel turns. Only
@@ -3560,6 +3564,7 @@ impl Viewer {
         if let Some(page) = if forward { next } else { previous } {
             self.entry.clear();
             self.position_page(page);
+            self.quiet.turn();
         }
     }
 
@@ -6896,6 +6901,7 @@ impl Render for Viewer {
                             entity.update(cx, |viewer, cx| {
                                 viewer.page_hitbox = Some(page);
                                 viewer.scroll_selection(bounds, window);
+                                viewer.quiet.fullscreen = crate::shell::fullscreen(window);
                                 let mut frame = viewer.prepare(
                                     bounds,
                                     scale_factor,

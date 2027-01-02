@@ -154,8 +154,8 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
             .unwrap()
             .import_metadata(crate::history::metadata::Metadata {
                 bookmarks: Some(vec![
-                    serde_json::json!({"title": "Delta", "pageIndex": 100}),
-                    serde_json::json!({"title": "Delta ".repeat(40), "pageIndex": 350}),
+                    serde_json::json!({"title": "Chapter one", "pageIndex": 100}),
+                    serde_json::json!({"title": "Delta ".repeat(80), "pageIndex": 350}),
                 ]),
                 ..Default::default()
             });
@@ -228,7 +228,17 @@ fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
             printed.push(number);
         }
     }
-    let (short, widest) = (cards[0].0.size.width, cards.last().unwrap().0.size.width);
+    let (first, largest) = (cards[0].0.size, cards.last().unwrap().0.size);
+    assert!(
+        first.height < px(3. * tokens::CONTROL_LINE_HEIGHT_SM),
+        "short multi-word title stays one line: {first:?}"
+    );
+    assert!(
+        largest.height >= px(3. * tokens::CONTROL_LINE_HEIGHT_SM)
+            && largest.height < px(4. * tokens::CONTROL_LINE_HEIGHT_SM),
+        "number and two lines of title: {largest:?}"
+    );
+    let (short, widest) = (first.width, largest.width);
     assert!(
         short < px(200.) && widest > short * 2.,
         "{short:?} {widest:?}"

@@ -41,6 +41,7 @@ pub(super) struct Quiet {
     moves: VecDeque<(Instant, f64)>,
     /// Scroll position `(left, top)` and content height of the last frame.
     last: (f64, f64, f64),
+    pub(super) fullscreen: bool,
     pub(super) scrolled: bool,
     pub(super) moved: Option<Instant>,
     /// The last frame of a fast motion.
@@ -50,8 +51,9 @@ pub(super) struct Quiet {
     pub(super) passing: bool,
     /// Missing pages show bare sheets.
     pub(super) on: bool,
-    /// When the motion last kept the page-number overlay alive.
-    pub(super) card: Option<Instant>,
+    /// When the motion last kept the page-number overlay alive (`Some(None)` waits
+    /// for the frame that reveals a full-screen turn).
+    pub(super) card: Option<Option<Instant>>,
     /// Opacity of the page-number overlay. It runs both ways and evenly, as a curve would jump at its start.
     level: f32,
     stepped: Option<Instant>,
@@ -72,6 +74,12 @@ pub(super) struct Strip {
 impl Quiet {
     pub(super) fn moving(&self, now: Instant) -> bool {
         self.moved.is_some_and(|at| now.duration_since(at) < MOVING)
+    }
+
+    pub(super) fn turn(&mut self) {
+        if self.fullscreen {
+            self.card = Some(None);
+        }
     }
 
     /// Notes where the view is in this frame.
@@ -106,8 +114,8 @@ impl Quiet {
             self.hurried = Some(now);
         }
         if self.moves.iter().map(|(_, d)| *d).sum::<f64>().abs() >= card {
-            self.card = Some(now);
-        } else if self.card.is_some_and(|t| age(t) >= REST) {
+            self.card = Some(Some(now));
+        } else if self.card.flatten().is_some_and(|t| age(t) >= REST) {
             self.card = None;
         }
         self.passing = self.on && step > 0.5 && speed >= PASSING;
@@ -116,7 +124,10 @@ impl Quiet {
 
 impl Viewer {
     pub(super) fn clear_quiet(&mut self) {
-        self.quiet = Quiet::default();
+        self.quiet = Quiet {
+            fullscreen: self.quiet.fullscreen,
+            ..Quiet::default()
+        };
     }
 
     fn next_pages_ready(&self) -> bool {
@@ -159,8 +170,17 @@ impl Viewer {
         // A real page-turn hold and the fast-scroll overlay are mutually exclusive:
         // never paint the moving page number over a held old page.
         if frame.held {
+            let pending = self.quiet.card == Some(None)
+                && self.quiet.fullscreen
+                && self.zoom_hold_before().is_none();
             self.clear_quiet();
+            if pending {
+                self.quiet.card = Some(None);
+            }
             return;
+        }
+        if self.quiet.card == Some(None) {
+            self.quiet.card = self.quiet.fullscreen.then_some(Some(now));
         }
         // A slow frame lengthens a fade. It does not make it jump.
         let elapsed = (self.quiet.stepped.replace(now))
@@ -213,7 +233,7 @@ impl Strip {
         // The card stands in the middle of what is seen of a wide page.
         let left = self.edges.0.max(area.left());
         let right = self.edges.1.min(area.right());
-        let max = ((right - left) * 0.8).min(px(720.0 * scale));
+        let max = (right - left - px(28.0 * scale)).max(px(0.));
         let (pad, line) = (px(6.0 * scale), px(tokens::CONTROL_LINE_HEIGHT_SM * scale));
         #[cfg(test)]
         let number =
@@ -248,12 +268,21 @@ impl Strip {
                     .child(number),
             )
             // A row of its own keeps a right-to-left title from reordering the page fraction.
-            .children(
-                self.title
-                    .map(|title| div().text_center().truncate().child(title)),
-            )
+            .children(self.title.map(|title| {
+                div()
+                    .max_w_full()
+                    .min_w_0()
+                    .text_center()
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(title)
+            }))
             .into_any_element();
-        *room = card.layout_as_root(AvailableSpace::min_size(), window, cx);
+        *room = card.layout_as_root(
+            gpui::size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+            window,
+            cx,
+        );
         // The number's row is in the middle, with and without a title below it.
         let origin = point(
             (left + right - room.width) / 2.0,
@@ -3199,6 +3228,318 @@ mod tests {
                 assert!(viewer.quiet.moving(cx.background_executor().now()));
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn fullscreen_turn_shows_one_card_stays_across_quick_turns_and_stops_after_fade(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("fs-card-turns", cx);
+        let mut generation = 1000;
+        let rtl = "פרק ארוך ".repeat(40);
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            book(viewer, 30, &mut generation, cx);
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .edits
+                .as_mut()
+                .unwrap()
+                .import_metadata(crate::history::metadata::Metadata {
+                    bookmarks: Some(vec![serde_json::json!({
+                        "title": rtl.trim(),
+                        "pageIndex": 1,
+                    })]),
+                    ..Default::default()
+                });
+            viewer.prepare_chapter(cx);
+        });
+        cx.run_until_parked();
+        warm_pages(&view, &(1..=10).collect::<Vec<_>>(), 1, &mut generation, cx);
+        warm_pages(&view, &[30], 1, &mut generation, cx);
+        let draw_once = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |_, cx| cx.notify());
+                window.draw(cx).clear(cx);
+            });
+        };
+        let drain_frames = |cx: &mut VisualTestContext| {
+            let mut frames = 0;
+            for _ in 0..120 {
+                cx.executor().advance_clock(TICK);
+                let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+                if asked == 0 {
+                    break;
+                }
+                frames += 1;
+            }
+            frames
+        };
+        // Outside full screen: single turn, five quick turns, and jump never raise the card.
+        view.update(cx, |viewer, _| viewer.turn(true));
+        draw_once(cx);
+        assert!(cx.read(|cx| view.read(cx).quiet.card.is_none()));
+        for _ in 0..5 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            view.update(cx, |viewer, _| viewer.turn(true));
+            draw_once(cx);
+            assert!(cx.read(|cx| view.read(cx).quiet.card.is_none()));
+        }
+        view.update(cx, |viewer, _| viewer.jump(1));
+        draw_once(cx);
+        assert!(cx.read(|cx| view.read(cx).quiet.card.is_none()));
+
+        // Enter full screen at rest: no card, no endless frames.
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.dark = true;
+            window.toggle_fullscreen();
+            assert!(crate::shell::fullscreen(window));
+        });
+        draw_once(cx);
+        assert!(
+            drain_frames(cx) <= 1,
+            "entering full screen settles without endless frames"
+        );
+        assert!(cx.read(|cx| view.read(cx).quiet.card.is_none()));
+
+        // Single turn in full screen: card rises once, shows RTL bookmark + page number, fades once, stops.
+        view.update(cx, |viewer, _| viewer.turn(true));
+        draw_once(cx);
+        assert!(cx.read(|cx| view.read(cx).quiet.card.is_some()));
+        let mut levels = Vec::new();
+        let mut saw_rtl = false;
+        for _ in 0..100 {
+            let frame = tick(&view, 0.0, cx);
+            if let Some(strip) = &frame.strip {
+                assert_eq!(strip.number.to_string(), "2 / 30");
+                saw_rtl |= strip.title.as_deref() == Some(rtl.trim());
+            }
+            levels.push(frame.strip.as_ref().map_or(0.0, |s| s.opacity));
+        }
+        let changes = |f: fn(f32, f32) -> bool| levels.windows(2).filter(|w| f(w[0], w[1])).count();
+        assert!(
+            saw_rtl,
+            "RTL bookmark title must appear on the full-screen card"
+        );
+        assert_eq!(changes(|a, b| a == 1.0 && b < 1.0), 1, "{levels:?}");
+        assert_eq!(levels.last(), Some(&0.0));
+        // Consume the animation frame requested while the card was visible; after it
+        // paints the faded-out state, no further frames may be requested.
+        let _ = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            drain_frames(cx),
+            0,
+            "card must not keep asking for frames after fading"
+        );
+
+        // Five quick turns in full screen: one card that stays, one fade.
+        let mut quick_levels = vec![0.0];
+        let mut quick_pages = Vec::new();
+        for _ in 0..5 {
+            view.update(cx, |viewer, _| viewer.turn(true));
+            for _ in 0..6 {
+                let frame = tick(&view, 0.0, cx);
+                if let Some(strip) = &frame.strip {
+                    quick_pages.push(strip.number.to_string());
+                }
+                quick_levels.push(frame.strip.as_ref().map_or(0.0, |s| s.opacity));
+            }
+        }
+        for _ in 0..95 {
+            let frame = tick(&view, 0.0, cx);
+            quick_levels.push(frame.strip.as_ref().map_or(0.0, |s| s.opacity));
+        }
+        let q_changes =
+            |f: fn(f32, f32) -> bool| quick_levels.windows(2).filter(|w| f(w[0], w[1])).count();
+        assert_eq!(q_changes(|a, b| a == 0.0 && b > 0.0), 1, "{quick_levels:?}");
+        assert_eq!(q_changes(|a, b| a == 1.0 && b < 1.0), 1, "{quick_levels:?}");
+        assert_eq!(quick_levels.last(), Some(&0.0));
+        quick_pages.dedup();
+        assert_eq!(
+            quick_pages,
+            ["3 / 30", "4 / 30", "5 / 30", "6 / 30", "7 / 30"]
+        );
+
+        // Jump to last page raises card; turning past last page or jumping to same page does not.
+        view.update(cx, |viewer, _| viewer.jump(30));
+        assert_eq!(
+            tick(&view, 0.0, cx).strip.unwrap().number.to_string(),
+            "30 / 30"
+        );
+        for _ in 0..95 {
+            tick(&view, 0.0, cx);
+        }
+        assert!(tick(&view, 0.0, cx).strip.is_none());
+        view.update(cx, |viewer, _| viewer.turn(true));
+        assert!(
+            tick(&view, 0.0, cx).strip.is_none(),
+            "turn at last page changes nothing and must not raise the card"
+        );
+        view.update(cx, |viewer, _| viewer.jump(30));
+        assert!(
+            tick(&view, 0.0, cx).strip.is_none(),
+            "jump to current page must not raise the card"
+        );
+
+        // Slow scrolling in full screen crossing a page boundary never raises the card.
+        view.update(cx, |viewer, _| viewer.jump(1));
+        for _ in 0..95 {
+            tick(&view, 0.0, cx);
+        }
+        assert!(tick(&view, 0.0, cx).strip.is_none());
+        for _ in 0..50 {
+            assert!(
+                tick(&view, 20.0, cx).strip.is_none(),
+                "slow scrolling in full screen follows the same one rule"
+            );
+        }
+        assert!(cx.read(|cx| view.read(cx).page > 1));
+
+        // Zoom and pinch in full screen never raise the card.
+        view.update(cx, |viewer, _| {
+            viewer.zoom_to(super::super::Zoom::Manual(1.5), viewer.centre())
+        });
+        assert!(tick(&view, 0.0, cx).strip.is_none());
+        view.update(cx, |viewer, cx| {
+            let pinch = gpui::PinchEvent {
+                delta: 0.1,
+                ..Default::default()
+            };
+            viewer.on_pinch(&pinch, None, cx);
+        });
+        assert!(tick(&view, 0.0, cx).strip.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn fullscreen_cold_turn_counts_card_second_from_reveal(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("fs-card-cold", cx);
+        let mut generation = 1000;
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            book(viewer, 10, &mut generation, cx);
+            viewer.continuous = false;
+            viewer.jump(1);
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            let ready = next(viewer, cx);
+            assert!(!ready.waiting && !ready.held);
+        });
+        cx.update(|window, _| {
+            window.toggle_fullscreen();
+            assert!(crate::shell::fullscreen(window));
+        });
+        view.update(cx, |viewer, _| viewer.quiet.fullscreen = true);
+
+        // Turn to cold page 2: held for 600 ms with no card over held page 1.
+        view.update(cx, |viewer, _| viewer.turn(true));
+        for _ in 0..37 {
+            let held = tick(&view, 0.0, cx);
+            assert!(held.held, "cold page 2 stays held until tiles arrive");
+            assert!(held.strip.is_none(), "card must never lie over held page 1");
+        }
+
+        // Tiles arrive at ~600 ms: card appears now and counts its 1 s from this frame.
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        let revealed = tick(&view, 0.0, cx);
+        assert!(!revealed.held);
+        assert_eq!(revealed.strip.unwrap().number.to_string(), "2 / 10");
+
+        // 900 ms after reveal (~1500 ms after turn): card must still be active.
+        cx.executor().advance_clock(Duration::from_millis(900));
+        let still_up = view.update(cx, next);
+        assert!(
+            still_up.strip.is_some() && cx.read(|cx| view.read(cx).quiet.card.is_some()),
+            "slow cold page must not eat the card's 1 s lifetime"
+        );
+
+        // Past 1 s after reveal + fade: card fades once to None.
+        cx.executor().advance_clock(Duration::from_millis(150));
+        let mut levels = Vec::new();
+        for _ in 0..30 {
+            levels.push(tick(&view, 0.0, cx).strip.map_or(0.0, |s| s.opacity));
+        }
+        assert_eq!(levels.last(), Some(&0.0), "{levels:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn fullscreen_single_page_turn_across_different_page_sizes(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("fs-card-mixed-sizes", cx);
+        let mut generation = 1000;
+        let sizes = [
+            PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            },
+            PageBox {
+                view_box: [0.0, 0.0, 1000.0, 500.0],
+                rotation: 0,
+                user_unit: 1.0,
+            },
+            PageBox {
+                view_box: [0.0, 0.0, 420.0, 1100.0],
+                rotation: 0,
+                user_unit: 1.0,
+            },
+        ];
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = sizes.to_vec();
+            doc.pages_generation += 1;
+            viewer.continuous = false;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            next(viewer, cx);
+        });
+        warm_pages(&view, &[1, 2, 3], 1, &mut generation, cx);
+
+        // Outside full screen: no card across different page sizes.
+        view.update(cx, |viewer, _| viewer.turn(true));
+        assert!(tick(&view, 0.0, cx).strip.is_none());
+        view.update(cx, |viewer, _| viewer.jump(1));
+        assert!(tick(&view, 0.0, cx).strip.is_none());
+
+        // In full screen: turning across different page sizes raises the card; turning at last page does not.
+        cx.update(|window, _| {
+            window.toggle_fullscreen();
+            assert!(crate::shell::fullscreen(window));
+        });
+        view.update(cx, |viewer, _| viewer.quiet.fullscreen = true);
+        view.update(cx, |viewer, _| viewer.turn(true));
+        assert_eq!(
+            tick(&view, 0.0, cx).strip.unwrap().number.to_string(),
+            "2 / 3"
+        );
+        view.update(cx, |viewer, _| viewer.turn(true));
+        assert_eq!(
+            tick(&view, 0.0, cx).strip.unwrap().number.to_string(),
+            "3 / 3"
+        );
+        for _ in 0..95 {
+            tick(&view, 0.0, cx);
+        }
+        assert!(tick(&view, 0.0, cx).strip.is_none());
+        view.update(cx, |viewer, _| viewer.turn(true));
+        assert!(
+            tick(&view, 0.0, cx).strip.is_none(),
+            "turn at last page in single-page view must not raise the card"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
