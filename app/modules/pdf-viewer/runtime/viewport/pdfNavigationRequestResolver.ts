@@ -206,11 +206,13 @@ export function resolvePdfNavigationAnchor(
             affinity: 'end',
         };
     }
+    const alignHorizontal =
+        target.alignHorizontal && (!pageRect || !geometry || pageRect.width > geometry.viewportWidth) ? target.alignHorizontal : undefined;
     return {
         page: target.page,
-        pageXFraction: rect && target.alignHorizontal ? clamp(rect.left, 0, 1) : 0.5,
+        pageXFraction: rect && alignHorizontal ? clamp(rect.left, 0, 1) : 0.5,
         pageYFraction: rect ? clamp(rect.top, 0, 1) : 0,
-        viewportXFraction: target.alignHorizontal === 'start' ? 0 : 0.5,
+        viewportXFraction: alignHorizontal === 'start' ? 0 : 0.5,
         viewportYFraction: 0,
         affinity: 'start',
     };

@@ -150,6 +150,31 @@ describe('PDF navigation request resolver', () => {
             viewportYFraction: 0,
             affinity: 'start',
         });
+        expect(
+            resolvePdfNavigationAnchor(
+                request({ source: 'link' }),
+                {
+                    page: 2,
+                    rect: { left: 72 / 612, top: 0.25, width: 0, height: 0 },
+                    alignHorizontal: 'start',
+                },
+                cast({
+                    viewportWidth: 800,
+                    viewportHeight: 600,
+                    pageRects: [
+                        { left: 100, top: 0, width: 600, height: 800 },
+                        { left: 100, top: 820, width: 600, height: 800 },
+                    ],
+                }),
+            ),
+        ).toEqual({
+            page: 2,
+            pageXFraction: 0.5,
+            pageYFraction: 0.25,
+            viewportXFraction: 0.5,
+            viewportYFraction: 0,
+            affinity: 'start',
+        });
 
         const rotated180 = await resolvePdfNavigationTarget(
             { kind: 'rect', page: 2, rect: { left: 0.5, top: 0.25, width: 0, height: 0 } },
