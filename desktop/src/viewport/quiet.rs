@@ -397,10 +397,20 @@ mod tests {
     fn a_scroll_lets_the_whole_page_being_drawn_end_while_its_page_is_in_view(
         cx: &mut TestAppContext,
     ) {
-        // Until the strips of the first view are gone, or far past the page.
-        for (moves, stays) in [(&[300.; 3][..], true), (&[9_000.], false)] {
-            let (dir, view, cx) = editable_tab("scroll-whole-page", cx);
+        /// Paints a frame and names its pictures.
+        fn show(viewer: &mut Viewer, cx: &mut Context<Viewer>) -> Vec<TileKey> {
             let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(1250.), px(750.)));
+            let images = viewer.prepare(area, 2., false, cx).images;
+            let keys: Vec<_> = images.into_iter().filter_map(|(_, _, key)| key).collect();
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            for key in &keys {
+                tiles.painted(key, &mut viewer.ledger);
+            }
+            tiles.frame_painted(&mut viewer.ledger);
+            keys
+        }
+        for (distance, stays) in [(300., true), (9_000., false)] {
+            let (dir, view, cx) = editable_tab("scroll-whole-page", cx);
             let mut id = 1000;
             let whole = view.update(cx, |viewer, cx| {
                 let doc = viewer.document.as_mut().unwrap();
@@ -409,32 +419,36 @@ mod tests {
                 viewer.continuous = true;
                 viewer.zoom = super::super::Zoom::Manual(2.);
                 viewer.jump(1);
-                viewer.prepare(area, 2., false, cx);
+                show(viewer, cx);
                 deliver_tiles(viewer, &mut id);
-                viewer.prepare(area, 2., false, cx);
+                show(viewer, cx);
                 let tiles = &mut viewer.document.as_mut().unwrap().tiles;
-                tiles.next_base_request(1).unwrap()
-            });
-            for distance in moves {
-                cx.executor().advance_clock(Duration::from_millis(150));
-                view.update(cx, |viewer, cx| {
-                    wheel(viewer, *distance, cx);
-                    viewer.prepare(area, 2., false, cx);
-                });
-            }
-            view.update(cx, |viewer, cx| {
+                let whole = tiles.next_base_request(1).unwrap();
+
+                wheel(viewer, distance, cx);
+                show(viewer, cx);
                 let tiles = &mut viewer.document.as_mut().unwrap().tiles;
                 assert_eq!(tiles.base_plan().contains(&whole), stays);
                 tiles.delivered(1, true, &mut viewer.ledger);
                 let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
                 tiles.uploaded(&whole, image, &mut viewer.ledger);
-                let frame = viewer.prepare(area, 2., false, cx);
-                let mut keys = frame.images.iter().map(|(_, _, key)| key.as_ref());
-                assert_eq!(keys.any(|key| key == Some(&whole)), stays);
-
-                // The page still moves, so no other whole page starts.
+                // Nothing soft stands beside the strips of the first view.
+                assert!(!show(viewer, cx).contains(&whole));
+                whole
+            });
+            let mut shown = Vec::new();
+            for _ in 0..2 {
+                cx.executor().advance_clock(Duration::from_millis(150));
+                shown = view.update(cx, |viewer, cx| {
+                    wheel(viewer, 300., cx);
+                    show(viewer, cx)
+                });
+            }
+            assert_eq!(shown.contains(&whole), stays);
+            // The page still moves, so no other whole page starts.
+            view.update(cx, |viewer, cx| {
                 deliver_tiles(viewer, &mut id);
-                viewer.prepare(area, 2., false, cx);
+                show(viewer, cx);
                 let tiles = &mut viewer.document.as_mut().unwrap().tiles;
                 assert!(tiles.base_plan().is_empty());
                 assert!(tiles.next_base_request(2).is_none());
