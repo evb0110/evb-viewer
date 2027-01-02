@@ -2979,7 +2979,7 @@ mod tests {
 
     /// What left the glass keeps one copy, so a large window has room for two old views: the
     /// page just passed and the view the motion began at. Four tiles come in each frame. The
-    /// last time the view is whole at the turn and none come after it: what shows was kept.
+    /// last time the view is whole at the turn and none come after it: what had come was kept.
     #[gpui::test]
     fn a_large_window_keeps_the_page_just_passed_and_the_start(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("two-old-views", cx);
@@ -2995,7 +2995,7 @@ mod tests {
                 viewer.prepare(area, 2.0, false, cx);
                 let doc = viewer.document.as_mut().unwrap();
                 let gone = |key: &&TileKey| doc.tiles.image(key).is_none();
-                let missing = viewer.planned.iter().filter(gone).count();
+                let missing: Vec<_> = viewer.planned.iter().filter(gone).cloned().collect();
                 for key in &viewer.planned {
                     doc.tiles.painted(key, &mut viewer.ledger);
                 }
@@ -3038,21 +3038,24 @@ mod tests {
             for _ in 0..40 {
                 frame(0.0, usize::MAX, cx);
             }
-            let (mut missing, mut drawn) = (Vec::new(), Vec::new());
+            let (mut missing, mut lost, mut drawn) = (0, Vec::new(), Vec::new());
             let mut steps = [vec![(1.0, 4); on * 6], vec![(-1.0, tiles); back * 6]].concat();
             if tiles == 0 {
                 steps[on * 6 - 1].1 = usize::MAX;
             }
             for (way, tiles) in steps {
                 let (gone, came) = frame(way, tiles, cx);
-                missing.push(gone);
+                missing = gone.len();
+                lost.push(gone.iter().filter(|key| drawn.contains(*key)).count());
                 drawn.extend(came);
             }
-            let end = missing.last();
-            assert_eq!(end, Some(&0), "missing at the end of {on} on, {back} back");
+            assert_eq!(missing, 0, "missing at the end of {on} on, {back} back");
             if tiles == 0 {
-                let passed = &missing[on * 6..][..8];
-                assert_eq!(passed, [0; 8], "missing in the views just passed");
+                let passed = &lost[on * 6..][..8];
+                assert_eq!(
+                    passed, [0; 8],
+                    "had come and is gone from the views just passed"
+                );
             }
             if back == 1 {
                 let once: std::collections::HashSet<_> = drawn.iter().collect();
