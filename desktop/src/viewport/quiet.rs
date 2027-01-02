@@ -349,6 +349,144 @@ mod tests {
         speeds
     }
 
+    /// Throwaway: a long scroll fills the store, then nine zoom steps the way the viewer makes them.
+    fn sim_zoom_after(memory: u64, name: &str, cx: &mut TestAppContext) {
+        use std::collections::HashMap;
+        let (dir, view, cx) = editable_tab(name, cx);
+        let mut generation = 1000;
+        for (name, w, h, sf, zoom) in [
+            ("3026x1840", 1513.0, 920.0, 2.0f32, 4.04),
+            ("1200x800", 1200.0, 800.0, 1.0, 1.9),
+            ("1600x1000", 1600.0, 1000.0, 1.0, 2.5),
+            ("1920x1080", 1920.0, 1080.0, 1.0, 3.0),
+            ("2400x1600", 1200.0, 800.0, 2.0, 1.9),
+        ] {
+            for (before, steps, rest) in [("no scroll", 0, 0), ("8 screens", 46, 0), ("8 screens, rest", 46, 40)] {
+                for (way, factor) in [("in", 1.2), ("out", 1.0 / 1.2), ("in, large", 1.5), ("out, large", 1.0 / 1.5)] {
+                    for (rate, frames) in [(usize::MAX, 12), (4, 6), (1, 6)] {
+                        let area = gpui::Bounds::new(Default::default(), gpui::size(px(w), px(h)));
+                        view.update(cx, |viewer, cx| {
+                            let doc = viewer.document.as_mut().unwrap();
+                            doc.tiles.close(&mut viewer.ledger);
+                            doc.tiles.frame_painted(&mut viewer.ledger);
+                            doc.tiles.frame_painted(&mut viewer.ledger);
+                            viewer.ledger = crate::ledger::Pool::for_memory(Some(memory << 30)).join();
+                            let page = PageBox { view_box: [0.0, 0.0, 612.0, 792.0], rotation: 0, user_unit: 1.0 };
+                            doc.pages = vec![page; 30];
+                            doc.pages_generation += 1;
+                            viewer.continuous = true;
+                            viewer.view_mode = crate::layout::ViewMode::Single;
+                            viewer.zoom = super::super::Zoom::Manual(zoom);
+                            viewer.clear_page_turn_hold();
+                            viewer.clear_quiet();
+                            viewer.prepare(area, sf, false, cx);
+                            viewer.jump(4);
+                            viewer.clear_page_turn_hold();
+                            viewer.clear_quiet();
+                        });
+                        let mut glass: HashMap<gpui::ImageId, (u64, u64, bool)> = HashMap::new();
+                        let mut number = 0u64;
+                        // The sum of the store, what the window holds, and the tiles of the plan that are not there.
+                        let mut frame = |dy: f64, rate: usize, cx: &mut VisualTestContext| -> [u64; 3] {
+                            cx.executor().advance_clock(Duration::from_micros(16_667));
+                            cx.update(|window, cx| {
+                                view.update(cx, |viewer, cx| {
+                                    if dy != 0.0 {
+                                        viewer.scroll_by(0.0, dy);
+                                    }
+                                    let drawn = viewer.prepare(area, sf, false, cx);
+                                    number += 1;
+                                    let mut keys = Vec::new();
+                                    for (_, image, key) in &drawn.images {
+                                        let Some(key) = key else { continue };
+                                        keys.push(key.clone());
+                                        glass.entry(image.id).or_insert((key.bytes(), 0, false)).1 = number;
+                                    }
+                                    let held: u64 = glass.values().map(|(bytes, ..)| bytes).sum();
+                                    let used = viewer.ledger.used();
+                                    for image in viewer.painted(keys, !drawn.refused.is_empty(), window, cx) {
+                                        if let Some(entry) = glass.get_mut(&image.id) {
+                                            entry.2 = true;
+                                        }
+                                    }
+                                    glass.retain(|_, (_, shown, go)| *shown == number || !*go);
+                                    let mut idle: Vec<_> = (glass.iter())
+                                        .filter(|(_, (_, shown, _))| *shown != number)
+                                        .map(|(id, (bytes, shown, _))| (*shown, *id, *bytes))
+                                        .collect();
+                                    idle.sort_by_key(|(shown, ..)| *shown);
+                                    let mut over = idle.iter().map(|(.., bytes)| bytes).sum::<u64>();
+                                    for (_, id, bytes) in idle {
+                                        if over <= 64 << 20 {
+                                            break;
+                                        }
+                                        glass.remove(&id);
+                                        over -= bytes;
+                                    }
+                                    let planned = viewer.planned.clone();
+                                    let doc = viewer.document.as_mut().unwrap();
+                                    let missing = planned.iter().filter(|key| doc.tiles.image(key).is_none()).count() as u64;
+                                    for _ in 0..rate.min(400) {
+                                        let Some(key) = doc.tiles.next_request(generation, &viewer.ledger) else { break };
+                                        doc.tiles.delivered(generation, true, &mut viewer.ledger);
+                                        let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                                        doc.tiles.uploaded(&key, image, &mut viewer.ledger);
+                                        generation += 1;
+                                    }
+                                    [used.max(viewer.ledger.used()), held, missing]
+                                })
+                            })
+                        };
+                        for _ in 0..40 {
+                            frame(0.0, usize::MAX, cx);
+                        }
+                        let mut full = [0; 3];
+                        for _ in 0..steps {
+                            full = frame(0.174 * f64::from(h), usize::MAX, cx);
+                        }
+                        for _ in 0..rest {
+                            full = frame(0.0, usize::MAX, cx);
+                        }
+                        let (mut most, mut window, mut at, mut missing) = (0, 0, 0, 0);
+                        for step in 1..=9 {
+                            view.update(cx, |viewer, cx| {
+                                let centre = gpui::point(px(w / 2.0), px(h / 2.0));
+                                viewer.zoom_by(factor, centre, Duration::ZERO, cx);
+                            });
+                            for _ in 0..frames {
+                                let [used, held, gone] = frame(0.0, rate, cx);
+                                if used > most {
+                                    (most, at) = (used, step);
+                                }
+                                window = window.max(held);
+                                missing += u32::from(gone > 0);
+                            }
+                        }
+                        let mut end = [0; 3];
+                        for _ in 0..90 {
+                            end = frame(0.0, usize::MAX, cx);
+                        }
+                        let percent = view.update(cx, |viewer, _| viewer.zoom_percent());
+                        println!(
+                            "ZOOMED {memory} GB|{name}|{before}|{way}|{}|{}|{}|{}|{at}|{}|{}|{missing}|{}|{percent}",
+                            rate.min(400),
+                            full[0] >> 20, full[1] >> 20, most >> 20, window >> 20, end[0] >> 20, end[1] >> 20,
+                        );
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[gpui::test]
+    fn sim_zoom_after_2(cx: &mut TestAppContext) { sim_zoom_after(2, "zoom-2", cx); }
+    #[gpui::test]
+    fn sim_zoom_after_4(cx: &mut TestAppContext) { sim_zoom_after(4, "zoom-4", cx); }
+    #[gpui::test]
+    fn sim_zoom_after_8(cx: &mut TestAppContext) { sim_zoom_after(8, "zoom-8", cx); }
+    #[gpui::test]
+    fn sim_zoom_after_32(cx: &mut TestAppContext) { sim_zoom_after(32, "zoom-32", cx); }
+
     #[gpui::test]
     fn a_repaint_in_a_wheel_pause_leaves_the_reader_free_for_zoom(cx: &mut TestAppContext) {
         // Mid-document and at the bottom, where there is nothing left to prefetch.
