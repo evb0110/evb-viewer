@@ -306,6 +306,214 @@ mod tests {
         speeds
     }
 
+    const FORMS: [u8; 1] = [0];
+
+    /// Throwaway: the path of the frames through the store, in numbers.
+    fn sim_store_path(memory: u64, name: &str, cx: &mut TestAppContext) {
+        use std::collections::HashMap;
+        let (dir, view, cx) = editable_tab(name, cx);
+        let mut generation = 1000;
+        for (name, w, h, sf, zoom) in [
+            ("3026x1840", 1513.0, 920.0, 2.0f32, 4.04),
+            ("1200x800", 1200.0, 800.0, 1.0, 1.9),
+            ("1600x1000", 1600.0, 1000.0, 1.0, 2.5),
+            ("1920x1080", 1920.0, 1080.0, 1.0, 3.0),
+            ("2400x1600", 1200.0, 800.0, 2.0, 1.9),
+        ] {
+            for (book_name, pw, ph) in [("text", 612.0, 792.0), ("layered", 595.0, 842.0)] {
+                for (path, on, step_on, back, step_back, rates) in [
+                    (
+                        "3 on, 1 back",
+                        17,
+                        2.981 / 17.0,
+                        6,
+                        0.9935 / 6.0,
+                        [usize::MAX, 4, 2],
+                    ),
+                    (
+                        "3 on, 1.3 back",
+                        17,
+                        2.981 / 17.0,
+                        8,
+                        1.3 / 8.0,
+                        [usize::MAX, 4, 2],
+                    ),
+                    ("8 and 8, 10/s", 46, 0.174, 46, 0.174, [4, 2, 1]),
+                    ("8 and 8, 5/s", 92, 0.087, 92, 0.087, [4, 2, 1]),
+                ] {
+                    for rate in rates {
+                        for form in FORMS {
+                            crate::tiles::FORM.set(form);
+                            let trace = memory == 32
+                                && name == "3026x1840"
+                                && book_name == "text"
+                                && ((on == 17 && rate == 4) || (on == 46 && rate == 2));
+                            let area =
+                                gpui::Bounds::new(Default::default(), gpui::size(px(w), px(h)));
+                            view.update(cx, |viewer, cx| {
+                                let doc = viewer.document.as_mut().unwrap();
+                                doc.tiles.close(&mut viewer.ledger);
+                                doc.tiles.frame_painted(&mut viewer.ledger);
+                                doc.tiles.frame_painted(&mut viewer.ledger);
+                                viewer.ledger =
+                                    crate::ledger::Pool::for_memory(Some(memory << 30)).join();
+                                let page = PageBox {
+                                    view_box: [0.0, 0.0, pw, ph],
+                                    rotation: 0,
+                                    user_unit: 1.0,
+                                };
+                                doc.pages = vec![page; 30];
+                                doc.pages_generation += 1;
+                                viewer.continuous = true;
+                                viewer.zoom = super::super::Zoom::Manual(zoom);
+                                viewer.clear_quiet();
+                                viewer.prepare(area, sf, false, cx);
+                                viewer.jump(4);
+                                viewer.clear_page_turn_hold();
+                                viewer.clear_quiet();
+                            });
+                            let mut asked: HashMap<TileKey, u32> = HashMap::new();
+                            // What the window holds: bytes, the last frame that showed it, asked to go.
+                            let mut glass: HashMap<gpui::ImageId, (u64, u64, bool)> =
+                                HashMap::new();
+                            let (mut number, mut uploads) = (0u64, 0u32);
+                            let (mut window_peak, mut gpu_peak, mut used_peak, mut uncounted) =
+                                (0u64, 0u64, 0u64, 0i64);
+                            let mut start: Vec<TileKey> = Vec::new();
+                            let mut frame =
+                                |dy: f64,
+                                 rate: usize,
+                                 asked: &mut HashMap<TileKey, u32>,
+                                 start: &[TileKey],
+                                 cx: &mut VisualTestContext| {
+                                    cx.executor().advance_clock(Duration::from_micros(16_667));
+                                    view.update(cx, |viewer, cx| {
+                                    if dy != 0.0 {
+                                        viewer.scroll_by(0.0, dy);
+                                    }
+                                    crate::tiles::RETIRED.take();
+                                    let drawn = viewer.prepare(area, sf, false, cx);
+                                    assert!((viewer.viewport.0 - f64::from(w)).abs() < 20.0 && viewer.scale_factor == sf);
+                                    let planned = viewer.planned.clone();
+                                    let top = viewer.scroll.top;
+                                    let doc = viewer.document.as_mut().unwrap();
+                                    let missing = planned.iter().filter(|key| doc.tiles.image(key).is_none()).count();
+                                    number += 1;
+                                    for (_, image, key) in &drawn.images {
+                                        let Some(key) = key else { continue };
+                                        doc.tiles.painted(key, &mut viewer.ledger);
+                                        glass.entry(image.id).or_insert_with(|| { uploads += 1; (key.bytes(), 0, false) }).1 = number;
+                                    }
+                                    let held: u64 = glass.values().map(|(bytes, ..)| bytes).sum();
+                                    window_peak = window_peak.max(held);
+                                    gpu_peak = gpu_peak.max(viewer.ledger.gpu());
+                                    used_peak = used_peak.max(viewer.ledger.used());
+                                    uncounted = uncounted.max(held as i64 - viewer.ledger.gpu() as i64);
+                                    let kinds = trace.then(|| doc.tiles.kinds(&planned, start, &viewer.ledger));
+                                    // GPUI: what is asked to go leaves at the end of the frame that does
+                                    // not show it, and of the rest at most 64 MiB stay.
+                                    for image in doc.tiles.frame_painted(&mut viewer.ledger) {
+                                        if let Some(entry) = glass.get_mut(&image.id) {
+                                            entry.2 = true;
+                                        }
+                                    }
+                                    glass.retain(|_, (_, shown, go)| *shown == number || !*go);
+                                    let mut idle: Vec<_> = (glass.iter())
+                                        .filter(|(_, (_, shown, _))| *shown != number)
+                                        .map(|(id, (bytes, shown, _))| (*shown, *id, *bytes))
+                                        .collect();
+                                    idle.sort_by_key(|(shown, ..)| *shown);
+                                    let mut over = idle.iter().map(|(.., bytes)| bytes).sum::<u64>();
+                                    for (_, id, bytes) in idle {
+                                        if over <= 64 << 20 {
+                                            break;
+                                        }
+                                        glass.remove(&id);
+                                        over -= bytes;
+                                    }
+                                    let held: u64 = glass.values().map(|(bytes, ..)| bytes).sum();
+                                    uncounted = uncounted.max(held as i64 - viewer.ledger.gpu() as i64);
+                                    if let Some(kinds) = kinds {
+                                        println!("FRAME {number}|top {top:.0}|missing {missing} of {}|{kinds}|gone {}", planned.len(), crate::tiles::RETIRED.take().join(" "));
+                                    }
+                                    for _ in 0..rate.min(400) {
+                                        let Some(key) = doc.tiles.next_request(generation, &viewer.ledger) else { break };
+                                        doc.tiles.delivered(generation, true, &mut viewer.ledger);
+                                        let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                                        doc.tiles.uploaded(&key, image, &mut viewer.ledger);
+                                        *asked.entry(key).or_insert(0) += 1;
+                                        generation += 1;
+                                    }
+                                    (missing, planned)
+                                })
+                                };
+                            if trace {
+                                println!("TRACE {path}|{rate}|form {form}");
+                            }
+                            for _ in 0..40 {
+                                let (missing, planned) =
+                                    frame(0.0, usize::MAX, &mut asked, &start, cx);
+                                assert!(start.is_empty() || missing == 0, "the start is whole");
+                                start = if missing == 0 { planned } else { start };
+                            }
+                            let cells = start.len();
+                            asked.clear();
+                            let mut out = 0;
+                            for _ in 0..on {
+                                out += u32::from(
+                                    frame(step_on * f64::from(h), rate, &mut asked, &start, cx).0
+                                        > 0,
+                                );
+                            }
+                            let (mut way, mut end) = (0, 0);
+                            for _ in 0..back {
+                                end =
+                                    frame(-step_back * f64::from(h), rate, &mut asked, &start, cx)
+                                        .0;
+                                way += u32::from(end > 0);
+                            }
+                            let mut late = 0;
+                            for _ in 0..60 {
+                                late += u32::from(frame(0.0, rate, &mut asked, &start, cx).0 > 0);
+                            }
+                            println!(
+                                "SIM {memory} GB|{name}|{book_name}|{path}|{}|{form}|{cells}|{out}|{way}|{late}|{end}|{}|{uploads}|{}|{}|{}|{}",
+                                if rate > 400 {
+                                    "all".into()
+                                } else {
+                                    rate.to_string()
+                                },
+                                asked.values().map(|n| n - 1).sum::<u32>(),
+                                window_peak >> 20,
+                                gpu_peak >> 20,
+                                used_peak >> 20,
+                                uncounted >> 20,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn sim_store_path_2(cx: &mut TestAppContext) {
+        sim_store_path(2, "sim-2", cx);
+    }
+    #[gpui::test]
+    fn sim_store_path_4(cx: &mut TestAppContext) {
+        sim_store_path(4, "sim-4", cx);
+    }
+    #[gpui::test]
+    fn sim_store_path_8(cx: &mut TestAppContext) {
+        sim_store_path(8, "sim-8", cx);
+    }
+    #[gpui::test]
+    fn sim_store_path_32(cx: &mut TestAppContext) {
+        sim_store_path(32, "sim-32", cx);
+    }
+
     #[gpui::test]
     fn a_repaint_in_a_wheel_pause_leaves_the_reader_free_for_zoom(cx: &mut TestAppContext) {
         // Mid-document and at the bottom, where there is nothing left to prefetch.
