@@ -185,22 +185,6 @@ impl SharedDocument {
         copy_name(&own).unwrap_or(fallback)
     }
 
-    #[cfg(test)]
-    pub fn save_as_name(&self) -> Option<String> {
-        let (own, fallback) = self.save_as_name_plan()?;
-        Some(match own {
-            Some(p) => {
-                let probe = p.clone();
-                let quick = fallback.clone();
-                reach::within(&probe, reach::BRIEF, move || {
-                    Self::resolve_save_as_name(p, fallback)
-                })
-                .unwrap_or(quick)
-            }
-            None => fallback,
-        })
-    }
-
     /// Whether a Save must ask before it writes the file without its protection. `copy`: it writes
     /// another file and leaves the protected one alone.
     pub fn asks_before_save(&self, copy: bool, cx: &App) -> bool {
@@ -241,24 +225,31 @@ mod tests {
         std::fs::write(&source, b"original").unwrap();
         cx.update(crate::workspace::session::tests::test_session);
         let document = cx.new(|cx| SharedDocument::new(source, String::new(), None, cx));
+        let planned = |document: &SharedDocument| {
+            document.save_as_name_plan().map(|(own, fallback)| {
+                let needs_probe = own.is_some();
+                let name = match own {
+                    Some(own) => SharedDocument::resolve_save_as_name(own, fallback),
+                    None => fallback,
+                };
+                (needs_probe, name)
+            })
+        };
         document.update(cx, |document, _| {
-            for (protected, pages_missing, name) in [
-                (false, false, "Report.pdf"),
-                (true, false, "Report (copy).pdf"),
-                (false, true, "Report-repaired.pdf"),
-                (true, true, "Report-repaired.pdf"),
+            for (protected, pages_missing, needs_probe, name) in [
+                (false, false, false, "Report.pdf"),
+                (true, false, true, "Report (copy).pdf"),
+                (false, true, false, "Report-repaired.pdf"),
+                (true, true, false, "Report-repaired.pdf"),
             ] {
                 document.protected = protected;
                 document.pages_missing = pages_missing;
-                assert_eq!(document.save_as_name().as_deref(), Some(name));
+                assert_eq!(planned(document), Some((needs_probe, name.into())));
             }
             document.protected = false;
             document.pages_missing = false;
             document.requires_save_as = true;
-            assert_eq!(
-                document.save_as_name().as_deref(),
-                Some("Report (copy).pdf")
-            );
+            assert_eq!(planned(document), Some((true, "Report (copy).pdf".into())));
         });
     }
 
@@ -277,7 +268,11 @@ mod tests {
             ] {
                 document.protected = protected;
                 document.pages_missing = missing;
-                let name = document.save_as_name().unwrap();
+                let (own, fallback) = document.save_as_name_plan().unwrap();
+                let name = match own {
+                    Some(own) => SharedDocument::resolve_save_as_name(own, fallback),
+                    None => fallback,
+                };
                 assert_eq!(name, expected);
                 crate::store::directory::DocumentDirectory::check_save_as_target(
                     "pdf",

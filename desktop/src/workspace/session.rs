@@ -1266,7 +1266,7 @@ pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
         cx.defer(show_pending_scan_failures);
     }
     if show_lasting {
-        cx.defer(show_pending_lasting_notices);
+        cx.defer(drain_lasting_notices);
     }
 }
 
@@ -2538,21 +2538,13 @@ pub fn add_lasting_notice(notice: String, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
-    if let Some(handle) = front(cx)
-        && handle
-            .update(cx, |workspace, _, cx| {
-                workspace.add_persistent_notices(vec![notice.clone()], cx)
-            })
-            .is_ok()
-    {
-        return;
-    }
     cx.global_mut::<Session>()
         .pending_lasting_notices
         .push(notice);
+    drain_lasting_notices(cx);
 }
 
-fn show_pending_lasting_notices(cx: &mut App) {
+fn drain_lasting_notices(cx: &mut App) {
     let Some(handle) = cx.has_global::<Session>().then(|| front(cx)).flatten() else {
         return;
     };

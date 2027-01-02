@@ -1033,8 +1033,8 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
                 assert_eq!(state.source_ref.as_deref(), source.to_str());
                 assert_ne!(state.requires_save_as_on_first_save, Some(true));
                 assert_eq!(
-                    viewer.shared().unwrap().read(cx).save_as_name().as_deref(),
-                    Some("scan.pdf")
+                    viewer.shared().unwrap().read(cx).save_as_name_plan(),
+                    Some((None, "scan.pdf".into()))
                 );
             }
         }
@@ -16236,8 +16236,8 @@ fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui
     cx.update(|cx| {
         assert!(shared.read(cx).requires_save_as);
         assert_eq!(
-            shared.read(cx).save_as_name().as_deref(),
-            Some("Cut-repaired.pdf")
+            shared.read(cx).save_as_name_plan(),
+            Some((None, "Cut-repaired.pdf".into()))
         );
     });
     for (intent, code) in [
@@ -17826,6 +17826,8 @@ fn an_unwritable_profile_reports_why_the_unprotected_warning_stays(cx: &mut gpui
     std::fs::create_dir(profile.path().join("settings.json")).unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
+        assert!(front(cx).is_none());
+        add_lasting_notice("queued-before-window".into(), cx);
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
@@ -17842,7 +17844,7 @@ fn an_unwritable_profile_reports_why_the_unprotected_warning_stays(cx: &mut gpui
         let expected = settings.active.strings.text("errors.settings.fileUnusable");
         assert_eq!(
             workspaces(cx)[0].read(cx).unwrap().notice_texts(),
-            [expected]
+            ["queued-before-window".to_string(), expected]
         );
     });
 }
@@ -20656,23 +20658,4 @@ fn modal_dialog_in_split_covers_sidebar_and_both_halves_and_closes_on_outside_cl
     );
 
     std::fs::remove_dir_all(root).unwrap();
-}
-
-#[gpui::test]
-fn add_lasting_notice_waits_for_next_front_window(cx: &mut gpui::TestAppContext) {
-    let options = cx.update(test_session);
-    cx.update(|cx| {
-        assert!(front(cx).is_none());
-        add_lasting_notice("Saved without recovered metadata".into(), cx);
-        window::open(options, vec![Seed::blank()], None, cx);
-    });
-    cx.run_until_parked();
-    let handle = cx.read(front).expect("workspace window opened");
-    let notices = cx.read(|cx| handle.read(cx).unwrap().notice_texts());
-    assert!(
-        notices
-            .iter()
-            .any(|n| n == "Saved without recovered metadata"),
-        "queued lasting notice must appear on the next front window: {notices:?}"
-    );
 }

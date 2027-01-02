@@ -3802,7 +3802,9 @@ fn a_superseded_retry_cannot_continue_after_protection(cx: &mut gpui::TestAppCon
 fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppContext) {
     use crate::viewport::tab::tests::test_tab;
     use gpui::AppContext as _;
+    use std::time::Duration;
     const CONTINUE: usize = 2;
+    cx.executor().allow_parking();
     let (dir, view, cx) = editable_tab("copy-retry-question", cx);
     let grant = crate::application::grant::Grant::acquire(dir.join("sample.pdf")).unwrap();
     let other = cx.update(|window, cx| {
@@ -3842,6 +3844,52 @@ fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppC
         }
         cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
     }
+    // Protected Save As and Save a Copy probe off the window thread, settle cleanly if another
+    // view supersedes the chooser during the probe, and disarm retry when cancelled.
+    let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+    let source = cx.read(|cx| shared.read(cx).destination());
+    let mut lanes = crate::jobs::files::testing::Guard::new(2, Duration::from_secs(60));
+    lanes.hold(source);
+    for is_copy in [false, true] {
+        view.update(cx, |viewer, cx| {
+            if is_copy {
+                viewer.save_new_copy(None, cx);
+            } else {
+                viewer.pick_save_as(None, None, cx);
+            }
+        });
+        assert_eq!(
+            cx.read(|cx| view.read(cx).editor.busy),
+            Some(BusyKind::Picker)
+        );
+        assert!(!cx.did_prompt_for_new_path() && !cx.did_prompt_for_paths());
+        other.update(cx, |viewer, cx| {
+            let _ = open_chooser(viewer, cx);
+        });
+        cx.executor()
+            .advance_clock(crate::store::reach::BRIEF + Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_new_path() && !cx.did_prompt_for_paths());
+        assert!(!cx.read(|cx| view.read(cx).editor.busy()));
+    }
+    view.update(cx, |viewer, cx| {
+        viewer.save_refused(crate::engine::Error::new("io", "failed"), cx);
+        assert!(shared.read(cx).failed_save.is_some());
+        viewer.pick_save_as(None, None, cx);
+        assert_eq!(shared.read(cx).failed_save, None);
+    });
+    cx.executor()
+        .advance_clock(crate::store::reach::BRIEF + Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert_eq!(doc.failed_save, None);
+        assert!(!doc.unresolved_copy);
+    });
+    lanes.release();
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -5719,7 +5767,7 @@ fn edited_picture_ctrl_s_opens_save_dialog_and_binds_new_pdf(cx: &mut gpui::Test
     cx.read(|cx| {
         let shared = view.read(cx).shared().unwrap().read(cx);
         assert!(shared.requires_save_as && shared.dirty());
-        assert_eq!(shared.save_as_name().as_deref(), Some("photo.pdf"));
+        assert_eq!(shared.save_as_name_plan(), Some((None, "photo.pdf".into())));
         assert_eq!(crate::output::folder(&shared.destination()), dir);
     });
 
@@ -6038,70 +6086,4 @@ fn unedited_picture_ctrl_s_opens_save_dialog_while_clean_signed_or_protected_pdf
         });
         let _ = fs::remove_dir_all(pdf_dir);
     }
-}
-
-#[gpui::test]
-fn cancelled_save_as_remembers_copy_intent_and_protected_name_probes_off_window_thread(
-    cx: &mut gpui::TestAppContext,
-) {
-    use std::time::{Duration, Instant};
-
-    // 1. Cancelling Save As or hitting it while busy remembers copy intent (`unresolved_copy`).
-    let (dir, view, vcx) = editable_tab("cancel-remembers-copy", cx);
-    let shared = vcx.read(|cx| view.read(cx).shared().unwrap().clone());
-    vcx.update(|_, cx| {
-        assert!(!shared.read(cx).unresolved_copy);
-        view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx));
-    });
-    vcx.run_until_parked();
-    assert!(vcx.did_prompt_for_new_path());
-    vcx.simulate_new_path_selection(|_| None);
-    vcx.run_until_parked();
-    assert!(vcx.read(|cx| shared.read(cx).unresolved_copy));
-    vcx.update(|_, cx| shared.update(cx, |doc, cx| doc.clear_save_failure(cx)));
-    assert!(!vcx.read(|cx| shared.read(cx).unresolved_copy));
-    // Refused because another Save As picker is already open also remembers copy intent.
-    vcx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.editor.busy = Some(BusyKind::Saving);
-            viewer.save_as_with_receipt(None, cx);
-            viewer.editor.busy = None;
-        });
-    });
-    assert!(vcx.read(|cx| shared.read(cx).unresolved_copy));
-    let _ = fs::remove_dir_all(dir);
-
-    // 2. Protected Save As does not block the window thread when the file's folder hangs.
-    cx.executor().allow_parking();
-    let (pdir, pview, pvcx) = editable_tab("protected-off-thread", cx);
-    let pshared = pvcx.read(|cx| pview.read(cx).shared().unwrap().clone());
-    let source = pvcx.read(|cx| pshared.read(cx).destination());
-    pvcx.update(|_, cx| {
-        pshared.update(cx, |doc, _| doc.protected = true);
-    });
-    let mut lanes = crate::jobs::files::testing::Guard::new(2, Duration::from_secs(60));
-    lanes.hold(source);
-    let started = Instant::now();
-    pvcx.update(|_, cx| {
-        pview.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx));
-    });
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "window thread must return immediately while protected copy name probes"
-    );
-    assert_eq!(
-        pvcx.read(|cx| pview.read(cx).editor.busy),
-        Some(BusyKind::Picker)
-    );
-    pvcx.executor()
-        .advance_clock(crate::store::reach::BRIEF + Duration::from_millis(100));
-    pvcx.run_until_parked();
-    assert!(
-        pvcx.did_prompt_for_new_path(),
-        "fallback (copy) prompt must open after BRIEF without hanging the window thread"
-    );
-    pvcx.simulate_new_path_selection(|_| None);
-    pvcx.run_until_parked();
-    lanes.release();
-    let _ = fs::remove_dir_all(pdir);
 }

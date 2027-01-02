@@ -558,15 +558,6 @@ impl SharedDocument {
         cx.notify();
     }
 
-    /// Remembers that the reader asked for a copy even when the chooser was cancelled or refused,
-    /// so closing a managed file never silently overwrites its original.
-    pub fn remember_copy_intent(&mut self, cx: &mut Context<Self>) {
-        if !self.unresolved_copy {
-            self.unresolved_copy = true;
-            cx.notify();
-        }
-    }
-
     pub fn clear_save_failure(&mut self, cx: &mut Context<Self>) {
         self.chooser_turns += 1;
         self.unresolved_copy = false;
