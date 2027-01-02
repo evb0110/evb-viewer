@@ -1313,7 +1313,12 @@ impl Viewer {
         } else {
             let mut display = div()
                 .id("page-navigation")
-                .role(Role::Button)
+                .keyboard_control_fill(
+                    Role::Button,
+                    page_state.enabled,
+                    theme,
+                    Some(theme.bar.hover),
+                )
                 .aria_label(label)
                 .aria_keyshortcuts(shortcut.clone())
                 .aria_description(value.clone())
@@ -1386,7 +1391,6 @@ impl Viewer {
             );
             if page_state.enabled {
                 display = display
-                    .keyboard_control_fill(theme, theme.bar.hover)
                     .control_states_in_group(theme.bar, false, Some(press_group("page-navigation")))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(press_with(&press));
@@ -1455,7 +1459,12 @@ impl Viewer {
         // with no chevron; clicking it still opens the zoom/view-mode popover.
         let mut display = div()
             .id("zoom-label")
-            .role(Role::Button)
+            .keyboard_control_fill(
+                Role::Button,
+                enabled,
+                theme,
+                (!open).then_some(theme.bar.hover),
+            )
             .aria_label(label)
             .aria_description(zoom.clone())
             .aria_expanded(open)
@@ -1485,14 +1494,10 @@ impl Viewer {
             }),
         );
         if enabled {
-            display = if open {
-                display.keyboard_control(theme)
-            } else {
-                display.keyboard_control_fill(theme, theme.bar.hover)
-            }
-            .control_states_in_group(theme.bar, held, Some(press_group("actual-size")))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(press_with(&press));
+            display = display
+                .control_states_in_group(theme.bar, held, Some(press_group("actual-size")))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(press_with(&press));
         }
         let display = full_height_press(
             track_button(display.app_tooltip(tip, ""), "actual-size", cx),
@@ -1577,10 +1582,9 @@ impl Viewer {
             let is_active = (effective - preset).abs() < 0.01;
             div()
                 .id(SharedString::from(format!("zoom-preset-{label}")))
-                .role(Role::Button)
                 .aria_label(label)
                 .aria_toggled(gpui::Toggled::from(is_active))
-                .keyboard_control(theme)
+                .keyboard_control(Role::Button, theme)
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -1694,7 +1698,7 @@ impl Viewer {
             div()
                 .id(id)
                 .debug_selector(move || id.to_owned())
-                .role(Role::Button)
+                .keyboard_control_when(Role::Button, !disabled, theme)
                 .aria_label(aria_name)
                 .aria_toggled(gpui::Toggled::from(is_active && !disabled))
                 .flex_1()
@@ -1719,8 +1723,7 @@ impl Viewer {
                         .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
                 .when(!disabled, |chip| {
-                    chip.keyboard_control(theme)
-                        .control_states(theme.raised.lifting(theme.text), is_active)
+                    chip.control_states(theme.raised.lifting(theme.text), is_active)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                             viewer.close_zoom_popover(super::FocusReturn::Page, window, cx);
@@ -1981,7 +1984,7 @@ impl Viewer {
         let focus_handle = toolbar_button_focus(trigger.id, enabled, window, cx);
         let mut btn = div()
             .id(trigger.id)
-            .role(Role::Button)
+            .keyboard_control_when(Role::Button, enabled, theme)
             .aria_label(label.clone())
             .aria_expanded(open)
             .track_focus(&focus_handle)
@@ -2035,7 +2038,6 @@ impl Viewer {
         );
         if enabled {
             btn = btn
-                .keyboard_control(theme)
                 .control_states_in_group(theme.bar, held, Some(press_group(id)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(press_with(&press));
@@ -3756,8 +3758,7 @@ impl Viewer {
                 let mut row = div()
                     .id(SharedString::from(format!("recent-file:{tip}")))
                     .debug_selector(|| format!("recent-row-{index}"))
-                    .role(Role::Button)
-                    .keyboard_control(theme)
+                    .keyboard_control(Role::Button, theme)
                     .aria_label(
                         [name, location.clone(), opened.clone()]
                             .into_iter()
@@ -3808,7 +3809,7 @@ impl Viewer {
                             .id(SharedString::from(format!("recent-reveal:{tip}")))
                             .debug_selector(move || format!("recent-reveal-{index}"))
                             .cursor_default()
-                            .role(Role::Button)
+                            .keyboard_control_when(Role::Button, reveal_target.is_some(), theme)
                             .aria_label(loc_aria)
                             .app_tooltip_with(loc_tip, "", loc_detail, crate::ui::TOOLTIP_DELAY)
                             .flex()
@@ -3836,7 +3837,6 @@ impl Viewer {
                             );
                         if let Some(reveal_path) = reveal_target {
                             loc_btn = loc_btn
-                                .keyboard_control(theme)
                                 .control_states(theme.row.lifting(theme.text), false)
                                 .on_click(move |_: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
@@ -4492,8 +4492,7 @@ fn opening_status(
                 div()
                     .id("dismiss-open")
                     .debug_selector(|| "dismiss-open".into())
-                    .role(Role::Button)
-                    .keyboard_control(theme)
+                    .keyboard_control(Role::Button, theme)
                     .aria_label(cancel.clone())
                     .flex_none()
                     .text_color(theme.primary)
