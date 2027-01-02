@@ -320,7 +320,9 @@ impl D3D11Renderer {
                 .swap_chain
                 .Present(0, DXGI_PRESENT(0))
         };
-        result.ok().context("Presenting swap chain failed")
+        result.ok().context("Presenting swap chain failed")?;
+        crate::software::note_first_present();
+        Ok(())
     }
 
     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
@@ -925,16 +927,7 @@ impl D3D11Renderer {
             0x8086 => "Intel Corporation".to_string(),
             id => format!("Unknown Vendor (ID: {:#X})", id),
         };
-        let driver_version = unsafe { devices.adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
-            .map(|version| {
-                format!(
-                    "{}.{}.{}.{}",
-                    version >> 48,
-                    (version >> 32) & 0xFFFF,
-                    (version >> 16) & 0xFFFF,
-                    version & 0xFFFF
-                )
-            })
+        let driver_version = crate::directx_devices::adapter_driver_version(&devices.adapter)
             .context("Failed to get gpu driver info")
             .log_err()
             .unwrap_or("Unknown Driver".to_string());

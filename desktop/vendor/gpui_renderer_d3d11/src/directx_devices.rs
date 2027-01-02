@@ -15,12 +15,49 @@ use windows::Win32::{
             D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
         },
         Dxgi::{
-            CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
-            IDXGIAdapter1, IDXGIFactory6,
+            CreateDXGIFactory2, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE,
+            DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIDevice,
+            IDXGIFactory6,
         },
     },
 };
 use windows::core::Interface;
+
+/// Version of a DXGI adapter's D3D driver, formatted as `a.b.c.d`.
+pub(crate) fn adapter_driver_version(adapter: &IDXGIAdapter1) -> Result<String> {
+    let v = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }?;
+    Ok(format!(
+        "{}.{}.{}.{}",
+        v >> 48,
+        (v >> 32) & 0xFFFF,
+        (v >> 16) & 0xFFFF,
+        v & 0xFFFF
+    ))
+}
+
+/// Identity (`vendor:device:a.b.c.d`) of a hardware DXGI adapter, if available.
+fn adapter_identity(adapter: &IDXGIAdapter1, desc: &DXGI_ADAPTER_DESC1) -> Option<String> {
+    if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+        return None;
+    }
+    let version = adapter_driver_version(adapter).ok()?;
+    Some(format!(
+        "{:04x}:{:04x}:{version}",
+        desc.VendorId, desc.DeviceId
+    ))
+}
+
+/// Identities (`vendor:device:a.b.c.d`) of all hardware DXGI adapters, without creating a device.
+pub fn driver_versions() -> Vec<String> {
+    let Ok(factory) = get_dxgi_factory(false) else {
+        return Vec::new();
+    };
+    (0..)
+        .map_while(|i| unsafe { factory.EnumAdapters(i) }.ok())
+        .filter_map(|adapter| adapter.cast::<IDXGIAdapter1>().ok())
+        .filter_map(|adapter| adapter_identity(&adapter, &unsafe { adapter.GetDesc1() }.ok()?))
+        .collect()
+}
 
 pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     (0..5)
@@ -139,6 +176,13 @@ fn get_adapter(
                 .trim_matches(char::from(0))
                 .to_string();
             log::info!("Using GPU: {}", gpu_name);
+            if !software {
+                crate::software::note_adapter_driver(
+                    (!last).then(|| adapter_identity(&adapter, &desc)).flatten(),
+                );
+            }
+        } else if !software {
+            crate::software::note_adapter_driver(None);
         }
         // Check to see whether the adapter supports Direct3D 11 and create
         // the device if it does.

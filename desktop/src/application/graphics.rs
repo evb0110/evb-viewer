@@ -1,16 +1,17 @@
 //! Whether Windows draws with the graphics driver. A driver that cannot make
 //! or keep a window's device is replaced inside GPUI's renderer. One that ends
-//! the process, at the start or later, leaves this module's marker, and the
-//! next start does without it.
+//! the process leaves this module's marker: the next start runs once in
+//! software and the start after tries the driver again. Only a second crash
+//! with the same driver version keeps software drawing until the driver
+//! version changes. A start marker stays until the first picture is shown: one
+//! unfinished start (power cut, force quit) tries the driver again at once,
+//! while a second unfinished start in a row runs once in software before trying
+//! the driver again.
 #[cfg(windows)]
 use gpui::App;
 #[cfg(windows)]
 use gpui_platform_windows::graphics_fallback as fallback;
-use std::{
-    fs,
-    path::Path,
-    time::{Duration, SystemTime},
-};
+use std::{fs, path::Path};
 
 /// Runs that file's tests with ours, on every system: a dependency's own are not run.
 #[cfg(test)]
@@ -26,22 +27,22 @@ mod windows_vsync_wake;
 
 const FILE: &str = ".graphics-start";
 const STARTING: &str = "starting";
-const SOFTWARE: &str = "software";
-const CRASHED: &str = "crashed";
-/// The driver gets another chance after this, as it may have been repaired.
-const RETRY_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
-/// A driver that draws this long after the first window has started well.
-#[cfg(windows)]
-const SETTLE: Duration = Duration::from_secs(2);
+const STARTING_AGAIN: &str = "starting2";
+const ONCE: &str = "once";
+const SOFT: &str = "soft";
+const RETRY: &str = "retry";
+const TWICE: &str = "twice";
+const KEEP: &str = "keep";
 
 /// Why the app draws without the driver, for the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Reason {
+enum Reason {
     DriverFailed,
-    /// The last start ended before it was done. The driver may have done that, or a power cut.
+    /// Two starts in a row ended before the first picture was shown.
     StartUnfinished,
 }
 
+#[cfg(windows)]
 impl Reason {
     fn text(self) -> &'static str {
         match self {
@@ -53,47 +54,86 @@ impl Reason {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Draw {
-    WithDriver,
-    InSoftware { news: Option<Reason> },
+    /// Try the graphics card. `prior` names the driver that failed once before this retry.
+    WithDriver {
+        prior: Option<String>,
+    },
+    InSoftware {
+        news: Option<Reason>,
+    },
 }
 
-/// Notes that a start is under way and says how it should draw.
-fn begin(marker: &Path, now: SystemTime) -> Draw {
-    let found = fs::read_to_string(marker).unwrap_or_default();
-    let recent = || {
-        fs::metadata(marker)
-            .and_then(|file| file.modified())
-            .is_ok_and(|written| {
-                now.duration_since(written)
-                    .is_ok_and(|age| age < RETRY_AFTER)
-            })
-    };
-    if found == SOFTWARE && recent() {
-        return Draw::InSoftware { news: None };
-    }
-    let news = match &*found {
-        CRASHED => Some(Reason::DriverFailed),
-        STARTING => Some(Reason::StartUnfinished),
-        _ => None,
-    };
-    if let Err(error) = fs::write(marker, news.map_or(STARTING, |_| SOFTWARE)) {
+fn record(marker: &Path, tag: &str, driver: Option<&str>) {
+    if let Err(error) = fs::write(marker, format!("{tag} {}", driver.unwrap_or(""))) {
         crate::app_log::error(&format!("the start of drawing is not recorded: {error}"));
     }
-    if news.is_some() {
-        Draw::InSoftware { news }
-    } else {
-        Draw::WithDriver
+}
+
+/// Tag to write when `current` fails after `prior`. Unknown or different drivers never lock.
+fn failure_tag(prior: Option<&str>, current: Option<&str>, hard: bool) -> &'static str {
+    let same = prior.is_some() && prior == current;
+    match (same, hard) {
+        (true, true) => TWICE,
+        (true, false) => KEEP,
+        (false, true) => ONCE,
+        (false, false) => SOFT,
     }
 }
 
-/// Ends what `begin` noted. A driver given up during this start stays so for a day.
-fn settle(marker: &Path, in_software: bool) {
-    if fs::read_to_string(marker).is_ok_and(|found| found == STARTING) {
-        let _ = if in_software {
-            fs::write(marker, SOFTWARE)
-        } else {
-            fs::remove_file(marker)
-        };
+/// Decides how this start draws from any marker and marks the start in progress
+/// whenever the driver will be tried. Queries `current_drivers` only when a
+/// marker names a driver, so clean and unfinished starts pay no DXGI cost.
+fn begin(marker: &Path, current_drivers: impl FnOnce() -> Vec<String>) -> Draw {
+    let found = fs::read_to_string(marker).unwrap_or_default();
+    let (tag, stored) = found.split_once(' ').unwrap_or((found.as_str(), ""));
+    let known = !stored.is_empty();
+    let valid = matches!(tag, ONCE | SOFT | RETRY | TWICE | KEEP);
+    let installed = valid && known && current_drivers().iter().any(|driver| driver == stored);
+    match tag {
+        STARTING => {
+            record(marker, STARTING_AGAIN, None);
+            Draw::WithDriver { prior: None }
+        }
+        STARTING_AGAIN => {
+            record(marker, RETRY, None);
+            Draw::InSoftware {
+                news: Some(Reason::StartUnfinished),
+            }
+        }
+        ONCE | SOFT if !known || installed => {
+            record(marker, RETRY, known.then_some(stored));
+            Draw::InSoftware {
+                news: (tag == ONCE).then_some(Reason::DriverFailed),
+            }
+        }
+        RETRY if !known || installed => {
+            record(marker, STARTING, None);
+            Draw::WithDriver {
+                prior: known.then(|| stored.to_owned()),
+            }
+        }
+        TWICE if installed => {
+            record(marker, KEEP, Some(stored));
+            Draw::InSoftware {
+                news: Some(Reason::DriverFailed),
+            }
+        }
+        KEEP if installed => Draw::InSoftware { news: None },
+        _ => {
+            record(marker, STARTING, None);
+            Draw::WithDriver { prior: None }
+        }
+    }
+}
+
+/// Removes the start marker once the first picture is shown or the app ends in
+/// order. Any crash or fallback marker written during this start stays.
+fn settle(marker: &Path) {
+    if let Ok(found) = fs::read_to_string(marker) {
+        let tag = found.split_once(' ').map_or(found.as_str(), |(tag, _)| tag);
+        if matches!(tag, STARTING | STARTING_AGAIN) {
+            let _ = fs::remove_file(marker);
+        }
     }
 }
 
@@ -105,24 +145,41 @@ static MARKER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::ne
 #[cfg(windows)]
 static CANNOT_DRAW: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
 
-/// Runs before GPUI touches the driver. The receiver hears once when it is given up.
 #[cfg(windows)]
-pub(super) fn prepare(
-    profile: Option<&Path>,
-    strings: &crate::shell::catalog::Strings,
-) -> futures::channel::mpsc::UnboundedReceiver<Reason> {
-    let (tx, rx) = futures::channel::mpsc::unbounded();
+pub(super) struct Watch {
+    failed: futures::channel::mpsc::UnboundedReceiver<Reason>,
+    presented: futures::channel::mpsc::UnboundedReceiver<()>,
+}
+
+/// Runs before GPUI touches the driver. Clears the start marker after the first
+/// picture is shown and notices once if the driver is given up.
+#[cfg(windows)]
+pub(super) fn prepare(profile: Option<&Path>, strings: &crate::shell::catalog::Strings) -> Watch {
+    let (tx, failed) = futures::channel::mpsc::unbounded();
+    let (presented_tx, presented) = futures::channel::mpsc::unbounded();
     simulate();
+    let mut on_failure = None;
     if let Some(profile) = profile {
         let _ = CANNOT_DRAW.set((
             strings.text("errors.runtime.startupTitle").to_owned(),
             strings.text(CANNOT_DRAW_KEY).to_owned(),
         ));
         let marker = MARKER.get_or_init(|| profile.join(FILE));
-        match begin(marker, SystemTime::now()) {
-            Draw::WithDriver => {
+        match begin(marker, fallback::driver_versions) {
+            Draw::WithDriver { prior } => {
                 crash::watch(marker);
+                let prior_for_adapter = prior.clone();
+                fallback::on_adapter_driver(move |driver| {
+                    crash::set_driver(
+                        failure_tag(prior_for_adapter.as_deref(), driver, true),
+                        driver,
+                    );
+                });
+                fallback::on_first_present(move || {
+                    let _ = presented_tx.unbounded_send(());
+                });
                 crate::store::drill::crash_at("graphics:crash");
+                on_failure = Some((marker.clone(), prior));
             }
             Draw::InSoftware { news } => {
                 fallback::draw_in_software();
@@ -133,16 +190,24 @@ pub(super) fn prepare(
         }
     }
     fallback::on_driver_failure(move || {
+        if let Some((marker, prior)) = &on_failure {
+            let current = crash::current_driver();
+            record(
+                marker,
+                failure_tag(prior.as_deref(), current.as_deref(), false),
+                current.as_deref(),
+            );
+        }
         let _ = tx.unbounded_send(Reason::DriverFailed);
     });
-    rx
+    Watch { failed, presented }
 }
 
-/// Called when the start has gone well or the app ends in order.
+/// Called when the first picture is shown, or when the app ends in order or panics.
 #[cfg(windows)]
 pub(super) fn settled() {
     if let Some(marker) = MARKER.get() {
-        settle(marker, fallback::draws_in_software());
+        settle(marker);
     }
 }
 
@@ -168,7 +233,7 @@ fn forget() {
 }
 
 /// GPUI panics when no device can be made at all, before there is a window to
-/// tell it in. Called by the panic hook, after `settled`.
+/// tell it in. Called by the panic hook.
 #[cfg(windows)]
 pub(crate) fn report_panic(info: &std::panic::PanicHookInfo<'_>) {
     if let Some((title, description)) = CANNOT_DRAW.get()
@@ -181,13 +246,23 @@ pub(crate) fn report_panic(info: &std::panic::PanicHookInfo<'_>) {
     }
 }
 
-/// Watches the first seconds of drawing and tells the user once if the driver failed.
+/// Clears the start marker after the first picture is shown and tells the user
+/// once if the graphics driver failed or two starts did not finish.
 #[cfg(windows)]
-pub(super) fn watch(mut failed: futures::channel::mpsc::UnboundedReceiver<Reason>, cx: &mut App) {
+pub(super) fn watch(watch: Watch, cx: &mut App) {
     use futures::StreamExt as _;
+    let Watch {
+        mut failed,
+        mut presented,
+    } = watch;
+    cx.background_executor()
+        .spawn(async move {
+            if presented.next().await.is_some() {
+                settled();
+            }
+        })
+        .detach();
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(SETTLE).await;
-        settled();
         if let Some(reason) = failed.next().await {
             cx.update(|cx| {
                 let text = cx
@@ -249,11 +324,20 @@ fn draws(module: &[u16]) -> bool {
     })
 }
 
-/// A driver can also end the process long after a good start.
+/// A driver can end the process at startup or while drawing later.
 #[cfg(windows)]
 mod crash {
-    use super::{CRASHED, draws, fallback};
-    use std::{ffi::c_void, os::windows::ffi::OsStrExt as _, path::Path, ptr, sync::OnceLock};
+    use super::{ONCE, draws, fallback};
+    use std::{
+        ffi::c_void,
+        os::windows::ffi::OsStrExt as _,
+        path::Path,
+        ptr,
+        sync::{
+            Mutex, OnceLock,
+            atomic::{AtomicU8, AtomicUsize, Ordering},
+        },
+    };
     use windows_sys::Win32::{
         Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE},
         Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, WriteFile},
@@ -270,16 +354,54 @@ mod crash {
         },
     };
 
+    const NOTE_CAP: usize = 96;
     static PATH: OnceLock<Vec<u16>> = OnceLock::new();
+    static NOTES: [[AtomicU8; NOTE_CAP]; 2] = [const { [const { AtomicU8::new(0) }; NOTE_CAP] }; 2];
+    static LENS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    static WRITE_LOCK: Mutex<()> = Mutex::new(());
     static PREVIOUS: OnceLock<LPTOP_LEVEL_EXCEPTION_FILTER> = OnceLock::new();
 
-    /// Leaves word in `marker` when the driver ends the app.
+    /// Leaves `<tag> <driver>` in `marker` when the driver ends the app.
     pub(super) fn watch(marker: &Path) {
+        set_driver(ONCE, None);
         let path = marker.as_os_str().encode_wide().chain([0]).collect();
         if PATH.set(path).is_ok() {
             // SAFETY: `ended` lives as long as the process and fits the filter type.
             let _ = PREVIOUS.set(unsafe { SetUnhandledExceptionFilter(Some(ended)) });
         }
+    }
+
+    /// Updates the lock-free crash note when `get_adapter` selects a hardware adapter.
+    pub(super) fn set_driver(tag: &str, driver: Option<&str>) {
+        let _guard = WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let text = format!("{tag} {}", driver.unwrap_or(""));
+        let next = ACTIVE.load(Ordering::Relaxed) ^ 1;
+        let len = text.len().min(NOTE_CAP);
+        for (slot, &byte) in NOTES[next].iter().zip(&text.as_bytes()[..len]) {
+            slot.store(byte, Ordering::Relaxed);
+        }
+        LENS[next].store(len, Ordering::Release);
+        ACTIVE.store(next, Ordering::Release);
+    }
+
+    fn load_note(buf: &mut [u8; NOTE_CAP]) -> usize {
+        let idx = ACTIVE.load(Ordering::Acquire);
+        let len = LENS[idx].load(Ordering::Acquire).min(NOTE_CAP);
+        for (dst, src) in buf[..len].iter_mut().zip(&NOTES[idx][..len]) {
+            *dst = src.load(Ordering::Relaxed);
+        }
+        len
+    }
+
+    /// Active hardware adapter identity last recorded by `set_driver`, if known.
+    pub(super) fn current_driver() -> Option<String> {
+        let mut buf = [0u8; NOTE_CAP];
+        let len = load_note(&mut buf);
+        let (_, driver) = std::str::from_utf8(&buf[..len]).ok()?.split_once(' ')?;
+        (!driver.is_empty()).then(|| driver.to_owned())
     }
 
     /// Runs in a process that is already broken: it neither allocates nor locks.
@@ -331,7 +453,14 @@ mod crash {
     }
 
     fn note() {
-        let Some(path) = PATH.get() else { return };
+        let Some(path) = PATH.get() else {
+            return;
+        };
+        let mut buf = [0u8; NOTE_CAP];
+        let len = load_note(&mut buf);
+        if len == 0 {
+            return;
+        }
         // SAFETY: the path is NUL terminated, and the handle is closed once.
         unsafe {
             let file = CreateFileW(
@@ -347,8 +476,8 @@ mod crash {
                 let mut written = 0;
                 WriteFile(
                     file,
-                    CRASHED.as_ptr(),
-                    CRASHED.len() as u32,
+                    buf.as_ptr(),
+                    len as u32,
                     &mut written,
                     ptr::null_mut(),
                 );
@@ -361,6 +490,14 @@ mod crash {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GPU1: &str = "8086:46a6:31.0.101.4502";
+    const V1: &str = "10de:2504:31.0.15.4633";
+    const V2: &str = "10de:2504:32.0.15.6070";
+
+    fn list(drivers: &'static [&'static str]) -> impl FnOnce() -> Vec<String> {
+        move || drivers.iter().map(|driver| (*driver).to_owned()).collect()
+    }
 
     #[test]
     fn only_direct3d_and_graphics_drivers_draw() {
@@ -384,59 +521,170 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_ended_while_drawing_is_followed_by_a_day_in_software() {
+    fn an_unfinished_start_tries_the_driver_again_at_once_without_querying_dxgi() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join(FILE);
-        let now = SystemTime::now() + Duration::from_secs(1);
-        assert_eq!(begin(&marker, now), Draw::WithDriver);
-        // The process ended here.
+        let mut queries = 0;
+        let mut no_dxgi = |marker: &Path| {
+            begin(marker, || {
+                queries += 1;
+                vec![V1.to_owned()]
+            })
+        };
+        // Clean start writes a start marker and removes it once settled.
+        assert_eq!(no_dxgi(&marker), Draw::WithDriver { prior: None });
+        assert!(marker.exists());
+        settle(&marker);
+        assert!(!marker.exists());
+
+        // First unfinished start (power cut / force quit): next start tries the driver at once.
+        assert_eq!(no_dxgi(&marker), Draw::WithDriver { prior: None });
+        assert_eq!(no_dxgi(&marker), Draw::WithDriver { prior: None });
+        settle(&marker);
+        assert!(!marker.exists());
+
+        // Two unfinished starts in a row (hang / fastfail): one software run with notice,
+        // settle leaves the retry marker intact, and the following start tries the driver again.
+        assert_eq!(no_dxgi(&marker), Draw::WithDriver { prior: None });
+        assert_eq!(no_dxgi(&marker), Draw::WithDriver { prior: None });
         assert_eq!(
-            begin(&marker, now),
+            no_dxgi(&marker),
             Draw::InSoftware {
-                news: Some(Reason::StartUnfinished)
+                news: Some(Reason::StartUnfinished),
             }
         );
-        settle(&marker, true);
-        assert_eq!(begin(&marker, now), Draw::InSoftware { news: None });
-        settle(&marker, true);
-        assert_eq!(begin(&marker, now + RETRY_AFTER), Draw::WithDriver);
-    }
+        settle(&marker);
+        assert!(marker.exists(), "settle must preserve the retry marker");
+        assert_eq!(no_dxgi(&marker), Draw::WithDriver { prior: None });
+        settle(&marker);
+        assert!(!marker.exists());
 
-    /// The marker of a start that was cut off says nothing of the driver. The one the crash filter writes does.
-    #[test]
-    fn only_a_driver_that_crashed_is_named() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join(FILE);
-        for (found, reason) in [
-            (STARTING, Reason::StartUnfinished),
-            (CRASHED, Reason::DriverFailed),
-        ] {
-            fs::write(&marker, found).unwrap();
-            let draw = begin(&marker, SystemTime::now());
-            assert_eq!(draw, Draw::InSoftware { news: Some(reason) });
-            assert_eq!(fs::read_to_string(&marker).unwrap(), SOFTWARE);
-        }
-    }
-
-    #[test]
-    fn a_good_start_leaves_nothing_behind() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join(FILE);
-        for _ in 0..2 {
-            assert_eq!(begin(&marker, SystemTime::now()), Draw::WithDriver);
-            settle(&marker, false);
+        // Legacy markers from older versions also try the driver again without querying DXGI.
+        for old in ["starting", "software", "crashed"] {
+            fs::write(&marker, old).unwrap();
+            assert_eq!(no_dxgi(&marker), Draw::WithDriver { prior: None });
+            settle(&marker);
             assert!(!marker.exists());
         }
+        assert_eq!(
+            queries, 0,
+            "clean and unfinished starts must not query DXGI"
+        );
     }
 
     #[test]
-    fn a_driver_given_up_during_the_start_is_not_tried_at_the_next_one() {
+    fn one_driver_crash_gives_one_software_run_then_one_retry_before_keeping_software() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join(FILE);
-        let now = SystemTime::now() + Duration::from_secs(1);
-        assert_eq!(begin(&marker, now), Draw::WithDriver);
-        settle(&marker, true);
-        assert_eq!(begin(&marker, now), Draw::InSoftware { news: None });
+        // First real driver crash -> one software run with notice, then one retry carrying V1.
+        record(&marker, ONCE, Some(V1));
+        settle(&marker);
+        assert_eq!(
+            begin(&marker, list(&[V1])),
+            Draw::InSoftware {
+                news: Some(Reason::DriverFailed),
+            }
+        );
+        assert_eq!(
+            begin(&marker, list(&[V1])),
+            Draw::WithDriver {
+                prior: Some(V1.into())
+            }
+        );
+        settle(&marker);
+        assert!(!marker.exists());
+        // If that retry finishes without crashing, future starts are clean.
+        assert_eq!(
+            begin(&marker, list(&[V1])),
+            Draw::WithDriver { prior: None }
+        );
+        settle(&marker);
+
+        // Second crash on the same driver -> keeps software drawing until its version changes.
+        assert_eq!(failure_tag(Some(V1), Some(V1), true), TWICE);
+        record(&marker, TWICE, Some(V1));
+        settle(&marker);
+        assert_eq!(
+            begin(&marker, list(&[V1])),
+            Draw::InSoftware {
+                news: Some(Reason::DriverFailed),
+            }
+        );
+        settle(&marker);
+        assert_eq!(begin(&marker, list(&[V1])), Draw::InSoftware { news: None });
+        assert_eq!(
+            begin(&marker, list(&[V2])),
+            Draw::WithDriver { prior: None }
+        );
+        settle(&marker);
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn dual_gpu_and_unknown_drivers_only_lock_on_a_second_crash_of_the_same_driver() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(FILE);
+        // Different or unknown driver on retry counts as a first crash, never a lock.
+        assert_eq!(failure_tag(Some(GPU1), Some(V1), true), ONCE);
+        assert_eq!(failure_tag(Some(GPU1), Some(V1), false), SOFT);
+        assert_eq!(failure_tag(Some(GPU1), None, true), ONCE);
+        assert_eq!(failure_tag(None, None, true), ONCE);
+        assert_eq!(failure_tag(None, Some(V1), false), SOFT);
+        assert_eq!(failure_tag(Some(V1), Some(V1), false), KEEP);
+
+        // Adapter 1 (GPU1) failed once; retry selected adapter 2 (V1) which failed once -> not locked.
+        record(&marker, ONCE, Some(GPU1));
+        assert_eq!(
+            begin(&marker, list(&[GPU1, V1])),
+            Draw::InSoftware {
+                news: Some(Reason::DriverFailed),
+            }
+        );
+        let Draw::WithDriver { prior } = begin(&marker, list(&[GPU1, V1])) else {
+            panic!("expected retry");
+        };
+        record(
+            &marker,
+            failure_tag(prior.as_deref(), Some(V1), true),
+            Some(V1),
+        );
+        assert_eq!(
+            begin(&marker, list(&[GPU1, V1])),
+            Draw::InSoftware {
+                news: Some(Reason::DriverFailed),
+            }
+        );
+        assert_eq!(
+            begin(&marker, list(&[GPU1, V1])),
+            Draw::WithDriver {
+                prior: Some(V1.into())
+            }
+        );
+
+        // Second crash on V1 locks until V1 updates, even while GPU1 is unchanged.
+        record(&marker, failure_tag(Some(V1), Some(V1), false), Some(V1));
+        settle(&marker);
+        assert_eq!(
+            begin(&marker, list(&[GPU1, V1])),
+            Draw::InSoftware { news: None }
+        );
+        assert_eq!(
+            begin(&marker, list(&[GPU1, V2])),
+            Draw::WithDriver { prior: None }
+        );
+
+        // Unknown driver identity never locks across restarts.
+        record(&marker, ONCE, None);
+        assert_eq!(
+            begin(&marker, list(&[V1])),
+            Draw::InSoftware {
+                news: Some(Reason::DriverFailed),
+            }
+        );
+        assert_eq!(
+            begin(&marker, list(&[V1])),
+            Draw::WithDriver { prior: None }
+        );
     }
 
     #[cfg(windows)]
@@ -445,7 +693,7 @@ mod tests {
         use crate::shell::catalog::Strings;
         use std::{
             process::{Child, Command},
-            time::Instant,
+            time::{Duration, Instant},
         };
         use windows_sys::Win32::{
             System::LibraryLoader::LoadLibraryW,
@@ -467,7 +715,7 @@ mod tests {
             child
         }
 
-        fn prepared() -> futures::channel::mpsc::UnboundedReceiver<Reason> {
+        fn prepared() -> Watch {
             let profile = std::path::PathBuf::from(std::env::var_os(PROFILE).unwrap());
             prepare(Some(&profile), &Strings::default())
         }
@@ -476,7 +724,6 @@ mod tests {
         #[ignore = "started by the crash test"]
         fn crash_child() {
             let _failed = prepared();
-            settled();
             let address = if std::env::var(FAULT).unwrap() == "driver" {
                 let name: Vec<_> = "d3d11.dll\0".encode_utf16().collect();
                 // SAFETY: the name is NUL terminated.
@@ -501,7 +748,7 @@ mod tests {
                         news: Some(Reason::DriverFailed),
                     },
                 ),
-                ("app", Draw::WithDriver),
+                ("app", Draw::WithDriver { prior: None }),
             ] {
                 let dir = tempfile::tempdir().unwrap();
                 let output = child("crash_child", dir.path())
@@ -513,7 +760,10 @@ mod tests {
                     Some(windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION),
                     "{output:?}"
                 );
-                assert_eq!(begin(&dir.path().join(FILE), SystemTime::now()), next);
+                assert_eq!(
+                    begin(&dir.path().join(FILE), fallback::driver_versions),
+                    next
+                );
             }
         }
 
@@ -522,7 +772,6 @@ mod tests {
         fn no_drawing_child() {
             let _failed = prepared();
             std::panic::set_hook(Box::new(|info| {
-                settled();
                 report_panic(info);
                 std::process::exit(70);
             }));

@@ -12,8 +12,14 @@ use anyhow::{Result, anyhow};
 /// Two lost devices within this time are a failing driver, not one reset.
 const LOSS_WINDOW: Duration = Duration::from_secs(5 * 60);
 
+type Notify = Box<dyn Fn() + Send + Sync>;
+type AdapterNotify = Box<dyn Fn(Option<&str>) + Send + Sync>;
+
 static SOFTWARE: AtomicBool = AtomicBool::new(false);
-static ON_FAILURE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+static PRESENTED: AtomicBool = AtomicBool::new(false);
+static ON_FAILURE: OnceLock<Notify> = OnceLock::new();
+static ON_ADAPTER: OnceLock<AdapterNotify> = OnceLock::new();
+static ON_PRESENT: OnceLock<Notify> = OnceLock::new();
 static DRILL: AtomicU8 = AtomicU8::new(0);
 
 /// Uses Windows' own software adapter for every device made from now on.
@@ -29,6 +35,31 @@ pub fn draws_in_software() -> bool {
 /// Sets what runs, on any thread, when a failing driver is given up.
 pub fn on_driver_failure(notify: impl Fn() + Send + Sync + 'static) {
     let _ = ON_FAILURE.set(Box::new(notify));
+}
+
+/// Sets what runs whenever `get_adapter` selects a hardware DXGI adapter.
+pub fn on_adapter_driver(notify: impl Fn(Option<&str>) + Send + Sync + 'static) {
+    let _ = ON_ADAPTER.set(Box::new(notify));
+}
+
+pub(crate) fn note_adapter_driver(driver: Option<String>) {
+    if let Some(notify) = ON_ADAPTER.get() {
+        notify(driver.as_deref());
+    }
+}
+
+/// Sets what runs once after the first swap-chain present succeeds.
+pub fn on_first_present(notify: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_PRESENT.set(Box::new(notify));
+}
+
+pub(crate) fn note_first_present() {
+    if !PRESENTED.load(Ordering::Relaxed)
+        && !PRESENTED.swap(true, Ordering::AcqRel)
+        && let Some(notify) = ON_PRESENT.get()
+    {
+        notify();
+    }
 }
 
 /// Gives the driver up. False when software drawing has failed itself.
