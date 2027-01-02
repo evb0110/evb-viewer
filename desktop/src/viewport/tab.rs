@@ -4124,6 +4124,10 @@ pub(super) mod tests {
         assert_eq!(page_bounds(&view, cx), None, "page 1 is not laid out");
         draw(&view, cx, &[gpui::point(x(0.5), y), gpui::point(x(0.6), y)]);
         scroll(100. - away, cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(450));
+        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+        cx.run_until_parked();
         let back = page_bounds(&view, cx).expect("page 1 laid out again");
         assert!(back.origin.y < page.origin.y, "the page came back higher");
         draw(&view, cx, &[gpui::point(x(0.7), y), gpui::point(x(0.8), y)]);

@@ -1032,6 +1032,12 @@ mod tests {
         let mut generation = 1000;
         view.update(cx, |viewer, cx| {
             book(viewer, 30, &mut generation, cx);
+            // Drop the 1.0x tiles from book() before warming 0.75x so they do not linger
+            // as a protected stand-in on page 1 until the 1 s tidy timer runs.
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
             viewer.zoom = super::super::Zoom::Manual(0.75);
         });
         // Warm pages 8..=10 at 0.75x (fits well inside the 64 MiB retained cap at 2x HiDPI),
@@ -2904,9 +2910,9 @@ mod tests {
             doc.tiles.frame_painted(&mut viewer.ledger);
             doc.tiles.frame_painted(&mut viewer.ledger);
             viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
-            viewer.scale_factor = 1.0;
             book(viewer, 30, &mut generation, cx);
-            // Warm far page 25 at 1.0x (for KeepNear) and page 1 rotated 90° (for retire_other_scales).
+            viewer.zoom = super::super::Zoom::Manual(0.5);
+            // Warm far page 25 at 0.5x (for KeepNear) and page 1 rotated 90° (for retire_other_scales).
             viewer.jump(25);
             next(viewer, cx);
             deliver_tiles(viewer, &mut generation);
@@ -3081,9 +3087,11 @@ mod tests {
             viewer.zoom = super::super::Zoom::Manual(0.5);
             viewer.jump(2);
             next(viewer, cx);
-            let bar = viewer.scrollbar(gpui::Axis::Vertical).unwrap();
-            let below = point(bar.track().center().x, bar.track().bottom() - px(4.0));
+            let before = viewer.scroll.top;
+            let area = viewer.page_hitbox.as_ref().unwrap().bounds;
+            let below = point(area.right() - px(4.0), area.bottom() - px(20.0));
             assert!(viewer.scrollbar_down(below));
+            assert!(viewer.scroll.top > before);
         });
         let track = tick(&view, 0.0, cx);
         assert!(track.strip.is_none() && !cx.read(|cx| view.read(cx).quiet.on));
@@ -3181,9 +3189,22 @@ mod tests {
         let (dir, view, cx) = editable_tab("step1-open-scroll", cx);
         let mut generation = 1000;
         view.update(cx, |viewer, cx| {
-            book(viewer, 30, &mut generation, cx);
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.pages = vec![page; 30];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
             viewer.status = super::super::Status::Presenting;
             viewer.rested = false;
+            next(viewer, cx);
         });
         // Scroll fast immediately during Presenting so quiet.on latches true.
         for dy in [600.0, 1200.0, 1200.0] {
