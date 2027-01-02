@@ -599,6 +599,13 @@ fn append_mutations(pdf: &Path, mutations: &Path) -> Reply {
     requests::mutations(pdf, pdf, mutations, "D:20260827230000Z", None)
 }
 
+/// qpdf copies a string that starts with a UTF-8 marker into JSON v1 and v2
+/// unchecked, so a random trailer /ID can make its output invalid UTF-8. One
+/// character per byte keeps every byte; text beyond ASCII reads as its bytes.
+fn qpdf_json_text(output: &[u8]) -> String {
+    output.iter().copied().map(char::from).collect()
+}
+
 fn qpdf_objects_json(pdf: &Path) -> String {
     qpdf_objects_json_for(pdf, [])
 }
@@ -616,7 +623,7 @@ fn qpdf_objects_json_for(pdf: &Path, ids: impl IntoIterator<Item = String>) -> S
         "qpdf object JSON read failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout).unwrap()
+    qpdf_json_text(&output.stdout)
 }
 
 fn qpdf_selected_objects(pdf: &Path, ids: impl IntoIterator<Item = String>) -> Value {
@@ -636,7 +643,7 @@ fn qpdf_json_v2(pdf: &Path) -> String {
         "qpdf JSON v2 read failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout).unwrap()
+    qpdf_json_text(&output.stdout)
 }
 
 fn assert_active_hash_resources(pdf: &Path) {
@@ -1089,6 +1096,36 @@ fn appends_metadata_to_a_sparse_pdf_beyond_four_gib() {
     );
     assert!(fs::metadata(&pdf).unwrap().len() > original_len);
     assert_qpdf_check(&pdf);
+}
+
+#[test]
+fn qpdf_json_keeps_a_file_id_that_is_not_utf8() {
+    let pdf = temp_path("binary-file-id", "pdf");
+    let _cleanup = TempFiles::new(vec![pdf.clone()]);
+    write_page_local_note_pdf(&pdf, false, false);
+    let mut bytes = fs::read(&pdf).unwrap();
+    let trailer_end = b">>\nstartxref";
+    let end = bytes
+        .windows(trailer_end.len())
+        .rposition(|part| part == trailer_end)
+        .unwrap();
+    let id = "EFBBBF14D7DAF286E995365CD7AE06F5";
+    bytes.splice(end..end, format!("/ID[<{id}><{id}>]").into_bytes());
+    fs::write(&pdf, bytes).unwrap();
+
+    // qpdf drops the marker and prints the other bytes as they are.
+    let printed = "\u{14}\u{d7}\u{da}\u{f2}\u{86}\u{e9}\u{95}6\\\u{d7}\u{ae}\u{6}\u{f5}";
+    let objects = qpdf_selected_objects(&pdf, []);
+    assert_eq!(
+        objects["trailer"]["/ID"],
+        serde_json::json!([printed, printed])
+    );
+    assert_eq!(objects["6 0 R"]["/Contents"], "legacy note");
+    let v2: Value = serde_json::from_str(&qpdf_json_v2(&pdf)).unwrap();
+    assert_eq!(
+        v2["qpdf"][1]["trailer"]["value"]["/ID"][0],
+        format!("u:{printed}")
+    );
 }
 
 #[test]
