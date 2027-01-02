@@ -538,12 +538,14 @@ mod tests {
         let path2 = dir.path().join("lasting-2.pdf");
         std::fs::write(&path1, b"%PDF-1.4\n%l1\n").unwrap();
         std::fs::write(&path2, b"%PDF-1.4\n%l2\n").unwrap();
+        // A failed request would ask for a new frame after 250 ms, so these readers stay silent.
+        let (wake, _asked) = std::sync::mpsc::sync_channel(64);
 
         cx.update(|cx| {
             let options = test_session(cx);
             let readers = cx.global::<Session>().readers.clone();
-            let opened1 = readers.inert_pdf_pages(path1.clone(), vec![page; 4]);
-            let opened2 = readers.inert_pdf_pages(path2.clone(), vec![page; 4]);
+            let opened1 = readers.unanswered_pdf_pages(path1, vec![page; 4], wake.clone());
+            let opened2 = readers.unanswered_pdf_pages(path2, vec![page; 4], wake);
             window::open(options.clone(), vec![Seed::opened(Ok(opened1))], None, cx);
             window::open(options, vec![Seed::opened(Ok(opened2))], None, cx);
         });
