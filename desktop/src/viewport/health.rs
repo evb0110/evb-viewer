@@ -1373,7 +1373,11 @@ mod tests {
                     );
                     generation += 1;
                     assert_eq!(
-                        doc.tiles.next_rail_request(generation, &viewer.ledger),
+                        doc.tiles.next_priority_rail_request(
+                            generation,
+                            std::slice::from_ref(thumb),
+                            &viewer.ledger,
+                        ),
                         Some(thumb.clone())
                     );
                     fail_tile(viewer, generation, thumb, oob, cx);
@@ -1393,7 +1397,11 @@ mod tests {
                 assert!(doc.tiles.thumbnail_failed(thumb) && doc.tiles.missing() == 0);
                 generation += 1;
                 assert_eq!(
-                    doc.tiles.next_rail_request(generation, &viewer.ledger),
+                    doc.tiles.next_priority_rail_request(
+                        generation,
+                        std::slice::from_ref(thumb),
+                        &viewer.ledger,
+                    ),
                     None
                 );
             }
