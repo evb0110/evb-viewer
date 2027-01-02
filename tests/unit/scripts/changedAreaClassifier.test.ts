@@ -1817,8 +1817,27 @@ describe('changed-area classifier', () => {
                     "contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native')",
                 );
                 expect(jobs.desktop_engine_tests?.if).not.toContain("&& needs.changed_areas.outputs.complete_set == 'true'");
-                expect(jobs.desktop_engine_tests_windows?.needs).toBe('changed_areas');
+                expect(jobs.desktop_engine_tests_windows?.needs).toEqual([
+                    'changed_areas',
+                    'desktop_native',
+                    'windows_atomic_pdf_replacement',
+                ]);
                 expect(jobs.desktop_engine_tests_windows?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
+                expect(jobs.desktop_engine_tests_windows?.if).toContain("needs.windows_atomic_pdf_replacement.result == 'skipped'");
+                expect(
+                    jobs.windows_atomic_pdf_replacement?.steps.some(({ with: stepWith }) => stepWith?.name === 'windows-native-tools'),
+                ).toBe(true);
+                expect(jobs.desktop_native?.steps.some(({ with: stepWith }) => stepWith?.name === 'desktop-test-program-Windows')).toBe(
+                    true,
+                );
+                expect(
+                    jobs.desktop_engine_tests_windows?.steps.some(({ with: stepWith }) => stepWith?.name === 'windows-native-tools'),
+                ).toBe(true);
+                expect(
+                    jobs.desktop_engine_tests_windows?.steps.some(
+                        ({ with: stepWith }) => stepWith?.name === 'desktop-test-program-Windows',
+                    ),
+                ).toBe(true);
                 expect(jobs.desktop_engine_tests_windows?.steps.some(({ uses }) => uses === './.github/actions/setup-windows-runner')).toBe(
                     true,
                 );

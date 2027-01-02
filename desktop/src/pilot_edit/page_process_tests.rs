@@ -5307,10 +5307,9 @@ fn a_value_set_back_after_a_page_move_survives_a_crash() {
 
 /// A bookmark, label or opening page changed twice, once under a page change and once over it, and then a
 /// Save that fails or is cut at each of its points, or an undo past it. Whichever bytes the next start
-/// opens, the drafts over them hold the rest. `EVB_ALL_CUT_SAVES` runs all 150 cases instead of 15.
-#[test]
-#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
-fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past_it() {
+/// opens, the drafts over them hold the rest. `EVB_ALL_CUT_SAVES` runs all 50 cases per part (150 total)
+/// instead of 5 per part (15 total).
+fn assert_metadata_part_survives_cut_save_and_undo(nth_part: usize, part: &str) {
     use crate::{
         history::{
             ledger::Direction,
@@ -5329,7 +5328,7 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
             of.opening,
         )
     };
-    let alter = |of: &Metadata, part: &str, round: usize| {
+    let alter = |of: &Metadata, round: usize| {
         let mut next = of.clone();
         match part {
             "bookmarks" => {
@@ -5365,88 +5364,106 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
     let mut opened = std::collections::BTreeMap::<(bool, bool), u32>::new();
     let mut failures = Vec::new();
     let mut runs = 0;
-    for (nth_part, part) in ["bookmarks", "labels", "opening"].into_iter().enumerate() {
-        for (nth_point, point) in points.into_iter().enumerate() {
-            for (nth_end, (end, steps)) in ends.into_iter().enumerate() {
-                // Every part with every end, and every point at least once.
-                if !all && nth_point != (5 + 3 * nth_part + 4 * nth_end) % points.len() {
-                    continue;
-                }
-                let case = format!("cut-save-{part}-{point}-{end}-{steps}");
-                let mut check = check_pdf(&case, linked_book);
-                reread(&mut check);
-                let first = alter(check.edits.metadata(), part, 0);
-                assert!(check.edits.set_metadata(first).unwrap());
-                rotate(&mut check, 1, 90);
-                reread(&mut check);
-                let second = alter(check.edits.metadata(), part, 1);
-                assert!(check.edits.set_metadata(second).unwrap());
+    for (nth_point, point) in points.into_iter().enumerate() {
+        for (nth_end, (end, steps)) in ends.into_iter().enumerate() {
+            // Every part with every end, and every point at least once across the three parts.
+            if !all && nth_point != (5 + 3 * nth_part + 4 * nth_end) % points.len() {
+                continue;
+            }
+            let case = format!("cut-save-{part}-{point}-{end}-{steps}");
+            let mut check = check_pdf(&case, linked_book);
+            reread(&mut check);
+            let first = alter(check.edits.metadata(), 0);
+            assert!(check.edits.set_metadata(first).unwrap());
+            rotate(&mut check, 1, 90);
+            reread(&mut check);
+            let second = alter(check.edits.metadata(), 1);
+            assert!(check.edits.set_metadata(second).unwrap());
+            store_drafts(&check);
+
+            let pages = boxes(&check);
+            let ticket = check
+                .edits
+                .begin_save(None, &check.revision, pages.clone(), false)
+                .unwrap();
+            if end == "cut" {
+                // Nothing after the point runs, as after a kill.
+                testing::on(point, || std::panic::resume_unwind(Box::new(Forced)));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+                testing::clear();
+            } else {
+                testing::on(point, || Err(std::io::Error::other(Forced)));
+                let done = ticket.run();
+                testing::clear();
+                let _ = check.edits.finish_save(done);
                 store_drafts(&check);
-
-                let pages = boxes(&check);
-                let ticket = check
-                    .edits
-                    .begin_save(None, &check.revision, pages.clone(), false)
-                    .unwrap();
-                if end == "cut" {
-                    // Nothing after the point runs, as after a kill.
-                    testing::on(point, || std::panic::resume_unwind(Box::new(Forced)));
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
-                    testing::clear();
-                } else {
-                    testing::on(point, || Err(std::io::Error::other(Forced)));
-                    let done = ticket.run();
-                    testing::clear();
-                    let _ = check.edits.finish_save(done);
+                // The second change, the page change, the first change.
+                for _ in 0..steps {
+                    assert!(check.edits.step(Direction::Undo, false).unwrap(), "{case}");
+                }
+                if steps != 2 {
                     store_drafts(&check);
-                    // The second change, the page change, the first change.
-                    for _ in 0..steps {
-                        assert!(check.edits.step(Direction::Undo, false).unwrap(), "{case}");
-                    }
-                    if steps != 2 {
-                        store_drafts(&check);
-                    }
                 }
-                let wanted = shown(check.edits.metadata());
+            }
+            let wanted = shown(check.edits.metadata());
 
-                let store = check.edits.document.store.clone().unwrap();
-                let id = {
-                    let slot = check.edits.document.directory.lock();
-                    let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
-                    slot.as_ref().unwrap().id().to_owned()
-                };
-                let source = check.source.clone();
-                drop(check);
-                let directory = DocumentDirectory::open(&store, &id).unwrap();
-                let drafts = directory.drafts().unwrap().is_some();
-                let (mut edits, _) = recover_pages(&source, &store, directory, &pages);
-                let working = edits.working().map(|lease| lease.path.clone());
-                *opened.entry((working.is_some(), drafts)).or_default() += 1;
-                let bytes = working.unwrap_or_else(|| source.clone());
-                let revision = engine::file_revision(&source).unwrap();
-                edits
-                    .import(PilotEdit::read_annotations(&bytes).unwrap(), &revision)
-                    .unwrap();
-                edits.import_metadata(read(&bytes));
-                runs += 1;
-                if shown(edits.metadata()) != wanted {
-                    failures.push(format!("{case}: recovered {:?}", shown(edits.metadata())));
-                }
-                if edits.dirty() {
-                    edits.save(None, &revision, &pages).unwrap();
-                }
-                if shown(&read(&source)) != wanted {
-                    failures.push(format!("{case}: saved {:?}", shown(&read(&source))));
-                }
+            let store = check.edits.document.store.clone().unwrap();
+            let id = {
+                let slot = check.edits.document.directory.lock();
+                let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.as_ref().unwrap().id().to_owned()
+            };
+            let source = check.source.clone();
+            drop(check);
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let drafts = directory.drafts().unwrap().is_some();
+            let (mut edits, _) = recover_pages(&source, &store, directory, &pages);
+            let working = edits.working().map(|lease| lease.path.clone());
+            *opened.entry((working.is_some(), drafts)).or_default() += 1;
+            let bytes = working.unwrap_or_else(|| source.clone());
+            let revision = engine::file_revision(&source).unwrap();
+            edits
+                .import(PilotEdit::read_annotations(&bytes).unwrap(), &revision)
+                .unwrap();
+            edits.import_metadata(read(&bytes));
+            runs += 1;
+            if shown(edits.metadata()) != wanted {
+                failures.push(format!("{case}: recovered {:?}", shown(edits.metadata())));
+            }
+            if edits.dirty() {
+                edits.save(None, &revision, &pages).unwrap();
+            }
+            if shown(&read(&source)) != wanted {
+                failures.push(format!("{case}: saved {:?}", shown(&read(&source))));
             }
         }
     }
     println!(
-        "CUT {runs} runs, (store copy, drafts) {opened:?}, {} lost",
+        "CUT {part} {runs} runs, (store copy, drafts) {opened:?}, {} lost",
         failures.len()
     );
     assert!(failures.is_empty(), "{failures:#?}");
-    assert_eq!(opened.len(), 4, "a start with and without each");
+    if all {
+        assert_eq!(opened.len(), 4, "a start with and without each");
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn changed_bookmarks_survive_a_cut_save_and_an_undo_past_it() {
+    assert_metadata_part_survives_cut_save_and_undo(0, "bookmarks");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn changed_labels_survive_a_cut_save_and_an_undo_past_it() {
+    assert_metadata_part_survives_cut_save_and_undo(1, "labels");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn changed_opening_page_survives_a_cut_save_and_an_undo_past_it() {
+    assert_metadata_part_survives_cut_save_and_undo(2, "opening");
 }
 
 /// The notes open in the document's editors, as the shared document hands them to a Save and goes on typing.
