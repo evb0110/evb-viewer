@@ -34,6 +34,7 @@ use gpui::{
     prelude::*, px, svg,
 };
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::{path::PathBuf, time::Duration};
 
@@ -483,6 +484,7 @@ pub(super) struct AllSearch {
     /// and scratch directories alive.
     retained_cold_pools: Vec<WeakEntity<SharedDocument>>,
     pub(super) drawn: Drawn<AllRow>,
+    scan_hint_lines: Cell<usize>,
 }
 
 struct DocCandidate {
@@ -2176,7 +2178,11 @@ impl Viewer {
             }
             AllRow::DocError { .. } => false,
         };
-        let list = all_rows(&state.entries, self.doc_key(cx), 1);
+        let list = all_rows(
+            &state.entries,
+            self.doc_key(cx),
+            state.scan_hint_lines.get().max(1),
+        );
         let (scale, handle) = (sidebar.focuses.rows_scale.get(), &sidebar.focuses.scroll);
         (state.drawn).reveal(&list, target_hit.is_some(), wanted, scale, handle);
     }
@@ -2555,6 +2561,7 @@ impl Viewer {
             } else {
                 1
             };
+            state.scan_hint_lines.set(hint_lines);
             let list = all_rows(&state.entries, self.doc_key(cx), hint_lines);
             let current = state.current.and_then(|(key, hit_idx)| {
                 let doc_idx = state.entries.iter().position(|entry| entry.key == key)?;
@@ -3268,12 +3275,17 @@ mod tests {
             wordless: true,
             ..Default::default()
         });
+        let (with_scan, one_line) = all_rows(&entries, None, 1);
         assert!(
-            all_rows(&entries, None, 2)
-                .0
+            with_scan
                 .iter()
                 .any(|(row, _)| *row == AllRow::DocError { doc_idx: 0 }),
             "a textless scan is still named when other books have matches"
+        );
+        let (_, three_lines_active) = all_rows(&entries, Some(k0), 3);
+        assert!(
+            (three_lines_active - one_line - (2. * 18. + tokens::CONTROL_HEIGHT_SM)).abs() < 0.01,
+            "wrapped scan hint and active OCR button add their measured height"
         );
         // End must skip trailing documents without matches, including failed ones.
         entries.rotate_left(2);
