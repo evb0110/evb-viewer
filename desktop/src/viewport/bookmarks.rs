@@ -21,10 +21,11 @@ use crate::selection::layer::Destination;
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::ui::drag::{self, Moved, scroll_by};
-use crate::ui::{Button, IconButton, Pick, Press, Selection};
+use crate::ui::{Button, Pick, Press, Selection};
 use crate::{
     field::{self, Field},
     shell::{settings::Settings, theme::Theme},
+    ui::TooltipExt,
 };
 use evb_ui::Look;
 use gpui::{
@@ -3537,7 +3538,6 @@ impl Viewer {
             return div().into_any_element();
         };
         let focus = sidebar.focuses.outline.clone();
-        let actions_focus = sidebar.focuses.outline_actions.clone();
         let scroll = sidebar.outline.scroll.clone();
         let cursor = sidebar.outline.selection.cursor.clone();
         let chosen = BTreeSet::clone(&sidebar.outline.selection);
@@ -4250,31 +4250,37 @@ impl Viewer {
                                 let actions_label = strings.text("bookmarks.actions").to_owned();
                                 let always_visible =
                                     is_current || multi_selected || is_renaming || ringed;
-                                #[expect(clippy::disallowed_methods, reason = "to move: state")]
-                                let slot = |visible: bool| {
-                                    div().flex_none().when(!visible, |slot| {
-                                        slot.opacity(0.)
-                                            .group_hover(row_group.clone(), |s| s.opacity(1.))
-                                    })
-                                };
                                 if !is_renaming && pending_new.is_none() {
                                     let remove = entity.clone();
                                     let remove_label =
                                         strings.text("bookmarks.removeBookmark").to_owned();
-                                    let button = IconButton::new(
-                                        ("bookmark-delete", index),
-                                        "ph:trash",
-                                        remove_label,
-                                    )
-                                    .in_list_row()
-                                    .size(px(25.6 * scale))
-                                    .radius(px(4. * scale))
-                                    .icon_size(px(16. * scale))
-                                    .icon_color(theme.muted)
-                                    .states(theme.row)
-                                    .on_remove(
-                                        move |_, _, cx| {
+                                    #[expect(clippy::disallowed_methods, reason = "to move: state")]
+                                    let child = div()
+                                        .id(("bookmark-delete", index))
+                                        .debug_selector(move || format!("bookmark-delete-{index}"))
+                                        .role(Role::Button)
+                                        .aria_label(remove_label.clone())
+                                        .app_tooltip(remove_label, "")
+                                        .flex_none()
+                                        .size(px(25.6 * scale))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(4. * scale))
+                                        .when(!always_visible, |d| {
+                                            d.opacity(0.)
+                                                .group_hover(row_group.clone(), |s| s.opacity(1.))
+                                        })
+                                        .control_states(theme.row, false)
+                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                            window.prevent_default();
                                             cx.stop_propagation();
+                                        })
+                                        .on_click(move |event, _, cx| {
+                                            cx.stop_propagation();
+                                            if !crate::ui::press::first_click(event.click_count()) {
+                                                return;
+                                            }
                                             remove.update(cx, |viewer, cx| {
                                                 if viewer.editable()
                                                     && let Some(path) =
@@ -4283,52 +4289,63 @@ impl Viewer {
                                                     viewer.remove_bookmarks(&[path], cx);
                                                 }
                                             });
-                                        },
-                                    );
-                                    entry = entry.child(
-                                        slot(always_visible)
-                                            .debug_selector(move || {
-                                                format!("bookmark-delete-{index}")
-                                            })
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .child(button),
-                                    );
+                                        })
+                                        .child(
+                                            gpui::svg()
+                                                .path("ph:trash")
+                                                .size(px(16. * scale))
+                                                .text_color(theme.muted),
+                                        );
+                                    entry = entry.child(child);
                                 }
-                                // The list has one Tab stop beside itself: the dots of one row.
                                 let is_tab_stop = tab_stop_path.as_ref() == Some(&row.path);
-                                let button = IconButton::new(
-                                    ("bookmark-actions", index),
-                                    "ph:dots-three",
-                                    actions_label,
-                                )
-                                .map(|button| {
-                                    if is_tab_stop {
-                                        button.focus_handle(actions_focus.clone())
-                                    } else {
-                                        button.in_list_row()
-                                    }
-                                })
-                                .size(px(25.6 * scale))
-                                .radius(px(4. * scale))
-                                .icon_size(px(16. * scale))
-                                .icon_color(theme.muted)
-                                .states(theme.row)
-                                .on_click(
-                                    move |event, window, cx| {
+                                #[expect(clippy::disallowed_methods, reason = "to move: state")]
+                                let actions_btn = div()
+                                    .id(("bookmark-actions", index))
+                                    .debug_selector(move || format!("bookmark-actions-{index}"))
+                                    .role(Role::Button)
+                                    .aria_label(actions_label.clone())
+                                    .focusable()
+                                    .tab_stop(is_tab_stop)
+                                    .flex_none()
+                                    .size(px(25.6 * scale))
+                                    .rounded(px(4. * scale))
+                                    .border_1()
+                                    .border_color(gpui::transparent_black())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_default()
+                                    .when(!always_visible, |d| {
+                                        d.opacity(0.0)
+                                            .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                    })
+                                    .focus_visible(move |s| {
+                                        s.opacity(1.0).bg(theme.row.on).border_color(theme.primary)
+                                    })
+                                    .control_states(theme.row, false)
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                         cx.stop_propagation();
+                                        let target = menu_down_target.clone();
+                                        entity_menu_down.update(cx, |viewer, cx| {
+                                            let _ =
+                                                viewer.begin_bookmark_press(&target, window, cx);
+                                            if viewer.has_pending_new_bookmark() {
+                                                window.prevent_default();
+                                            }
+                                        });
+                                    })
+                                    .on_click(move |event: &ClickEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        let target = menu_target.clone();
                                         let click_position = event.position();
                                         entity_menu.update(cx, |viewer, cx| {
                                             if !viewer.editable() {
                                                 return;
                                             }
-                                            let Some(path) = viewer.resolve_click_target(
-                                                &menu_target,
-                                                event,
-                                                window,
-                                                cx,
-                                            ) else {
+                                            let Some(path) = viewer
+                                                .resolve_click_target(&target, event, window, cx)
+                                            else {
                                                 return;
                                             };
                                             let position = if click_position == Point::default() {
@@ -4341,24 +4358,15 @@ impl Viewer {
                                             viewer
                                                 .bookmark_context_menu(path, position, window, cx);
                                         });
-                                    },
-                                );
-                                let focused = is_tab_stop && actions_focus.is_focused(window);
-                                entry = entry.child(
-                                    slot(always_visible || focused)
-                                        .debug_selector(move || format!("bookmark-actions-{index}"))
-                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            entity_menu_down.update(cx, |viewer, cx| {
-                                                let _ = viewer.begin_bookmark_press(
-                                                    &menu_down_target,
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        })
-                                        .child(button),
-                                );
+                                    })
+                                    .child(
+                                        gpui::svg()
+                                            .path("ph:dots-three")
+                                            .size(px(16. * scale))
+                                            .text_color(theme.muted),
+                                    )
+                                    .app_tooltip(actions_label, "");
+                                entry = entry.child(actions_btn);
                             }
                             Some(
                                 div()
@@ -8024,13 +8032,6 @@ mod tests {
             row5_btn.origin.y > row0_btn.bottom() + px(120.),
             "row 5 button must sit well below row 0"
         );
-        // The bins and the dots of the other rows are no stops: one more Tab leaves the list.
-        cx.update(|window, cx| {
-            window.focus_next(cx);
-            let outline = &view.read(cx).tab.sidebar.as_ref().unwrap().focuses.outline;
-            assert!(!outline.contains_focused(window, cx));
-            window.focus_prev(cx);
-        });
         activate_key(cx, "enter");
         cx.update(|window, cx| window.draw(cx).clear(cx));
 

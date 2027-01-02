@@ -1587,7 +1587,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível exibir esta página',
-        pageImageIncomplete: 'Uma imagem desta página está danificada. Só uma parte é exibida.',
+        pageImageIncomplete: 'Não foi possível exibir parte desta página.',
         selectionUnavailable: 'Não foi possível selecionar esse texto.',
         pageInteractionFailed: 'Não foi possível carregar os links e as interações com as anotações da página {page}.',
     },
@@ -1606,6 +1606,7 @@ export default {
         split: 'Dividir',
         splitSummary: '{count} de {total} páginas serão divididas em duas.',
         splitNone: 'Nenhuma página dupla encontrada. Para dividir páginas mesmo assim, escolha-as acima.',
+        splitScan: 'Páginas digitalizadas irregulares?',
         missingCombined: 'Não é possível mostrar um campo ou uma marca na página {page}. Escolha outras páginas.',
         firstPageSingle: 'Manter a primeira página única',
         composedNote:
@@ -2291,6 +2292,7 @@ export default {
         newBookmark: 'Novo marcador',
     },
     status: {
+        earlierVersion: 'Versão anterior',
         saved: 'Salvo',
         noFileOpen: 'Nenhum arquivo aberto',
         unsavedChanges: 'Alterações não salvas: clique para salvar',
@@ -2558,6 +2560,8 @@ export default {
         agentMcpEntryLeft: 'O MCP externo está desativado, mas a entrada dele continua nas configurações do Codex: {error}',
         agentMcpEntryKept:
             'O MCP externo está desativado, mas a entrada “{name}” nas configurações do Codex não está mais como o EVB Viewer a criou, por isso continua lá.',
+        agentMcpEntryPreserved:
+            'O EVB Viewer deixou a entrada “{name}” do Codex inalterada porque ela não é uma entrada padrão do EVB Viewer ou não pôde ser verificada. Atualize-a manualmente usando o guia de configuração.',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuração automática do Codex',
@@ -2598,6 +2602,14 @@ export default {
         downloadingTitle: 'Baixando atualização',
         downloadingDescription: 'Baixando {version}: {percent}%',
         readyNotice: 'A versão {version} está pronta',
+        waitsForSave: 'Reinicia quando as alterações forem salvas.',
+        waitsForNumbering: 'Reinicia quando você aplicar ou limpar o que inseriu em “Numerar páginas”.',
+        waitsForWork: 'Reinicia quando o trabalho em andamento terminar.',
+        waitsForDialog: 'Reinicia quando a caixa de diálogo ou o menu for fechado.',
+        waitsForDraft: 'Reinicia quando a mensagem ao Assistant for enviada ou apagada.',
+        waitsForFullscreen: 'Reinicia quando você sair da tela inteira.',
+        waitsForCombine: 'Reinicia quando a lista para combinar estiver vazia.',
+        waitsForPause: 'Reinicia após uma breve pausa.',
         restartNow: 'Reiniciar agora',
         readyTitle: 'Atualização pronta para instalar',
         readyDescription: 'A versão {version} foi baixada. Reinicie agora para instalar.',

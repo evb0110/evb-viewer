@@ -144,7 +144,8 @@ fn partial(words: &Marked) -> bool {
 }
 
 /// What the job did.
-struct Done {
+pub(super) struct Done {
+    lost_rights: bool,
     text: String,
     count: usize,
     gaps: FilterGaps,
@@ -245,6 +246,7 @@ impl Viewer {
                 .unread
                 .max(words.found.values().filter(|w| w.is_none()).count());
             Done {
+                lost_rights: false,
                 text: compose(&mut list, &words.found, &format, notice),
                 count: list.len(),
                 gaps: filter_gaps,
@@ -335,9 +337,12 @@ impl Viewer {
                 if let Some((target, path)) = target.zip(saved.clone()) {
                     let (write, labels) = (stop.clone(), strings.clone());
                     let save = move || {
-                        target
-                            .save(&done.text, &write, &labels)
-                            .map(|ok| ok.then_some(done))
+                        target.save(&done.text, &write, &labels).map(|saved| {
+                            saved.map(|lost_rights| Done {
+                                lost_rights,
+                                ..done
+                            })
+                        })
                     };
                     return stop
                         .file(files::run(path, &executor, save))
@@ -362,16 +367,16 @@ impl Viewer {
     }
 
     /// Puts the text on the clipboard unless it went to the file `saved`, and says what was done.
-    fn annotations_taken_out(
+    pub(super) fn annotations_taken_out(
         &mut self,
         result: Result<Option<Done>, output::OutputNotice>,
         saved: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         let strings = cx.global::<Settings>().active.strings.clone();
-        let mut outcome = ExportOutcome::plain(String::new(), false);
-        let event = match result {
+        let (event, outcome) = match result {
             Ok(Some(done)) => {
+                let mut outcome = ExportOutcome::plain(String::new(), false);
                 let name = saved.as_ref().and_then(|path| path.file_name());
                 let mut notes: Vec<String> = name
                     .iter()
@@ -381,36 +386,30 @@ impl Viewer {
                 outcome.warn = !gaps.is_empty();
                 notes.extend(gaps);
                 outcome.description = (!notes.is_empty()).then(|| notes.join("\n"));
-                if saved.is_some() {
+                let event = if saved.is_some() {
                     outcome.line = strings.text("annotations.saved").to_owned();
                     outcome.reveal = saved;
+                    outcome.warn_about_rights(done.lost_rights, &strings);
                     "saved"
                 } else {
                     outcome.line = strings.count("annotations.copied", done.count);
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(done.text));
                     "copied"
-                }
+                };
+                (event, Some(outcome))
             }
-            Ok(None) => {
-                outcome.line = format!(
-                    "{} · {}",
-                    strings.text("sidebar.annotations"),
-                    strings.text("annotations.replyStatus.cancelled")
-                );
-                "cancelled"
-            }
+            Ok(None) => ("cancelled", None),
             Err(notice) => {
                 crate::app_log::error(&format!(
                     "saving annotations failed: {}",
                     notice.diagnostic_text()
                 ));
-                outcome.line = notice.line;
+                let mut outcome = ExportOutcome::plain(notice.line, true);
                 outcome.detail = notice.detail;
-                outcome.warn = true;
-                "failed"
+                ("failed", Some(outcome))
             }
         };
-        self.export.outcome = Some(outcome);
+        self.export.outcome = outcome;
         self.record(serde_json::json!({"event": "annotations-taken-out", "outcome": event}));
         cx.notify();
     }

@@ -1620,7 +1620,7 @@ export default {
         unitTerabyte: 'ТБ',
         pdfPage: 'Страница PDF {page}',
         pageRenderFailed: 'Не удалось отобразить эту страницу',
-        pageImageIncomplete: 'Изображение на этой странице повреждено. Показана только его часть.',
+        pageImageIncomplete: 'Не удалось отобразить часть этой страницы.',
         selectionUnavailable: 'Не удалось выделить этот текст.',
         pageInteractionFailed: 'Не удалось загрузить ссылки и взаимодействие с аннотациями на странице {page}.',
     },
@@ -1640,6 +1640,7 @@ export default {
         split: 'Разделить',
         splitSummary: 'Будет разделено страниц: {count} из {total}.',
         splitNone: 'Разворотов не найдено. Чтобы всё равно разделить страницы, выберите их выше.',
+        splitScan: 'Страницы скана неровные?',
         missingCombined: 'Не удалось показать поле или пометку на странице {page}. Выберите другие страницы.',
         firstPageSingle: 'Первая страница отдельно',
         composedNote:
@@ -2372,6 +2373,7 @@ export default {
         newBookmark: 'Новая закладка',
     },
     status: {
+        earlierVersion: 'Прежняя версия',
         saved: 'Сохранено',
         noFileOpen: 'Файл не открыт',
         unsavedChanges: 'Есть несохранённые изменения. Нажмите, чтобы сохранить',
@@ -2655,6 +2657,8 @@ export default {
         agentMcpEntryLeft: 'Внешний MCP выключен, но его запись осталась в настройках Codex: {error}',
         agentMcpEntryKept:
             'Внешний MCP выключен, но запись «{name}» в настройках Codex уже не такая, какой её создал EVB Viewer, поэтому она осталась.',
+        agentMcpEntryPreserved:
+            'EVB Viewer оставил запись Codex «{name}» без изменений, так как это не стандартная запись EVB Viewer или её не удалось проверить. При необходимости обновите её вручную по руководству по настройке.',
         agentMcpServerName: 'Сервер',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Автонастройка Codex',
@@ -2694,6 +2698,14 @@ export default {
         downloadingTitle: 'Загрузка обновления',
         downloadingDescription: 'Загружается {version}: {percent} %',
         readyNotice: 'Версия {version} готова к установке',
+        waitsForSave: 'Перезапуск произойдёт, когда изменения будут сохранены.',
+        waitsForNumbering: 'Перезапуск произойдёт, когда вы примените или очистите введённое в разделе «Пронумеровать страницы».',
+        waitsForWork: 'Перезапуск произойдёт, когда закончится текущая работа.',
+        waitsForDialog: 'Перезапуск произойдёт, когда закроется диалог или меню.',
+        waitsForDraft: 'Перезапуск произойдёт, когда сообщение для Assistant будет отправлено или удалено.',
+        waitsForFullscreen: 'Перезапуск произойдёт после выхода из полноэкранного режима.',
+        waitsForCombine: 'Перезапуск произойдёт, когда список для объединения опустеет.',
+        waitsForPause: 'Перезапуск произойдёт после короткой паузы.',
         restartNow: 'Перезапустить сейчас',
         readyTitle: 'Обновление готово к установке',
         readyDescription: 'Версия {version} загружена. Перезапустите приложение для установки.',

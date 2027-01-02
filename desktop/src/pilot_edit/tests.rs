@@ -5857,6 +5857,33 @@ fn undo_goes_on_over_the_record_of_a_staged_copy() {
     }
 }
 
+#[test]
+fn an_unadopted_copy_leaves_the_original_dirty_until_saved() {
+    use crate::store::drill::{Forced, testing};
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    let source = root.path().join("source.pdf");
+    let copy = root.path().join("copy.pdf");
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    let target = copy.clone();
+    testing::on("commit", move || {
+        if target.exists() {
+            return Err(std::io::Error::other(Forced));
+        }
+        Ok(())
+    });
+    let saved = edits.save(Some(&copy), "", &[]);
+    testing::clear();
+    assert_eq!(saved, Ok(Saved::Unadopted));
+    assert_eq!(std::fs::read(&copy).unwrap(), changed);
+    assert_eq!(std::fs::read(&source).unwrap(), ORIGINAL);
+    assert!(edits.dirty());
+    edits.save(None, "", &[]).unwrap();
+    assert!(!edits.dirty());
+    assert_eq!(std::fs::read(source).unwrap(), changed);
+    assert_eq!(std::fs::read(copy).unwrap(), changed);
+}
+
 /// A Save that landed but could not be recorded is the document's own: Undo goes on. Once another program
 /// writes over it, even with the same size and time, Undo is refused.
 #[test]
@@ -6012,7 +6039,13 @@ fn recovered_metadata_waits_until_the_catalog_can_be_read() {
 fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
     use crate::store::reach::{self, drills};
     // Where the first Save goes, and what another program did to the file before its drive answers again.
-    for case in ["elsewhere", "untouched", "changed", "removed"] {
+    for case in [
+        "elsewhere",
+        "untouched",
+        "changed",
+        "removed",
+        "online-only",
+    ] {
         let elsewhere = case == "elsewhere";
         let root = store::testing::scratch(&format!("silent-save-{case}"));
         let store = Store::open(&root.join("store")).unwrap();
@@ -6033,6 +6066,35 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
         let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
         drop(directory);
         let edited = b"%PDF-1.4\nan edit\n";
+
+        if case == "online-only" {
+            std::fs::write(&source, b"offline placeholder").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            let _online = crate::application::online::FakeOnline::mark(&source);
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let (edits, _, _) =
+                PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
+                    assert!(input.starts_with(store.root()));
+                    |_| None
+                })
+                .expect("full private copy must open while online-only original is offline");
+            assert!(edits.dirty());
+            let shown = edits.working().unwrap();
+            assert_eq!(std::fs::read(&shown.path).unwrap(), edited);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644));
+            }
+            drop(shown);
+            drop(edits);
+            std::fs::remove_dir_all(root).unwrap();
+            continue;
+        }
 
         let drive = drills::Dead::new(&source);
         assert!(reach::is_silent(&source));
@@ -6068,7 +6130,12 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
             "changed" | "removed" => {
                 // The drive answers, so a second try is no different from the first.
                 for _ in 0..2 {
-                    assert_eq!(save(None).unwrap_err(), "conflict", "{case}");
+                    let reason = if case == "removed" {
+                        "original-missing"
+                    } else {
+                        "conflict"
+                    };
+                    assert_eq!(save(None).unwrap_err(), reason, "{case}");
                     let now = std::fs::read(&source).ok();
                     assert_eq!(now, (case == "changed").then(|| others.to_vec()));
                 }

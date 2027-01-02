@@ -333,7 +333,7 @@ pub(super) struct TaskLabelWidths {
     pub(super) language: usize,
     pub(super) scale_bits: u32,
     pub(super) scale_factor_bits: u32,
-    pub(super) widths: [f32; 2],
+    pub(super) widths: [f32; 3],
 }
 
 #[derive(Default)]
@@ -624,7 +624,7 @@ impl Viewer {
             || self.exporting()
             || self.converting()
             || self.optimize_job().is_some()
-            || matches!(self.capture, super::capture::Capture::Copying)
+            || self.capture.works()
             || self.review_applying(cx)
             || (self.controls.dialog.is_some() && !self.waiting_for_password())
             || self
@@ -640,26 +640,13 @@ impl Viewer {
         }
     }
 
-    /// Whether this view has something that no start brings back. See
-    /// `session::restart_loses_something`.
-    pub(crate) fn keeps_only_in_memory(&self, cx: &App) -> bool {
-        self.shows_unsaved(cx)
-            || self.scan_open()
+    /// Whether the reader is in the middle of something here that no start brings back, though no
+    /// work is lost with it. See `session::restart_waits_for`.
+    pub(crate) fn has_passing_place(&self, cx: &App) -> bool {
+        self.scan_open()
             || self.capture.active()
-            || self.editor.selected().is_some()
-            || !self.rail.selection.is_empty()
-            || (self.document.as_ref()).is_some_and(|doc| doc.text.has_selection())
-            || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
-                !sidebar.text.is_empty()
-                    || sidebar.numbering_open
-                    || sidebar.outline.rename.is_some()
-            })
-            || self.owner().is_some_and(|shared| {
-                let shared = shared.read(cx);
-                // It would ask for its password again. The steps of Undo go with a saved file's copy.
-                shared.protected
-                    || (shared.edits.as_ref()).is_some_and(|e| e.can_undo() || e.can_redo())
-            })
+            // It would ask for its password again.
+            || self.owner().is_some_and(|shared| shared.read(cx).protected)
     }
 
     pub(crate) fn can_restart(&self, cx: &App) -> bool {
@@ -1366,20 +1353,24 @@ impl Viewer {
         document
             .into_iter()
             .flatten()
-            .chain(self.view_jobs().flatten())
+            .chain(self.view_jobs().filter_map(|(_, job)| job))
             .collect()
     }
 
     /// Every occupied slot prevents transfer. Only jobs Close can stop carry a question.
-    pub(super) fn view_jobs(&self) -> impl Iterator<Item = Option<RunningJob>> {
-        self.exporting()
-            .then(|| self.export_job())
+    pub(crate) fn view_jobs(&self) -> impl Iterator<Item = (&'static str, Option<RunningJob>)> {
+        let slot = |key, job: Option<Job>| (key, job.map(|job| (job, None)));
+        let optimize = self
+            .optimize_job()
+            .map(|job| slot("optimizePdf.title", Some(job)));
+        let combine = self
+            .combine_busy()
+            .then(|| slot("combinePdf.title", self.combine_job()));
+        self.export_label()
+            .map(|label| (label, self.export_job()))
             .into_iter()
-            .chain(self.optimize_job().map(|job| Some((job, None))))
-            .chain(
-                self.combine_busy()
-                    .then(|| self.combine_job().map(|job| (job, None))),
-            )
+            .chain(optimize)
+            .chain(combine)
     }
 
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
@@ -1408,10 +1399,13 @@ impl Viewer {
             }
     }
 
-    /// Whether the open dialog, native picker, or conversion banner visibly explains
-    /// why this view cannot close right now.
+    /// Whether the open dialog, native picker, conversion banner, or finishing print
+    /// visibly explains why this view cannot close right now.
     pub(crate) fn holds_close_visibly(&self) -> bool {
-        self.dialog_holds_close() || self.controls.picker || self.converting()
+        self.dialog_holds_close()
+            || self.controls.picker
+            || self.converting()
+            || self.finishing_print()
     }
 
     /// Whether this view currently blocks closing without opening a new confirmation dialog.
@@ -1438,9 +1432,7 @@ impl Viewer {
                 } else {
                     self.editor.busy()
                 })
-                || self.controls.picker
-                || self.converting()
-                || self.dialog_holds_close()
+                || self.holds_close_visibly()
                 || (self.review_applying(cx)
                     && self
                         .shared()
@@ -2509,6 +2501,44 @@ impl Viewer {
             } else {
                 ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH
             }),
+            window,
+            cx,
+        );
+        self.controls.menu_trigger = Some(trigger);
+    }
+
+    /// The toolbar's Pages button: the Pages section of the application menu, under the button.
+    fn open_app_menu_section(
+        &mut self,
+        key: &'static str,
+        trigger: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = text(cx, key);
+        let section = self
+            .app_menu_entries(window, cx)
+            .into_iter()
+            .find_map(|entry| match entry {
+                ui::MenuEntry::Submenu {
+                    label: name,
+                    entries,
+                    ..
+                } if name.as_ref() == label.as_str() => Some(entries),
+                _ => None,
+            });
+        let Some(entries) = section else {
+            return;
+        };
+        let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
+            Some((_, bounds)) => ui::MenuAnchor::BelowEnd(*bounds),
+            None => ui::MenuAnchor::Point(window.mouse_position()),
+        };
+        self.open_menu(
+            label,
+            entries,
+            anchor,
+            ui::menu::MenuLayout::Toolbar(ui::tokens::TOOLBAR_APP_MENU_MIN_WIDTH),
             window,
             cx,
         );

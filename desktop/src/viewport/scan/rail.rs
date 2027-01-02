@@ -432,7 +432,6 @@ impl Viewer {
     pub(super) fn scan_finish_selection(&mut self, page: u32, cx: &mut Context<Self>) {
         if page != self.scan.page {
             self.scan.page = page;
-            self.scan.demand.clear();
             self.scan_drop_gestures();
             self.scan_rest_pan();
             self.record(
@@ -528,7 +527,6 @@ impl Viewer {
                                     el.child(
                                         div()
                                             .id(("scan-thumb-retry", page as usize))
-                                            .role(Role::Button)
                                             .aria_label(SharedString::from(retry_word.clone()))
                                             .absolute()
                                             .bottom(px(4.0))
@@ -541,7 +539,7 @@ impl Viewer {
                                             .border_color(theme.error)
                                             .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                             .text_color(theme.error)
-                                            .keyboard_control(theme_copy)
+                                            .keyboard_control(Role::Button, theme_copy)
                                             .cursor_default()
                                             .on_mouse_down(
                                                 MouseButton::Left,

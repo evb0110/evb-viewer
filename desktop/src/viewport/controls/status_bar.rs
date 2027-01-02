@@ -33,10 +33,16 @@ pub(crate) enum SaveDotState {
     Dirty,
     /// Work is pending, but there are no PDF edits to write yet.
     Unsaved,
+    Earlier,
     Clean,
 }
 
-fn resolve_save_dot_state(focus: Focus, visual_pending: bool, unsaved: bool) -> SaveDotState {
+fn resolve_save_dot_state(
+    focus: Focus,
+    visual_pending: bool,
+    unsaved: bool,
+    earlier: bool,
+) -> SaveDotState {
     if !focus.pdf || visual_pending {
         SaveDotState::Idle
     } else if focus.saving {
@@ -47,6 +53,8 @@ fn resolve_save_dot_state(focus: Focus, visual_pending: bool, unsaved: bool) -> 
         SaveDotState::Dirty
     } else if focus.recognizing || unsaved {
         SaveDotState::Unsaved
+    } else if earlier {
+        SaveDotState::Earlier
     } else {
         SaveDotState::Clean
     }
@@ -59,6 +67,7 @@ pub(in crate::viewport) fn revision_file_bytes(revision: &str) -> Option<u64> {
 pub(super) fn save_dot_tint(state: SaveDotState, theme: Theme) -> gpui::Hsla {
     match state {
         SaveDotState::Idle | SaveDotState::Saving | SaveDotState::Clean => theme.muted,
+        SaveDotState::Earlier => theme.warning,
         SaveDotState::Failed => theme.error,
         SaveDotState::Dirty | SaveDotState::Unsaved => theme.primary,
     }
@@ -117,6 +126,7 @@ pub(crate) fn status_save_copy(
             text("status.saveChanges"),
             text("status.unsavedChanges"),
         ),
+        SaveDotState::Earlier => same("ph:warning-circle", text("status.earlierVersion")),
         SaveDotState::Clean => (
             "ph:check",
             text("status.saved"),
@@ -189,11 +199,14 @@ impl Viewer {
             .map(|failed| failed.kind);
         let action = status_save_action(failure);
         let state = action.state(focus);
+        let earlier = self
+            .shared()
+            .is_some_and(|doc| doc.read(cx).earlier_version);
         SaveStatus {
             target,
             failure,
             action,
-            dot: resolve_save_dot_state(focus, visual_pending, self.shows_unsaved(cx)),
+            dot: resolve_save_dot_state(focus, visual_pending, self.shows_unsaved(cx), earlier),
             enabled: state.enabled,
             working: state.working,
         }
@@ -249,7 +262,7 @@ impl Viewer {
         let mut folder_btn = div()
             .id("status-show-in-folder")
             .debug_selector(|| "status-show-in-folder".into())
-            .role(Role::Button)
+            .keyboard_control_when(Role::Button, can_show_in_folder, theme)
             .aria_label(SharedString::from(show_in_folder_label.clone()))
             .flex_none()
             .flex()
@@ -273,7 +286,6 @@ impl Viewer {
             ));
         if let Some(path) = file_path.clone().filter(|p| p.is_absolute()) {
             folder_btn = folder_btn
-                .keyboard_control(theme)
                 .control_states(theme.bar.lifting(theme.text), false)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, _, cx| {
@@ -349,10 +361,11 @@ impl Viewer {
         let tint = save_dot_tint(save.dot, theme);
         let (icon_name, label, aria_label, tooltip) =
             status_save_copy(save.dot, save.failure, &strings);
+        let live = save.dot != SaveDotState::Idle && (save.enabled || save.working);
         let mut save_btn = div()
             .id("status-save-state")
             .debug_selector(|| "status-save-state".into())
-            .role(Role::Button)
+            .keyboard_control_when(Role::Button, live, theme)
             .aria_label(SharedString::from(aria_label))
             .flex_none()
             .flex()
@@ -378,14 +391,13 @@ impl Viewer {
                         ),
                 )
             });
-        if save.dot != SaveDotState::Idle && (save.enabled || save.working) {
+        if live {
             // GPUI can redraw the bar between mouse down and mouse up. Keep the
             // pressed target across that redraw, including a switch of active pane.
             let press =
                 window.use_keyed_state("status-save-press", cx, |_, _| std::cell::Cell::new(None));
             let down = press.clone();
             save_btn = save_btn
-                .keyboard_control(theme)
                 .control_states(theme.bar, if save.working { Held::Open } else { Held::Off })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     down.read(cx).set(Some(target));
@@ -405,7 +417,10 @@ impl Viewer {
                 }));
         } else {
             // "Saved" tells a state. Anything else names a command that waits.
-            let waits = !matches!(save.dot, SaveDotState::Clean | SaveDotState::Saving);
+            let waits = !matches!(
+                save.dot,
+                SaveDotState::Clean | SaveDotState::Earlier | SaveDotState::Saving
+            );
             save_btn = crate::ui::press::refuse(
                 save_btn.when(waits, |button| button.opacity(tokens::OPACITY_DISABLED)),
             );
@@ -461,9 +476,8 @@ impl Viewer {
                 let shown = update::offer_frame(cx);
 
                 control = control
-                    .role(Role::Button)
                     .aria_label(SharedString::from(status.tooltip))
-                    .keyboard_control(theme)
+                    .keyboard_control(Role::Button, theme)
                     .control_states(
                         theme.bar.lifting(if is_idle { theme.text } else { tint }),
                         false,
@@ -529,11 +543,11 @@ mod tests {
             dirty: true,
             ..Focus::default()
         };
-        let dot = |focus| resolve_save_dot_state(focus, false, false);
+        let dot = |focus| resolve_save_dot_state(focus, false, false, false);
         assert_eq!(dot(focus), SaveDotState::Idle);
         focus.pdf = true;
         assert_eq!(
-            resolve_save_dot_state(focus, true, true),
+            resolve_save_dot_state(focus, true, true, false),
             SaveDotState::Idle
         );
         assert_eq!(dot(focus), SaveDotState::Saving);
@@ -559,6 +573,7 @@ mod tests {
                 for key in [
                     "status.saveChanges",
                     "tabs.unsavedChanges",
+                    "status.earlierVersion",
                     "status.allSaved",
                 ] {
                     let shown = nodes.values().any(|node| {
@@ -569,6 +584,34 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[gpui::test]
+    fn only_the_tab_showing_the_replaced_file_loses_saved(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::{document, session};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("status-replaced", cx);
+        cx.simulate_accessibility_activation();
+        let (path, old) = cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let grant = viewer.document.as_ref().unwrap().grant.clone();
+            let shared = viewer.shared().unwrap().clone();
+            session::register(&shared, cx);
+            shared.update(cx, |doc, _| doc.adopt_grant(&grant));
+            (grant.real.clone(), grant.fact())
+        });
+        let other = dir.join("other.pdf");
+        std::fs::write(&other, b"%PDF-1.4\n%another file\n").unwrap();
+        let new = crate::store::witness::path_fact(&other).unwrap().unwrap();
+        cx.update(|_, cx| {
+            document::replaced(&other, &old, cx);
+            document::replaced(&path, &new, cx);
+        });
+        Viewer::assert_save_label(cx, "status.allSaved");
+        std::fs::rename(other, &path).unwrap();
+        cx.update(|_, cx| document::replaced(&path, &old, cx));
+        Viewer::assert_save_label(cx, "status.earlierVersion");
+        assert!(!cx.read(|cx| view.read(cx).unsaved(cx)));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The change can be on the disk or not: "Saved" would be a guess.

@@ -835,7 +835,7 @@ impl Viewer {
         let mut strip = div()
             .id("whiteboard-add-page")
             .debug_selector(|| "whiteboard-add-page".into())
-            .role(Role::Button)
+            .keyboard_control_when(Role::Button, enabled, theme)
             .aria_label(label.clone())
             .size_full()
             .overflow_hidden()
@@ -850,9 +850,7 @@ impl Viewer {
             .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_SM))
             .text_color(theme.muted)
             .bg(theme.canvas)
-            .when(enabled, |el| {
-                el.keyboard_control(theme).control_states(theme.bar, false)
-            })
+            .when(enabled, |el| el.control_states(theme.bar, false))
             .when(!enabled, |el| {
                 el.opacity(0.45)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -1034,7 +1032,7 @@ impl Viewer {
     ) {
         match written {
             Ok(written) => {
-                self.extracted_pages_saved(written.path.clone(), written.signature_warning, cx);
+                self.extracted_pages_saved(&written, cx);
                 cx.emit(super::TabEvent::PagesExtracted(written));
             }
             Err(error) if error.code == "cancelled" => {
@@ -1482,6 +1480,7 @@ mod tests {
             let saved = Written {
                 losses: Vec::new(),
                 signature_warning: false,
+                lost_rights: false,
                 path: std::env::temp_dir().join("extracted-p2.pdf"),
                 content: String::new(),
             };
@@ -1498,7 +1497,7 @@ mod tests {
             viewer.finish_extract_pages(
                 Ok(Written {
                     signature_warning: true,
-                    ..saved
+                    ..saved.clone()
                 }),
                 cx,
             );
@@ -1536,6 +1535,27 @@ mod tests {
                     .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
                 "success toast must offer Show in folder"
             );
+            viewer.finish_extract_pages(
+                Ok(Written {
+                    lost_rights: true,
+                    ..saved
+                }),
+                cx,
+            );
+            let notices = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+            let warning = notices
+                .iter()
+                .find(|t| t.tone == ToastTone::Warning)
+                .unwrap();
+            let strings = &cx.global::<Settings>().active.strings;
+            assert!(
+                warning
+                    .title
+                    .contains(strings.text("errors.save.savedLostRights"))
+            );
+            let has = |id: &str| warning.actions.iter().any(|a| a.id.as_ref() == id);
+            assert!(has("export-reveal-in-folder"));
+            assert!(!has("export-retry"));
         });
     }
 

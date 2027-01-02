@@ -14,7 +14,7 @@ use crate::ui::ControlStates as _;
 use crate::ui::swatch;
 use crate::ui::{
     Access, Button, ButtonLook, Press, RadioCard, RadioCardGroup, RadioCardVariant, RadioIndicator,
-    radio::GroupFocus,
+    StateColors, radio::GroupFocus,
 };
 use crate::{
     assistant::{
@@ -32,7 +32,8 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, Heading as _, IconButton, Switch, SwitchSize, mono_font, tokens},
+    ui::{self, Heading as _, IconButton, Switch, SwitchSize, TooltipExt as _, mono_font, tokens},
+    viewport::styles::color_name_words,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
@@ -786,7 +787,7 @@ fn render_assistant_band(
         div()
             .id("settings-providers-add-row")
             .debug_selector(|| "settings-providers-add-row".into())
-            .role(Role::Button)
+            .keyboard_control_when(Role::Button, layout.editable, theme)
             .aria_label(add_label.clone())
             .flex()
             .items_center()
@@ -808,8 +809,7 @@ fn render_assistant_band(
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })
             .when(layout.editable, |d| {
-                d.keyboard_control(theme)
-                    .control_states(theme.raised.lifting(theme.text), false)
+                d.control_states(theme.raised.lifting(theme.text), false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, window, cx| open_add(window, cx))
             }),
@@ -969,10 +969,9 @@ fn render_rail_row(
             div()
                 .id(("settings-provider-row", index))
                 .debug_selector(move || row_debug)
-                .role(Role::Button)
                 .aria_label(named("assistant.selectProvider"))
                 .aria_toggled(Toggled::from(selected))
-                .keyboard_control(theme)
+                .keyboard_control(Role::Button, theme)
                 .flex()
                 .items_center()
                 .gap(px(tokens::SPACE_6XL * scale))
@@ -1126,21 +1125,25 @@ fn swatches(
     prefix: &'static str,
     selected: Option<&str>,
     layout: AssistantSectionLayout,
+    strings: &Strings,
     on_select: impl Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
 ) -> Vec<AnyElement> {
     let theme = layout.theme;
+    let names = color_name_words(strings);
     ACCENTS
         .iter()
         .enumerate()
         .map(|(index, color)| {
             let fill = provider_icon::accent_colors(color).map_or(theme.muted, |c| c.0);
+            let name = names.name(fill);
             let on_select = on_select.clone();
             let active = selected == Some(*color);
             let size = px((tokens::SPACE_15XL - 4.0) * layout.scale);
             swatch::swatch((prefix, index), Some(fill), active, size, theme)
                 .debug_selector(move || format!("{prefix}-{index}"))
                 .role(Role::Button)
-                .aria_label(*color)
+                .aria_label(name.clone())
+                .app_tooltip(name, "")
                 .aria_toggled(Toggled::from(active))
                 .focusable()
                 .tab_stop(true)
@@ -1452,42 +1455,35 @@ fn render_status_section(
     let color = instance.accent_color.as_deref();
     let accent_label = strings.text("assistant.accentColor").to_owned();
     let popover = read.accent_popover.clone();
-    let trigger = div()
-        .id("settings-provider-accent")
-        .debug_selector(|| "settings-provider-accent".into())
-        .role(Role::Button)
-        .aria_label(accent_label.clone())
-        .aria_expanded(popover.read(cx).is_open())
-        .keyboard_control(theme)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
+    let button = match color.and_then(provider_icon::accent_colors) {
+        Some((fill, _)) => {
+            IconButton::custom("settings-provider-accent", accent_label.clone(), div())
+                .bg(fill)
+                .states(StateColors::solid(fill))
+        }
+        None => IconButton::new("settings-provider-accent", "ph:plus", accent_label.clone())
+            .icon_size(px(tokens::ICON_SIZE_SM * scale))
+            .icon_color(theme.muted)
+            .hover_fg(theme.muted)
+            .states(theme.raised),
+    };
+    let trigger = button
         .size(px(tokens::CONTROL_HEIGHT_SM * scale))
-        .rounded(px(tokens::RADIUS_MD))
-        .border_1()
+        .radius(px(tokens::RADIUS_MD))
         .border_color(theme.border)
-        .map(|d| match color.and_then(provider_icon::accent_colors) {
-            Some((fill, _)) => d.bg(fill),
-            None => d.control_states(theme.raised, false).child(
-                svg()
-                    .path("ph:plus")
-                    .size(px(tokens::ICON_SIZE_SM * scale))
-                    .text_color(theme.muted),
-            ),
-        })
-        .when(layout.editable, |d| {
+        .expanded(popover.read(cx).is_open())
+        .when(layout.editable, |button| {
             let popover = popover.clone();
-            d.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_, window, cx| {
-                    popover.update(cx, |popover, cx| popover.toggle(window, cx));
-                })
+            button.on_click(move |_, window, cx| {
+                popover.update(cx, |popover, cx| popover.toggle(window, cx));
+            })
         });
     let pick_state = state.clone();
     let colors = swatches(
         "settings-accent-swatch",
         color,
         layout,
+        strings,
         move |color, window, cx| {
             pick_state.update(cx, |s, cx| s.set_accent(Some(color.into()), window, cx));
         },
@@ -1976,6 +1972,7 @@ fn render_models_section(
         .small()
         .press(Press::task(layout.editable, set))
     });
+    let filter = read.model_filter.clone();
     let toolbar = div()
         .flex()
         .flex_wrap()
@@ -1983,11 +1980,19 @@ fn render_models_section(
         .gap(px(tokens::SPACE_3XL * scale))
         .when(models.len() > 8 || !query.is_empty(), |d| {
             d.child(
-                field_keys(div(), |_, _| {}, |_, _| {}).child(
-                    ui::text_field(
-                        read.model_filter.read(cx).field(),
+                field_keys(
+                    div(),
+                    |_, _| {},
+                    move |window, cx| {
+                        filter.update(cx, |filter, cx| filter.clear(window, cx));
+                    },
+                )
+                .child(
+                    ui::search_field(
+                        &read.model_filter,
                         "settings-assistant-models-filter",
                         strings.text("assistant.filterModels").to_owned(),
+                        strings.text("search.clearSearchLabel").to_owned(),
                         cx,
                     )
                     .compact()
@@ -2480,6 +2485,7 @@ fn render_add_form(
         "settings-add-accent",
         form.accent.as_deref(),
         layout,
+        strings,
         move |color, _, cx| {
             pick.update(cx, |s, cx| {
                 if let Some(form) = s.add_form() {
@@ -3704,10 +3710,15 @@ mod tests {
         assert_eq!(rig.record("claude")["enabled"], true);
         click("settings-provider-row-codex", cx);
 
-        click("settings-provider-accent", cx);
+        click("icon-button:settings-provider-accent", cx);
+        assert!(
+            names("Button", cx)
+                .iter()
+                .all(|name| !name.starts_with('#'))
+        );
         click("settings-accent-swatch-5", cx);
         assert_eq!(rig.record("codex")["accentColor"], "#7c3aed");
-        click("settings-provider-accent", cx);
+        click("icon-button:settings-provider-accent", cx);
         click("settings-provider-accent-clear", cx);
         assert!(rig.record("codex")["accentColor"].is_null());
     }
@@ -3832,6 +3843,32 @@ mod tests {
         let state = rig.state(cx);
         state.update(cx, |s, cx| s.remove_model("gpt-6-custom", cx));
         assert!(rig.record("codex")["customModels"].is_null());
+
+        // A long list has a filter: Escape and the clear button empty it.
+        cx.update(|_, cx| {
+            let models = (0..9).map(|n| Model {
+                id: format!("model-{n}"),
+                label: format!("Model {n}"),
+                ..Model::default()
+            });
+            let ready = Catalog::Ready(models.collect());
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.catalogs.insert("codex".into(), ready);
+        });
+        let filter = state.read_with(cx, |s, _| s.model_filter.clone());
+        for clear in [None, Some("settings-assistant-models-filter-clear")] {
+            scroll_to_end(&rig, cx);
+            click("settings-assistant-models-filter", cx);
+            cx.simulate_input("Model 3");
+            let typed = filter.read_with(cx, |f, cx| f.text(cx).to_owned());
+            assert_eq!(typed, "Model 3");
+            scroll_to_end(&rig, cx);
+            match clear {
+                Some(button) => click(button, cx),
+                None => cx.simulate_keystrokes("escape"),
+            }
+            assert_eq!(filter.read_with(cx, |f, cx| f.text(cx).to_owned()), "");
+        }
     }
 
     #[gpui::test]

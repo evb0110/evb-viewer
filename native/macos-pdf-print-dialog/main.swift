@@ -1,27 +1,67 @@
 import AppKit
+import ApplicationServices
 import Darwin
 import PDFKit
 
-var arguments = CommandLine.arguments
-if arguments.count == 2 && arguments[1] == "--version" {
-    print("evb-pdf-print-dialog 1")
-    exit(0)
-}
-let actualSize = arguments.count > 2 && arguments[1] == "--actual-size"
-if actualSize {
-    arguments.remove(at: 1)
-}
-// `--save-to <output>` prints to that PDF file without showing any panel.
-let saveURL = arguments.count == 4 && arguments[1] == "--save-to"
-    ? URL(fileURLWithPath: arguments[2])
-    : nil
-let layout = arguments.count == 3 && arguments[1] == "--layout"
-guard arguments.count == 2 || saveURL != nil || layout else {
-    FileHandle.standardError.write(Data("usage: pdf-print-dialog [--actual-size] [--save-to <output>] <path>\n".utf8))
+func usage() -> Never {
+    FileHandle.standardError.write(
+        Data("usage: pdf-print-dialog [--layout] [--actual-size] [--title <title>] [--save-to <output>] <path>\n".utf8)
+    )
     exit(64)
 }
 
-let sourceURL = URL(fileURLWithPath: arguments[arguments.count - 1])
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments == ["--version"] {
+    print("evb-pdf-print-dialog 1")
+    exit(0)
+}
+
+var layout = false
+var actualSize = false
+var saveURL: URL?
+var jobTitle: String?
+var sourcePath: String?
+var index = 0
+var optionsDone = false
+while index < arguments.count {
+    let arg = arguments[index]
+    if !optionsDone {
+        switch arg {
+        case "--":
+            optionsDone = true
+            index += 1
+            continue
+        case "--layout":
+            layout = true
+            index += 1
+            continue
+        case "--actual-size":
+            actualSize = true
+            index += 1
+            continue
+        case "--save-to":
+            guard saveURL == nil, index + 1 < arguments.count else { usage() }
+            saveURL = URL(fileURLWithPath: arguments[index + 1])
+            index += 2
+            continue
+        case "--title":
+            guard jobTitle == nil, index + 1 < arguments.count else { usage() }
+            jobTitle = arguments[index + 1]
+            index += 2
+            continue
+        default:
+            if arg.hasPrefix("-") {
+                usage()
+            }
+        }
+    }
+    guard sourcePath == nil else { usage() }
+    sourcePath = arg
+    index += 1
+}
+guard let sourcePath else { usage() }
+
+let sourceURL = URL(fileURLWithPath: sourcePath)
 guard let document = PDFDocument(url: sourceURL) else {
     FileHandle.standardError.write(Data("unable to open PDF\n".utf8))
     exit(65)
@@ -32,6 +72,15 @@ if let saveURL {
     var metadata = stat()
     guard lstat(saveURL.path, &metadata) == -1 && errno == ENOENT else {
         FileHandle.standardError.write(Data("--save-to needs a new file\n".utf8))
+        exit(73)
+    }
+    let parentPath = saveURL.deletingLastPathComponent().path
+    var parentIsDir = ObjCBool(false)
+    guard FileManager.default.fileExists(atPath: parentPath, isDirectory: &parentIsDir),
+        parentIsDir.boolValue,
+        FileManager.default.isWritableFile(atPath: parentPath)
+    else {
+        FileHandle.standardError.write(Data("--save-to parent directory is not writable\n".utf8))
         exit(73)
     }
 }
@@ -61,6 +110,10 @@ guard let operation = document.printOperation(
 
 if layout {
     operation.printPanel.options.remove([.showsPageRange, .showsPrintSelection])
+}
+if let jobTitle, !jobTitle.isEmpty {
+    operation.jobTitle = jobTitle
+} else if layout {
     operation.jobTitle = "PDF (\(document.pageCount))"
 }
 operation.showsPrintPanel = saveURL == nil
@@ -68,5 +121,17 @@ operation.showsProgressPanel = saveURL == nil
 if saveURL == nil {
     application.activate(ignoringOtherApps: true)
 }
-let completed = operation.run()
-exit(completed ? 0 : 2)
+if operation.run() {
+    exit(0)
+}
+let sessionError = PMSessionError(PMPrintSession(operation.printInfo.pmPrintSession()))
+let cancelled = saveURL == nil && (
+    sessionError == OSStatus(noErr)
+        || sessionError == OSStatus(kPMCancel)
+        || sessionError == OSStatus(userCanceledErr)
+)
+if cancelled {
+    exit(2)
+}
+FileHandle.standardError.write(Data("print operation failed (\(sessionError))\n".utf8))
+exit(67)

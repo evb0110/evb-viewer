@@ -1,10 +1,11 @@
 name: Warm CI Caches
 
-# Asynchronously warms main's fast-profile PR WASM (`wasm-pr-v1` + `v3-rust-wasm-pr`),
-# Linux native CI tools (`native-tools-v3` + `native-ci-linux-x64`), Rust test-fast
-# (`native-test-fast-v3`), and Desktop Native debug/Windows-release caches whenever
-# their inputs change on main, adding zero latency to main push `CI` / `gates_ok`
-# while pull_request builds stay warm without waiting for a full main run.
+# Asynchronously warms main's Linux native CI tools (`native-tools-v3` +
+# `native-ci-linux-x64`), Rust test-fast (`native-test-fast-v3`), Desktop
+# Native debug/Windows-release caches, and (outside desktop-focus) fast-profile
+# PR WASM (`wasm-pr-v1` + `v3-rust-wasm-pr`) whenever their inputs change on
+# main, adding zero latency to main push `CI` / `gates_ok` while pull_request
+# builds stay warm without waiting for a full main run.
 
 on:
   push:
@@ -132,7 +133,7 @@ jobs:
   warm_linux_native:
     name: Warm Linux Native CI Cache
     needs: detect
-    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.desktop_focus != 'true' && needs.detect.outputs.native == 'true' }}
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref == 'refs/heads/main' && needs.detect.outputs.native == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 

@@ -1586,7 +1586,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF-pagina {page}',
         pageRenderFailed: 'Deze pagina kan niet worden weergegeven',
-        pageImageIncomplete: 'Een afbeelding op deze pagina is beschadigd. Slechts een deel wordt weergegeven.',
+        pageImageIncomplete: 'Een deel van deze pagina kon niet worden weergegeven.',
         selectionUnavailable: 'Deze tekst kon niet worden geselecteerd.',
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },
@@ -1605,6 +1605,7 @@ export default {
         split: 'Splitsen',
         splitSummary: '{count} van {total} pagina’s worden in tweeën gesplitst.',
         splitNone: 'Geen dubbele pagina’s gevonden. Kies hierboven pagina’s om ze toch te splitsen.',
+        splitScan: 'Ongelijk gescande pagina’s?',
         missingCombined: 'Een veld of markering op pagina {page} kan niet worden weergegeven. Kies andere pagina’s.',
         firstPageSingle: 'Eerste pagina los houden',
         composedNote:
@@ -2296,6 +2297,7 @@ export default {
         newBookmark: 'Nieuwe bladwijzer',
     },
     status: {
+        earlierVersion: 'Eerdere versie',
         saved: 'Opgeslagen',
         noFileOpen: 'Geen bestand geopend',
         unsavedChanges: 'Niet-opgeslagen wijzigingen – klik om op te slaan',
@@ -2563,6 +2565,8 @@ export default {
         agentMcpEntryLeft: 'Externe MCP is uitgeschakeld, maar de vermelding staat nog in de Codex-instellingen: {error}',
         agentMcpEntryKept:
             'Externe MCP is uitgeschakeld, maar de vermelding ‘{name}’ in de Codex-instellingen is niet meer zoals EVB Viewer die heeft gemaakt en staat er daarom nog.',
+        agentMcpEntryPreserved:
+            'EVB Viewer heeft de Codex-vermelding ‘{name}’ ongewijzigd gelaten omdat het geen standaard EVB Viewer-vermelding is of niet kon worden geverifieerd. Werk deze handmatig bij met de installatiehandleiding.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-configuratie',
@@ -2603,6 +2607,14 @@ export default {
         downloadingTitle: 'Update downloaden',
         downloadingDescription: 'Downloaden van {version}: {percent}%',
         readyNotice: 'Versie {version} staat klaar',
+        waitsForSave: 'Start opnieuw op zodra je wijzigingen zijn opgeslagen.',
+        waitsForNumbering: 'Start opnieuw op zodra je de invoer bij ‘Pagina’s nummeren’ toepast of wist.',
+        waitsForWork: 'Start opnieuw op zodra het lopende werk klaar is.',
+        waitsForDialog: 'Start opnieuw op zodra het dialoogvenster of menu is gesloten.',
+        waitsForDraft: 'Start opnieuw op zodra het bericht aan de Assistant is verstuurd of gewist.',
+        waitsForFullscreen: 'Start opnieuw op zodra u het volledige scherm verlaat.',
+        waitsForCombine: 'Start opnieuw op zodra de samenvoeglijst leeg is.',
+        waitsForPause: 'Start opnieuw op na een korte pauze.',
         restartNow: 'Nu opnieuw opstarten',
         readyTitle: 'Update klaar om te installeren',
         readyDescription: 'Versie {version} is gedownload. Herstart nu om te installeren.',

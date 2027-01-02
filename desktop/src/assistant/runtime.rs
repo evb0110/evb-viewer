@@ -9,7 +9,7 @@
 //! kills the provider's process tree and closes its server.
 use super::{
     bridge::{Bridge, Job},
-    chat::{self, Chats, DocumentTab, Environment, Tagged},
+    chat::{self, Chats, DocumentTab, Environment, Kept, Tagged},
     codex_registration::{self as codex, State as Registration},
     http::Cancel,
     models::{self, Choice, Model},
@@ -85,6 +85,10 @@ pub struct Panel {
     pub picker_state: super::panel::PickerState,
     /// Index into `images` when the full-window image lightbox is open.
     pub expanded_image: Option<usize>,
+    /// Focus handles for the open attachment preview: `[surface, close, prev, next]`.
+    pub lightbox_focus: [FocusHandle; 4],
+    /// Focus held before the attachment preview opened, restored when it closes.
+    pub lightbox_return_focus: Option<FocusHandle>,
     /// Status key of the provider banner the user dismissed (reappears on status change).
     pub dismissed_banner: Option<String>,
     /// The provider instance this tab shows; `None` follows the default.
@@ -983,7 +987,7 @@ fn register_external(cx: &mut App) {
     Settings::set_preference(PreferenceEdit::AgentMcp(true), cx);
     let started = move |started: Option<Result<(), String>>, cx: &mut App| {
         let error = match started {
-            Some(Ok(())) => return register_codex(cx),
+            Some(Ok(())) => return register_codex(was_on, cx),
             Some(Err(error)) => Some(error),
             None => None,
         };
@@ -1010,28 +1014,45 @@ fn put_back(cx: &mut App) {
     Settings::rollback_agent_mcp(cx);
 }
 
-fn register_codex(cx: &mut App) {
-    let Some(token) = cx.global::<Assistant>().external_token() else {
+fn register_codex(was_on: bool, cx: &mut App) {
+    let assistant = cx.global::<Assistant>();
+    let Some(token) = assistant.external_token() else {
         return;
     };
+    let name = server::identity(assistant.port(), false, assistant.profile.as_deref()).name;
     let task = change_codex(true, Some(token.clone()), cx);
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
             let enabled = cx.global::<Settings>().active.agent_mcp;
+            let preserved = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("settings.agentMcpEntryPreserved")
+                .to_owned();
             let assistant = cx.global_mut::<Assistant>();
             assistant.registering = false;
             assistant.guide.busy = false;
             match result {
                 // Switched off while Codex took the entry.
                 _ if !enabled => unregister_external(Some(token), cx),
-                Ok(state) => {
+                Ok(change) => {
                     update_snippets(assistant);
-                    assistant.guide.registration = state;
+                    match change {
+                        Some((state, kept_custom)) => {
+                            assistant.guide.registration = Some(state);
+                            assistant.guide.error =
+                                kept_custom.then(|| preserved.replace("{name}", &name));
+                        }
+                        None => assistant.guide.registration = None,
+                    }
                 }
                 Err(error) => {
                     assistant.guide.error = Some(super::sanitize(&error));
-                    put_back(cx);
+                    if !was_on {
+                        put_back(cx);
+                    }
                 }
             }
             trace_guide(cx);
@@ -1080,7 +1101,8 @@ fn unregister_external(token: Option<String>, cx: &mut App) {
             let guide = &mut cx.global_mut::<Assistant>().guide;
             guide.busy = false;
             match result {
-                Ok(state) => {
+                Ok(change) => {
+                    let state = change.map(|(state, _)| state);
                     if state == Some(Registration::Mismatched) {
                         guide.error = Some(kept.replace("{name}", &name));
                     }
@@ -1102,7 +1124,7 @@ fn change_codex(
     add: bool,
     token: Option<String>,
     cx: &mut App,
-) -> gpui::Task<Result<Option<Registration>, String>> {
+) -> gpui::Task<Result<Option<(Registration, bool)>, String>> {
     let assistant = cx.global::<Assistant>();
     let profile = assistant.profile.clone();
     let configured = assistant.var("EVB_MCP_TOKEN");
@@ -1120,14 +1142,19 @@ fn change_codex(
         };
         let Some(token) = token.or_else(|| super::token::existing(profile.as_deref()?, configured))
         else {
-            return codex.state(&name, &launch, None).map(Some);
+            return codex.state(&name, &launch, None).map(|s| Some((s, false)));
         };
         if add {
-            codex
-                .register(&name, &launch, &token)
-                .map(|()| Some(Registration::Configured))
+            codex.register(&name, &launch, &token).map(|outcome| {
+                Some(match outcome {
+                    codex::RegisterOutcome::Configured => (Registration::Configured, false),
+                    codex::RegisterOutcome::KeptCustom => (Registration::Mismatched, true),
+                })
+            })
         } else {
-            codex.unregister(&name, &launch, &token).map(Some)
+            codex
+                .unregister(&name, &launch, &token)
+                .map(|s| Some((s, false)))
         }
     })
 }
@@ -1297,10 +1324,40 @@ fn retire_documents(cx: &mut App) {
     }
 }
 
-/// Whether any chat has messages. They end with the process.
-pub fn has_conversation(cx: &App) -> bool {
-    let chats = cx.try_global::<Assistant>().and_then(|a| a.chats.as_ref());
-    chats.is_some_and(|c| (c.conversations.values()).any(|chat| !chat.messages.is_empty()))
+/// The finished chats of one tab, for the checkpoint an update restart comes back from.
+pub(crate) fn kept_chats(owner: &DocumentTab, cx: &App) -> Option<Vec<Kept>> {
+    let assistant = cx.try_global::<Assistant>()?;
+    let mut kept = assistant.chats.as_ref()?.kept(owner);
+    let shown = selected_for(owner, cx);
+    for chat in &mut kept {
+        let choice = (owner.clone(), chat.instance.clone());
+        chat.choice = assistant.tab_choices.get(&choice).cloned();
+        chat.shown = shown.as_ref() == Some(&chat.instance);
+    }
+    (!kept.is_empty()).then_some(kept)
+}
+
+pub(crate) fn restore_chats(owner: &DocumentTab, kept: Vec<Kept>, cx: &mut App) {
+    if !cx.has_global::<Assistant>() || chats(cx).is_none() {
+        return;
+    }
+    super::panel::ensure(owner, cx);
+    let assistant = cx.global_mut::<Assistant>();
+    for mut chat in kept {
+        let instance = chat.instance.clone();
+        if let Some(choice) = chat.choice.take() {
+            let tab = (owner.clone(), instance.clone());
+            assistant.tab_choices.insert(tab, choice);
+        }
+        if chat.shown
+            && let Some(panel) = assistant.panels.get_mut(owner)
+        {
+            panel.instance = Some(instance);
+        }
+        if let Some(chats) = &mut assistant.chats {
+            chats.restore(owner.clone(), chat);
+        }
+    }
 }
 
 pub fn working(tab: &str, reader: &crate::viewport::Viewer, cx: &App) -> bool {

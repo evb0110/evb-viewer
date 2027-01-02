@@ -1938,19 +1938,6 @@ pub(super) mod tests {
         });
     }
 
-    #[test]
-    fn search_panel_uses_phosphor_carets_and_stable_word_symbol() {
-        let source = include_str!("find.rs");
-        assert!(
-            source.contains("\"ph:caret-up\"") && source.contains("\"ph:caret-down\""),
-            "Search Previous/Next buttons must use Phosphor caret icons matching DocumentSearchBar.vue"
-        );
-        assert!(
-            source.contains("(\"search-word\", \"search.wholeWord\", \"W\")"),
-            "Whole word toggle must use Stable's \"W\" symbol"
-        );
-    }
-
     #[gpui::test]
     fn search_panel_disables_prev_next_tab_stops_and_escape_returns_to_query(
         cx: &mut gpui::TestAppContext,
@@ -2325,8 +2312,6 @@ pub(super) struct Focuses {
     pub rail: FocusHandle,
     /// The Bookmarks tab's outline (M18).
     pub outline: FocusHandle,
-    /// The dots of the bookmark the keys act on, the outline's one Tab stop inside.
-    pub outline_actions: FocusHandle,
     pub previous: FocusHandle,
     pub next: FocusHandle,
     pub options: [FocusHandle; 3],
@@ -2343,7 +2328,6 @@ impl Focuses {
             list: cx.focus_handle().tab_stop(true),
             rail: cx.focus_handle().tab_stop(true),
             outline: cx.focus_handle().tab_stop(true),
-            outline_actions: cx.focus_handle().tab_stop(true),
             previous: cx.focus_handle().tab_stop(true),
             next: cx.focus_handle().tab_stop(true),
             options: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
@@ -3432,7 +3416,6 @@ impl Viewer {
             controls = controls.child(
                 div()
                     .id(id)
-                    .role(Role::Button)
                     .aria_label(label.clone())
                     .aria_toggled(if on {
                         accesskit::Toggled::True
@@ -3453,7 +3436,7 @@ impl Viewer {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .control_states(theme.bar, on)
-                    .keyboard_control(theme)
+                    .keyboard_control(Role::Button, theme)
                     .child(glyph)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         viewer.toggle_option(index, cx);

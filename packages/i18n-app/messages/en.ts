@@ -1568,7 +1568,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Could not render this page',
-        pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
+        pageImageIncomplete: 'Part of this page could not be displayed.',
         selectionUnavailable: 'Could not select that text.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
@@ -1587,6 +1587,7 @@ export default {
         split: 'Split',
         splitSummary: '{count} of {total} pages will be split in two.',
         splitNone: 'No double pages found. To split pages anyway, choose them above.',
+        splitScan: 'Uneven scanned pages?',
         missingCombined: 'Page {page} has a field or mark we can’t show. Choose different pages.',
         firstPageSingle: 'Keep first page single',
         composedNote:
@@ -2266,6 +2267,7 @@ export default {
         newBookmark: 'New Bookmark',
     },
     status: {
+        earlierVersion: 'Earlier version',
         saved: 'Saved',
         noFileOpen: 'No file open',
         unsavedChanges: 'Unsaved changes – click to save',
@@ -2528,6 +2530,8 @@ export default {
         agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
         agentMcpEntryKept:
             'External MCP is off, but the entry “{name}” in the Codex settings is not as EVB Viewer made it, so it is still there.',
+        agentMcpEntryPreserved:
+            'EVB Viewer left the Codex entry “{name}” unchanged because it is not a plain EVB Viewer entry or could not be verified. Update it manually using the setup guide.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Codex auto setup',
@@ -2566,6 +2570,14 @@ export default {
         downloadingTitle: 'Downloading update',
         downloadingDescription: 'Downloading {version}: {percent}%',
         readyNotice: 'Version {version} is ready',
+        waitsForSave: 'Restarts once your changes are saved.',
+        waitsForNumbering: 'Restarts once you apply or clear the page numbers you entered under “Number Pages”.',
+        waitsForWork: 'Restarts when the current work is finished.',
+        waitsForDialog: 'Restarts when the open dialog or menu is closed.',
+        waitsForDraft: 'Restarts when the Assistant message is sent or cleared.',
+        waitsForFullscreen: 'Restarts when you leave full screen.',
+        waitsForCombine: 'Restarts when the Combine list is empty.',
+        waitsForPause: 'Restarts after a short pause.',
         restartNow: 'Restart now',
         readyTitle: 'Update ready to install',
         readyDescription: 'Version {version} has been downloaded. Restart now to install it.',

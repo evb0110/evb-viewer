@@ -1224,15 +1224,12 @@ impl Viewer {
                     cx.notify();
                     return true;
                 }
-                let next_pos = match (pos, back) {
-                    (None, false) => 0,
-                    (None, true) => enabled.len() - 1,
-                    (Some(i), false) => (i + 1) % enabled.len(),
-                    (Some(i), true) => (i + enabled.len() - 1) % enabled.len(),
-                };
-                dialog.selected = enabled[next_pos];
-                sheet.list_scroll.scroll_to_item(dialog.selected);
-                cx.notify();
+                let by = if back { -1 } else { 1 };
+                if let Some(next) = evb_ui::step(pos, enabled.len(), by) {
+                    dialog.selected = enabled[next];
+                    sheet.list_scroll.scroll_to_item(dialog.selected);
+                    cx.notify();
+                }
             }
             _ => {}
         }

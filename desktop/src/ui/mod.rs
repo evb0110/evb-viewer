@@ -10,13 +10,11 @@ pub mod dialog;
 pub mod kept;
 pub mod markdown;
 pub mod menu;
-pub mod number_field;
 pub mod popover;
 #[cfg(test)]
 mod press_tests;
 #[cfg(test)]
 mod sash_tests;
-pub mod search_field;
 pub mod select;
 pub mod slider;
 #[cfg(test)]
@@ -25,8 +23,8 @@ pub mod toast;
 
 pub use evb_ui::{
     Access, OverlayHandle, OverlayKind, Pick, PopupScope, Press, RowDrag, RowMark, Selection,
-    WindowOverlays, drag, handle, motion, panel, press, radio, scrollbar, state, stop_place,
-    swatch, tokens, tooltip,
+    WindowOverlays, drag, handle, motion, number_field, panel, press, radio, scrollbar,
+    search_field, state, stop_place, swatch, tokens, tooltip,
 };
 
 pub use color_picker::{
@@ -192,10 +190,7 @@ pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
 /// desktop/scripts/ui-font.py from Stable's own Noto Sans subsets.
 pub const FONT: &str = tokens::FONT_UI[0];
 
-/// OpenType tabular figures (`tnum`) so digits share equal advance widths in the UI font.
-pub fn tabular_digits() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
-}
+pub use evb_ui::tabular_digits;
 
 const MONO_LINUX_FALLBACKS: &[&str] = &[
     "DejaVu Sans Mono",
@@ -483,6 +478,7 @@ pub fn install(cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(kept);
     gpui_component::set_icon_resolver(cx, |path, _| library_icon(path).map(Into::into));
+    evb_ui::set_input_gate(crate::application::update::sealed, cx);
     sync(cx);
     cx.observe_global::<Settings>(|cx| {
         contrast::follow_system(cx);
@@ -644,6 +640,20 @@ pub(crate) fn a11y_nodes(window: &gpui::Window) -> serde_json::Map<String, serde
         serde_json::Value::Object(nodes) => nodes,
         other => panic!("no nodes: {other}"),
     }
+}
+
+/// The accessible label of the currently GPUI-focused node after drawing the window.
+#[cfg(test)]
+pub(crate) fn focused_label(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree = window.debug_a11y_tree_json().unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let focus = tree["gpui_focus"].as_str()?;
+        tree["nodes"][focus]["aria"]["label"]
+            .as_str()
+            .map(str::to_owned)
+    })
 }
 
 /// The drawn controls, headings and lists a screen reader cannot name, with where each was made.

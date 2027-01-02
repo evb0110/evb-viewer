@@ -1348,6 +1348,7 @@ impl gpui::Render for A11yProbeView {
             .a11y_synthetic_children(move |builder| {
                 let emitted = layer.accessible(
                     1,
+                    1,
                     1.0,
                     crate::pilot_edit::NoteEdits {
                         remarks: remarks.clone(),
@@ -1405,6 +1406,39 @@ fn text_and_links_that_no_tag_names_are_still_spoken(cx: &mut gpui::TestAppConte
         });
         assert!(tree.contains("Read by OCR"), "{tree}");
         assert_eq!(actions.borrow().len(), 1);
+    }
+}
+
+/// NVDA asks for text once, when the focus comes, and reads from the caret. "Read all" said nothing:
+/// the focus came before the text, and without a selection there was no caret.
+#[gpui::test]
+fn the_focus_waits_on_the_page_for_its_text_and_reading_starts_at_its_top(
+    cx: &mut gpui::TestAppContext,
+) {
+    for ready in [false, true] {
+        let mut text = layer::Layer::default();
+        text.place([placed(1)].into_iter());
+        assert!(text.request(1, 1).is_some());
+        if ready {
+            let inventory = marked_inventory(&[("mc0", "Read aloud", 72.0, 720.0)]);
+            text.receive(1, Some(layer::PageData::Text(inventory)));
+        }
+        let view = A11yProbeView::new(text.clone(), Default::default());
+        let (runs, caret) = (view.runs.clone(), view.selection.clone());
+        let (_, cx) = cx.add_window_view(move |_, _| view);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        assert_eq!(text.active_descendant.get().is_some(), !ready);
+        let top = runs.borrow().first().map(|run| (run.id, 0));
+        let caret = caret.borrow().map(|range| {
+            assert_eq!(range.anchor, range.focus);
+            (range.focus.node, range.focus.character_index)
+        });
+        assert_eq!(caret, top);
+        assert_eq!(caret.is_some(), ready);
     }
 }
 

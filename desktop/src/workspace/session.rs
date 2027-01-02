@@ -364,7 +364,7 @@ struct Extraction {
 const EXTRACTION_GRACE: Duration = Duration::from_secs(10);
 const EXTRACTION_STOP: Duration = Duration::from_secs(5);
 
-pub(super) mod finished;
+pub(crate) mod finished;
 
 pub struct Session {
     finished: finished::Results,
@@ -395,8 +395,11 @@ pub struct Session {
     /// The session is kept for an orderly end, so a file still opening then does not stop the app.
     orderly_end: bool,
     closed_tabs: Vec<ClosedTab>,
-    /// The window most recently in front: where activations open.
-    front: Option<AnyWindowHandle>,
+    /// The windows in the order the reader used them, the last one most recently: activations
+    /// open there, and the next start brings them back in this order.
+    front: Vec<AnyWindowHandle>,
+    /// Of the newest window checkpoint. No two are equal: a start opens the oldest first.
+    captured_at: i64,
     /// Standalone About window on Windows and Linux (at most one at a time).
     about_window: Option<WindowHandle<about::AboutWindow>>,
     #[cfg(any(test, not(target_os = "macos")))]
@@ -511,7 +514,8 @@ pub fn install(
         extracting: Vec::new(),
         orderly_end: false,
         closed_tabs: Vec::new(),
-        front: None,
+        front: Vec::new(),
+        captured_at: 0,
         about_window: None,
         #[cfg(any(test, not(target_os = "macos")))]
         about_opening: false,
@@ -536,6 +540,7 @@ pub fn install(
     });
     cx.on_window_closed(|cx, closed| {
         let session = cx.global_mut::<Session>();
+        session.front.retain(|used| used.window_id() != closed);
         session
             .pending_scan_failures
             .retain(|failure| failure.shown_in != Some(closed));
@@ -897,9 +902,27 @@ pub fn checkpoints_written(cx: &App) -> oneshot::Receiver<bool> {
 
 /// Writes each window's pending checkpoint now, instead of after its delay.
 pub fn write_checkpoints(cx: &mut App) {
-    for handle in workspaces(cx) {
+    for handle in by_last_use(cx) {
         let _ = handle.update(cx, |workspace, _, cx| workspace.write_checkpoint_now(cx));
     }
+}
+
+/// The workspace windows, the one used last at the end.
+pub(super) fn by_last_use(cx: &App) -> Vec<WorkspaceHandle> {
+    let used = &cx.global::<Session>().front;
+    let mut windows = workspaces(cx);
+    windows.sort_by_key(|w| used.iter().position(|u| u.window_id() == w.window_id()));
+    windows
+}
+
+pub(super) fn capture_time(cx: &mut App) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let session = cx.global_mut::<Session>();
+    session.captured_at = now.max(session.captured_at + 1);
+    session.captured_at
 }
 
 /// Allocates a monotonic identity for a Scan Cleanup preferences write or detached failure notice.
@@ -1141,7 +1164,12 @@ fn preserve_each(
     // A native resize may precede its bounds notification. Sample before draining settings.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
-            workspace.record_placement(window, cx)
+            workspace.record_placement(window, cx);
+            workspace.forget_written();
+            #[cfg(target_os = "macos")]
+            if restarting_for_update(cx) {
+                workspace.below = gpui_platform_macos::window_above(window);
+            }
         });
     }
     let settings = crate::shell::settings::Settings::drain(cx);
@@ -1219,12 +1247,12 @@ pub(crate) fn discards_note(tab: &str, note: &crate::pilot_edit::NoteDraft, cx: 
 
 /// The reader works in `window` while it, a quit or an update restart asks what to keep. The
 /// answers were about documents they now use again, so that close is called off.
-pub(crate) fn call_off_close(window: &Window, cx: &mut App) {
-    let here = window.window_handle().window_id();
+pub(crate) fn call_off_close(window: Option<&Window>, cx: &mut App) {
+    let here = window.map(|window| window.window_handle().window_id());
     cx.defer(move |cx| {
         for handle in workspaces(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
-                workspace.call_off_close(handle.window_id() == here, window, cx);
+                workspace.call_off_close(Some(handle.window_id()) == here, window, cx);
             });
         }
     });
@@ -1243,7 +1271,10 @@ pub fn quit_ended(cx: &App) -> bool {
 pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
     let (show_next, show_scan) = {
         let session = cx.global_mut::<Session>();
-        session.front = Some(window);
+        session
+            .front
+            .retain(|used| used.window_id() != window.window_id());
+        session.front.push(window);
         (
             session
                 .next_notices
@@ -1306,51 +1337,90 @@ fn restart_state(cx: &App) -> crate::viewport::RestartState {
         })
 }
 
-pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
-    use crate::viewport::RestartState;
-    // An unrelated global or window hold must not hide a tab's more specific reason.
-    let tabs = workspaces(cx)
+fn tab_restart_state(cx: &App) -> crate::viewport::RestartState {
+    workspaces(cx)
         .into_iter()
         .filter_map(|w| w.read(cx).ok().map(|w| w.tab_restart_state(cx)))
         .max()
-        .unwrap_or(RestartState::Busy);
-    match tabs {
+        .unwrap_or(crate::viewport::RestartState::Busy)
+}
+
+pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
+    use crate::viewport::RestartState;
+    let writer = cx.try_global::<Session>().and_then(|s| s.writer.as_ref());
+    let removal_failed = || {
+        writer.is_some_and(|w| {
+            let left = w.ledger.left.lock().unwrap();
+            left.values().any(|job| matches!(job, Retirement::Retry(_)))
+        })
+    };
+    // An unrelated global or window hold must not hide a tab's more specific reason.
+    match tab_restart_state(cx) {
         RestartState::Assistant if !crate::assistant::runtime::enabled(cx) => "updates.draftOff",
         RestartState::Assistant => "updates.draftPending",
         RestartState::Combine => "updates.combinePending",
+        _ if removal_failed() => "errors.workspace.openTabsTitle",
         _ => "updates.restartHeldDescription",
     }
 }
 
-/// Whether a restart now would take something from the reader: work that is not saved, what they are
-/// in the middle of, or what lives in memory alone. Only the restart nobody asked for heeds it. The
-/// reading position, Back and Forward, zoom, panels, tabs and page choices of a scan come back.
-fn restart_loses_something(cx: &mut App) -> bool {
-    !can_restart(cx)
-        || is_changing(cx)
-        || unsaved(cx)
-        || about_window(cx).is_some()
-        || crate::assistant::runtime::has_conversation(cx)
-        || workspaces(cx).into_iter().any(|w| {
-            w.update(cx, |workspace, window, cx| {
-                crate::shell::fullscreen(window)
-                    || workspace.has_dialog(window, cx)
-                    || crate::field::focused_edit_state(window, cx).is_some_and(|e| e.can_undo)
-                    || workspace
-                        .owned_tabs()
-                        .any(|(_, v)| v.read(cx).keeps_only_in_memory(cx))
-            })
-            .unwrap_or(true)
-        })
+/// What the restart nobody asked for waits for, in the words of its notice: work that is not saved,
+/// what is under way, and, for a minute after it, what the reader is doing here that no
+/// start brings back. The reading position, Back and Forward, zoom, panels, tabs, page choices of a
+/// scan and finished chats come back. A typed search or the steps of Undo that merely stand there
+/// hold nothing. A full-screen window may be a presentation, also while another window is in front.
+pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static str> {
+    use crate::viewport::RestartState;
+    const PAUSE: Duration = Duration::from_secs(60);
+    match tab_restart_state(cx) {
+        RestartState::Assistant => return Some("updates.waitsForDraft"),
+        RestartState::Combine => return Some("updates.waitsForCombine"),
+        _ => {}
+    }
+    let (mut unsaved, mut dialog, mut place) = (unsaved(cx), about_window(cx).is_some(), false);
+    let (mut full, mut numbering) = (false, false);
+    for window in workspaces(cx) {
+        let _ = window.update(cx, |workspace, window, cx| {
+            dialog |= workspace.has_dialog(window, cx)
+                || crate::ui::WindowOverlays::menu_open(window, cx);
+            let front = attention::is_front_window(window, cx);
+            full |= crate::shell::fullscreen(window);
+            place |= front
+                && (crate::field::typed_within(PAUSE, window, cx)
+                    || idle < PAUSE
+                        && (workspace.active_viewer())
+                            .is_some_and(|viewer| viewer.read(cx).has_passing_place(cx)));
+            for (_, viewer) in workspace.owned_tabs() {
+                unsaved |= viewer.read(cx).shows_unsaved(cx);
+                numbering |= viewer.read(cx).has_unapplied_numbering(cx);
+            }
+        });
+    }
+    if unsaved {
+        Some("updates.waitsForSave")
+    } else if numbering {
+        Some("updates.waitsForNumbering")
+    } else if dialog {
+        Some("updates.waitsForDialog")
+    } else if !can_restart(cx) || is_changing(cx) || cx.has_active_drag() {
+        Some("updates.waitsForWork")
+    } else if full {
+        Some("updates.waitsForFullscreen")
+    } else {
+        place.then_some("updates.waitsForPause")
+    }
 }
 
-/// None while the reader would lose something, otherwise whether all windows are in the background.
-pub(crate) fn idle_restart_background(cx: &mut App) -> Option<bool> {
-    (!restart_loses_something(cx)).then(|| {
-        workspaces(cx).into_iter().all(|w| {
-            w.update(cx, |_, window, cx| !attention::is_front_window(window, cx))
-                .unwrap_or(false)
-        })
+/// Whether the next start comes back from the checkpoints written now.
+pub(super) fn restarting_for_update(cx: &App) -> bool {
+    cx.global::<Session>().restarting.is_some() || crate::application::update::sealed(cx)
+}
+
+/// Whether the reader works in another app, so that a restart must not come to the front.
+pub(crate) fn in_background(cx: &mut App) -> bool {
+    workspaces(cx).into_iter().all(|w| {
+        w.update(cx, |_, window, cx| !attention::is_front_window(window, cx))
+            .unwrap_or(false)
     })
 }
 
@@ -1369,14 +1439,7 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
                 .copied()
                 .find(|w| w.window_id() == active.window_id())
         })
-        .or_else(|| {
-            let front = cx.global::<Session>().front?;
-            windows
-                .iter()
-                .copied()
-                .find(|w| w.window_id() == front.window_id())
-        })
-        .or_else(|| windows.last().copied())
+        .or_else(|| by_last_use(cx).pop())
 }
 
 /// Activates the front window, or opens a fresh empty workspace window when none
@@ -3216,6 +3279,7 @@ fn fail_restarting(mut restarting: Restarting, unwritten: bool, cx: &mut App) {
         };
         on_ready(Err(key), cx);
     }
+    cx.defer(write_checkpoints);
 }
 
 /// Notifies an in-flight update restart that a post-save tab reopen finished.
@@ -3410,6 +3474,7 @@ pub fn cancel_update_restart(cx: &mut App) {
         });
     }
     crate::application::update::cancel_restart(cx);
+    cx.defer(write_checkpoints);
 }
 
 /// Whether any window currently has a document-changing gesture or focused IME
@@ -3450,6 +3515,8 @@ pub fn clear_update_restart(cx: &mut App) {
             workspace.dismiss_update_restart_prompt(window, cx);
         });
     }
+    // The chats leave the disk again.
+    cx.defer(write_checkpoints);
 }
 
 /// Brings the front window (or requests windowless attention) when an update
@@ -3725,6 +3792,7 @@ pub async fn start(
                     }
                 }
                 cx.update(|cx| {
+                    attention::put_back(cx);
                     let session = cx.global_mut::<Session>();
                     if restored != expected {
                         session_restore_issue = true;
@@ -4031,7 +4099,7 @@ fn tell_exports(recovery: crate::output::Recovered, cx: &mut AsyncApp) {
         let notices = recovery.messages(&settings.active.strings);
         !notices.is_empty()
             && handle
-                .update(cx, |w, _, cx| w.push_notices(notices, true, cx))
+                .update(cx, |w, _, cx| w.push_notices(notices, true, None, cx))
                 .is_ok()
     });
     if shown && !recovery.problems.is_empty() {
@@ -4274,13 +4342,13 @@ fn ask_drive_reading(
     cx: &mut App,
 ) {
     let shown = viewer.read(cx);
-    let Some(path) = shown.silent_file().map(Path::to_owned) else {
+    let Some(path) = shown.retry_file(cx).map(Path::to_owned) else {
         return;
     };
-    if crate::store::lease::restoring(&path) || shown.silent().is_none_or(|silent| silent.asking) {
+    if crate::store::lease::restoring(&path) || shown.silent().is_some_and(|silent| silent.asking) {
         return;
     }
-    let work = shown.silent_work().map(str::to_owned);
+    let work = shown.waiting_work().map(str::to_owned);
     let file_name = shown.title(cx);
     let tabs = match &work {
         Some(directory) => tabs_waiting_for(directory, cx),
@@ -4324,12 +4392,12 @@ fn ask_drive_reading(
     .detach();
 }
 
-fn tabs_waiting_for(directory: &str, cx: &App) -> Vec<(String, Entity<Viewer>)> {
+pub(super) fn tabs_waiting_for(directory: &str, cx: &App) -> Vec<(String, Entity<Viewer>)> {
     workspaces(cx)
         .into_iter()
         .filter_map(|handle| handle.read(cx).ok())
         .flat_map(|workspace| workspace.agent_tabs().1)
-        .filter(|(_, _, _, viewer)| viewer.read(cx).silent_work() == Some(directory))
+        .filter(|(_, _, _, viewer)| viewer.read(cx).waiting_work() == Some(directory))
         .map(|(tab, _, _, viewer)| (tab.clone(), viewer.clone()))
         .collect()
 }
@@ -4389,6 +4457,22 @@ fn drive_asked(
     if let Some(key) = notice {
         let text = window::restore_notice(key, Path::new(""), &file_name, true, cx);
         add_lasting_notice(text, cx);
+    }
+    let still_waiting = |viewer: &Entity<Viewer>, cx: &App| {
+        let shown = viewer.read(cx);
+        shown.waiting_work() == work.as_deref() && shown.retry_file(cx).is_some()
+    };
+    let tabs: Vec<_> = tabs
+        .into_iter()
+        .filter(|(_, v)| still_waiting(v, cx))
+        .collect();
+    if shared.is_some()
+        && !tabs.is_empty()
+        && let Some(directory) = work.as_deref()
+    {
+        for handle in workspaces(cx) {
+            let _ = handle.update(cx, |w, _, cx| w.recovered_notice(directory, cx));
+        }
     }
     for (_, viewer) in tabs {
         viewer.update(cx, |viewer, cx| viewer.drive_answered(shared.clone(), cx));

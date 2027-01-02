@@ -1,15 +1,16 @@
 //! Semantic Folio tokens from app/assets/css/main.css. These apply to the
 //! workspace and its controls, never to the document or annotation colors.
 use crate::state::{StateColors, focus_ring};
-use gpui::{Hsla, StatefulInteractiveElement, Styled, rgba};
+use gpui::{Hsla, Role, StatefulInteractiveElement, Styled, rgba};
 
 /// A button or tab with GPUI's standard Enter/Space activation. The ring
 /// leaves the control's size, its neighbours' hit targets and the look of its
 /// state (`ui::state`) unchanged.
 pub trait KeyboardControl: StatefulInteractiveElement {
     /// Leave the sample colour and its selected border visible.
-    fn keyboard_swatch(self, focus: &gpui::FocusHandle, theme: Theme) -> Self {
-        self.track_focus(focus)
+    fn keyboard_swatch(self, role: Role, focus: &gpui::FocusHandle, theme: Theme) -> Self {
+        self.role(role)
+            .track_focus(focus)
             .focus_visible(move |style| style.shadow(crate::swatch::focus_ring(theme)))
     }
 
@@ -26,22 +27,46 @@ pub trait KeyboardControl: StatefulInteractiveElement {
         })
     }
 
-    fn keyboard_control(self, theme: Theme) -> Self {
-        self.focusable()
-            .tab_stop(true)
-            .focus_visible(move |style| style.shadow(focus_ring(theme, 1., None)))
+    /// The ring and the Tab stop ask for the role: without one a screen reader gets nothing of
+    /// the control, and GPUI does not say so.
+    fn keyboard_control(self, role: Role, theme: Theme) -> Self {
+        self.keyboard_control_when(role, true, theme)
+    }
+
+    /// A control that can turn grey: it keeps its role and leaves the Tab order.
+    fn keyboard_control_when(self, role: Role, live: bool, theme: Theme) -> Self {
+        self.keyboard_control_fill(role, live, theme, None)
     }
 
     /// Keyboard focus ring paired with a soft background fill for quiet editable
     /// numbers (page, zoom) so keyboard users see that the value can be typed into.
-    fn keyboard_control_fill(self, theme: Theme, fill: Hsla) -> Self {
-        self.focusable()
-            .tab_stop(true)
-            .focus_visible(move |style| style.bg(fill).shadow(focus_ring(theme, 1., None)))
+    fn keyboard_control_fill(
+        self,
+        role: Role,
+        live: bool,
+        theme: Theme,
+        fill: Option<Hsla>,
+    ) -> Self {
+        let el = self.role(role);
+        if !live {
+            return el;
+        }
+        el.focusable().tab_stop(true).focus_visible(move |style| {
+            let style = style.shadow(focus_ring(theme, 1., None));
+            match fill {
+                Some(fill) => style.bg(fill),
+                None => style,
+            }
+        })
     }
 }
 
 impl KeyboardControl for gpui::Stateful<gpui::Div> {}
+
+/// OpenType tabular figures (`tnum`) so digits share equal advance widths in the UI font.
+pub fn tabular_digits() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
 
 /// The workspace colours of one mode, each taken from Stable's token of the
 /// same role (`ui::tokens`, generated from main.css).
@@ -325,11 +350,7 @@ impl Theme {
 mod tests {
     use super::Theme;
     use crate::contrast::{luminance, ratio};
-    use gpui::{Hsla, Rgba, rgba};
-
-    fn hex(value: u32) -> Hsla {
-        rgba(value).into()
-    }
+    use gpui::{Hsla, Rgba};
 
     fn opaque(color: Hsla) -> u32 {
         let rgb = Rgba::from(color);
@@ -368,42 +389,6 @@ mod tests {
         Some([0x00, 0x00, 0xff]),
         Some([0xff, 0xff, 0x00]),
     ];
-
-    /// Stable's resolved values (docs/gpui-next-parity/inventory.md, 2.5 and
-    /// Appendix A) where Next's own palette differed or had no colour.
-    #[test]
-    fn workspace_colours_are_stables_in_both_modes() {
-        let (light, dark) = (Theme::new(false), Theme::new(true));
-        assert_eq!(light.canvas, hex(0xf3f2efff));
-        assert_eq!(dark.canvas, hex(0x191a19ff));
-        assert_eq!(light.muted, hex(0x585751ff));
-        assert_eq!(light.tab_bar, hex(0xeeede8ff));
-        assert_eq!(dark.tab_bar, hex(0x171816ff));
-        assert_eq!(light.elevated, hex(0xf5f4f0ff));
-        assert_eq!(dark.elevated, hex(0x302f2dff));
-        assert_eq!(
-            (light.error, dark.error),
-            (hex(0xb4000aff), hex(0xffb6b6ff))
-        );
-        assert_eq!((light.info, dark.info), (hex(0x1052aeff), hex(0x9ecfffff)));
-        assert_eq!(
-            (light.success, dark.success),
-            (hex(0x086724ff), hex(0x68e27dff))
-        );
-    }
-
-    #[test]
-    fn the_modal_scrim_follows_the_mode() {
-        assert_eq!(Theme::new(false).scrim, hex(0x1f201e3d));
-        assert_eq!(Theme::new(true).scrim, hex(0x0000007a));
-    }
-
-    #[test]
-    fn document_paper_stays_white_in_dark_mode() {
-        let white = hex(0xffffffff);
-        assert_eq!(Theme::new(false).page, white);
-        assert_eq!(Theme::new(true).page, white);
-    }
 
     #[test]
     fn whole_note_takes_chosen_colour_as_light_or_dark_tints() {

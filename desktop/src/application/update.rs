@@ -20,7 +20,7 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global};
 use std::{
     path::PathBuf,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,13 +267,16 @@ enum Notice {
     Off,
     Pending,
     Shown,
+    /// The reader chose Later. Only a newer version is told again.
+    Later,
 }
 
 struct Owner {
     notice: Notice,
     waiting: Option<gpui::Task<()>>,
+    /// What the automatic restart waits for now, as the notice says it.
+    waits_for: Option<&'static str>,
     attempted: Option<ReleaseTag>,
-    background: bool,
     source: Source,
     check_origin: Origin,
     check_result: Option<gpui::Task<()>>,
@@ -376,8 +379,9 @@ impl Owner {
             )
     }
 
-    fn automatic_restart(&self) -> Option<bool> {
-        (self.check_origin == Origin::Auto).then_some(self.background)
+    /// Nobody asked for the restart under way.
+    fn automatic_restart(&self) -> bool {
+        self.check_origin == Origin::Auto
     }
 
     fn idle_seconds(&self) -> Option<f64> {
@@ -443,6 +447,7 @@ impl Owner {
     fn dismiss_offer(&mut self) {
         self.notice = Notice::Off;
         self.waiting = None;
+        self.waits_for = None;
         match &mut self.source {
             Source::Live(updates) => updates.dismiss_offer(),
             #[cfg(test)]
@@ -710,7 +715,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     let mut owner = Owner {
         notice: Notice::Off,
         waiting: None,
-        background: false,
+        waits_for: None,
         attempted: updates
             .startup_report()
             .and_then(|r| r.legacy.as_ref())
@@ -775,9 +780,6 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
                         _ => false,
                     }
                 {
-                    if owner.waiting.is_some() && owner.notice == Notice::Off {
-                        cx.global_mut::<Owner>().notice = Notice::Pending;
-                    }
                     check(Origin::Auto, cx);
                 }
                 true
@@ -1088,13 +1090,13 @@ pub(crate) fn background_download(cx: &App) -> bool {
 }
 
 fn dismiss_notice(cx: &mut App) {
-    cx.global_mut::<Owner>().notice = Notice::Off;
+    cx.global_mut::<Owner>().notice = Notice::Later;
     cx.refresh_windows();
 }
 
 pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem> {
     let owner = cx.try_global::<Owner>()?;
-    if owner.notice == Notice::Off || owner.health != LaunchHealth::Page {
+    if matches!(owner.notice, Notice::Off | Notice::Later) || owner.health != LaunchHealth::Page {
         return None;
     }
     let shown = offer_frame(cx);
@@ -1105,7 +1107,8 @@ pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem
     };
     let settings = cx.global::<Settings>();
     let offered = settings.update_offered(version);
-    if owner.notice == Notice::Pending && (offered || !window.is_window_active()) {
+    let told = offered && owner.waits_for.is_none();
+    if owner.notice == Notice::Pending && (told || !window.is_window_active()) {
         return None;
     }
     let strings = &settings.active.strings;
@@ -1116,7 +1119,7 @@ pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem
     };
     let title = strings.text(title).replace("{version}", version);
     let action = strings.text(action).to_owned();
-    let remember = (!offered).then(|| version.clone());
+    let remember = (!offered || owner.notice == Notice::Pending).then(|| version.clone());
     let accept = ToastAction::new("update-accept", action, move |_, cx| {
         if restart {
             perform_shown(Command::Install, &shown, cx);
@@ -1133,6 +1136,9 @@ pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem
         .action(ToastAction::new("update-later", defer, |_, cx| {
             dismiss_notice(cx)
         }));
+    if let Some(waits) = owner.waits_for {
+        item = item.description(strings.text(waits).to_owned());
+    }
     if let Some(version) = remember {
         item = item.on_shown(move |cx| {
             cx.global_mut::<Owner>().notice = Notice::Shown;
@@ -1600,10 +1606,15 @@ fn handle_event(
     });
     let owner = cx.global_mut::<Owner>();
     owner.check_result = result;
-    owner.waiting = None;
+    if matches!(event, Event::Available | Event::Ready) {
+        owner.waiting = None;
+        owner.waits_for = None;
+    }
     if origin != Origin::Auto || skipped {
         owner.notice = Notice::Off;
-    } else if owner.notice == Notice::Off && matches!(event, Event::Available | Event::Ready) {
+    } else if matches!(owner.notice, Notice::Off | Notice::Later)
+        && matches!(event, Event::Available | Event::Ready)
+    {
         owner.notice = Notice::Pending;
     }
     if !owner.unread_failure
@@ -1653,12 +1664,11 @@ fn handle_event(
             {
                 owner.notice = Notice::Off;
                 let wait = cx.spawn(async move |cx| {
-                    let mut refused = None;
                     loop {
-                        cx.background_executor()
-                            .timer(Duration::from_secs(60))
-                            .await;
-                        cx.update(|cx| restart_when_idle(&mut refused, cx));
+                        let asked = cx.update(restart_when_quiet);
+                        // A restart that could not keep everything is not tried each second.
+                        let pause = Duration::from_secs(if asked { 60 } else { 1 });
+                        cx.background_executor().timer(pause).await;
                     }
                 });
                 cx.global_mut::<Owner>().waiting = Some(wait);
@@ -1824,7 +1834,9 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
         cx.refresh_windows();
         return;
     }
-    if command.way().is_some() || matches!(command, Command::Install | Command::DownloadPage) {
+    if (command.way().is_some() || matches!(command, Command::Install | Command::DownloadPage))
+        && cx.global::<Owner>().notice != Notice::Later
+    {
         cx.global_mut::<Owner>().notice = Notice::Off;
     }
     // Keep following Nightly after crossing to a Stable with no previous choice.
@@ -2160,27 +2172,31 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
         && super::pending(cx) == 0
 }
 
-/// `refused`: when the reader last had something to lose. The quiet time counts from there.
-fn restart_when_idle(refused: &mut Option<Instant>, cx: &mut App) {
-    const QUIET_SECONDS: f64 = 300.;
-    let now = cx.background_executor().now();
-    let Some(background) = session::idle_restart_background(cx) else {
-        *refused = Some(now);
-        return;
-    };
+/// Restarts for a ready update at the first quiet moment in which nothing would be lost, and until
+/// then says what it waits for. Returns whether it asked for the restart.
+fn restart_when_quiet(cx: &mut App) -> bool {
+    const QUIET: Duration = Duration::from_secs(3);
     let owner = cx.global::<Owner>();
-    if owner.health == LaunchHealth::Page
-        && matches!(owner.summary(), StateSummary::Ready { .. })
-        && Command::Install.enabled(cx)
-        && owner.idle_seconds().is_some_and(|s| s >= QUIET_SECONDS)
-        && refused.is_none_or(|at| (now - at).as_secs_f64() >= QUIET_SECONDS)
-        && workspace_settled(cx)
-    {
-        perform(Command::Install, cx);
-        let owner = cx.global_mut::<Owner>();
-        owner.check_origin = Origin::Auto;
-        owner.background = background;
+    if owner.health != LaunchHealth::Page || !Command::Install.enabled(cx) {
+        return false;
     }
+    let idle = owner.idle_seconds().unwrap_or_default().max(0.);
+    let idle = Duration::try_from_secs_f64(idle).unwrap_or_default();
+    let waits_for = session::restart_waits_for(idle, cx);
+    let owner = cx.global_mut::<Owner>();
+    if owner.waits_for != waits_for {
+        owner.waits_for = waits_for;
+        if waits_for.is_some() && owner.notice == Notice::Off {
+            owner.notice = Notice::Pending;
+        }
+        cx.refresh_windows();
+    }
+    let restart = waits_for.is_none() && idle >= QUIET && workspace_settled(cx);
+    if restart {
+        perform(Command::Install, cx);
+        cx.global_mut::<Owner>().check_origin = Origin::Auto;
+    }
+    restart
 }
 
 fn begin_install(cx: &mut App) {
@@ -2233,12 +2249,19 @@ fn finish_preservation(
         InstallStep::Stale => return,
         InstallStep::Held => {
             session::clear_update_restart(cx);
-            if automatic.is_none() {
+            if !automatic {
                 session::present_restart_held(cx);
+            } else {
+                let owner = cx.global_mut::<Owner>();
+                owner.waits_for = result.err();
+                if owner.notice == Notice::Off {
+                    owner.notice = Notice::Pending;
+                }
             }
         }
         InstallStep::Recheck(job) => {
             owner.waiting = None;
+            owner.waits_for = None;
             if let State::Rechecking(tag) = updates.state() {
                 owner.attempted = Some(tag.clone());
             }
@@ -2278,6 +2301,14 @@ fn format_failure_log_line(origin: Origin, failure: &LastError) -> String {
     )
 }
 
+/// Whether the new version starts behind the app in front. Asked at the last moment, because the
+/// reader can still come back during the checks before it.
+fn starts_behind(cx: &mut App) -> bool {
+    cx.try_global::<Owner>()
+        .is_some_and(Owner::automatic_restart)
+        && session::in_background(cx)
+}
+
 /// Whether the result is shown depends on who wants it when it arrives.
 fn run(job: Job, cx: &mut App) {
     let (request, ready) = futures::channel::oneshot::channel();
@@ -2289,11 +2320,12 @@ fn run(job: Job, cx: &mut App) {
     cx.spawn(async move |cx| {
         if let Ok(decision) = ready.await {
             cx.update(|cx| {
+                let background = starts_behind(cx);
                 if let Some(updates) = cx
                     .try_global::<Owner>()
                     .and_then(|owner| owner.source.live())
                 {
-                    updates.authorize(decision);
+                    updates.authorize(decision, background);
                 }
             });
         }
@@ -2414,7 +2446,7 @@ pub(crate) mod test_support {
         cx.set_global(Owner {
             notice: Notice::Off,
             waiting: None,
-            background: false,
+            waits_for: None,
             attempted: None,
             source: Source::Mock(MockUpdates {
                 idle: None,
@@ -2451,8 +2483,9 @@ pub(crate) mod test_support {
         owner.attempted = ReleaseTag::parse_version(tried);
     }
 
-    pub(crate) fn background(cx: &App) -> Option<bool> {
-        cx.global::<Owner>().automatic_restart()
+    pub(crate) fn background(cx: &mut App) -> Option<bool> {
+        let automatic = cx.global::<Owner>().automatic_restart();
+        automatic.then(|| super::starts_behind(cx))
     }
 
     pub(crate) fn native_build(nightly: bool, cx: &mut App) {
@@ -3092,6 +3125,14 @@ mod tests {
                 "updates.githubBusy",
                 "updates.githubBusyStatus",
                 "errors.settings.save",
+                "updates.waitsForSave",
+                "updates.waitsForNumbering",
+                "updates.waitsForWork",
+                "updates.waitsForDialog",
+                "updates.waitsForDraft",
+                "updates.waitsForFullscreen",
+                "updates.waitsForCombine",
+                "updates.waitsForPause",
                 "updates.restartHeldDescription",
                 "updates.draftPending",
                 "updates.draftNotKept",

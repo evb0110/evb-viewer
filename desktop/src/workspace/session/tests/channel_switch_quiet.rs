@@ -253,14 +253,15 @@ fn only_automatic_unskipped_offers_can_restart_from_the_notice(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn quiet_restart_waits_for_the_reader_and_preserves_activation(cx: &mut gpui::TestAppContext) {
+fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{chat, providers::Driver, runtime};
     use crate::ocr::{run::Phase, session::Status};
     let root = tempfile::tempdir().unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         let panel = crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true);
         Settings::set_preference(panel, cx);
-        crate::assistant::runtime::install_with(Some(root.path().into()), true, vec![], cx);
+        runtime::install_with(Some(root.path().into()), true, vec![], cx);
         crate::application::present_for_test(cx);
         cx.global_mut::<Session>().settled = true;
         let (shared, seed) = seed_dirty_for_restart(root.path(), "note.pdf", false, cx);
@@ -270,107 +271,202 @@ fn quiet_restart_waits_for_the_reader_and_preserves_activation(cx: &mut gpui::Te
     cx.run_until_parked();
     let (handle, mut view) = first_window(cx);
     let viewer = first_viewer(handle, cx);
-    let ready = |version: &str, cx: &mut gpui::TestAppContext| {
+    view.update(|window, _| window.activate_window());
+    // A finished chat comes back, so it holds nothing.
+    cx.update(|cx| {
+        let tab = handle.read(cx).unwrap().agent_tabs().0.unwrap().clone();
+        let owner = chat::DocumentTab::of(tab, viewer.read(cx), cx);
+        let instance = "codex".to_owned();
+        let chats = runtime::chats(cx).unwrap();
+        let chat = chats.open_for_test(&chat::Key { instance, owner }, Driver::Codex);
+        let answer = chat::Message::for_test(chat::Role::Assistant, "Answer", None, Some(1));
+        chat.messages.push(answer);
+    });
+    // The reader has just done something when the download ends.
+    let ready = |version: &str, origin, cx: &mut gpui::TestAppContext| {
         cx.update(|cx| {
             test_support::install_mock(StateSummary::Idle, cx);
-            test_support::idle(300., "0.2.5", cx);
+            test_support::idle(0., "0.2.5", cx);
             update::page_ready(cx);
             let state = StateSummary::Ready {
                 version: version.into(),
             };
-            test_support::simulate_event(Event::Ready, state, Origin::Auto, true, false, false, cx);
+            test_support::simulate_event(Event::Ready, state, origin, true, false, false, cx);
         });
         cx.run_until_parked();
     };
-    let minute = |cx: &mut gpui::TestAppContext| {
-        cx.executor().advance_clock(Duration::from_secs(60));
+    // The next look at what the system reports as its time without input.
+    let quiet = |seconds: f64, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| test_support::idle(seconds, "0.2.5", cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         cx.read(test_support::performed)
     };
-    ready("0.2.6", cx);
-    assert!(view.debug_bounds("toast-update-offer").is_none());
-    assert!(minute(cx).is_empty());
+    let notice = |cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| {
+            let host = handle.read(cx).unwrap().toasts();
+            let item = host.read(cx).item_for_test("update-offer")?;
+            Some(item.description.clone().unwrap_or_default())
+        })
+    };
+    let says = |key: &'static str, cx: &mut gpui::TestAppContext| {
+        let text = cx.read(|cx| cx.global::<Settings>().active.strings.text(key).to_owned());
+        assert_eq!(notice(cx).as_deref(), Some(text.as_str()), "{key}");
+    };
+
+    ready("0.2.6", Origin::Auto, cx);
+    says("updates.waitsForSave", cx);
+    assert!(quiet(900., cx).is_empty());
+    // The steps of Undo merely stand there: they hold nothing.
     shared.update(cx, |doc, _| assert!(doc.edits.as_mut().unwrap().undo()));
     assert!(!cx.read(unsaved));
-    assert!(minute(cx).is_empty(), "Redo lives in memory");
-    shared.update(cx, |doc, _| {
-        doc.edits = None;
-        doc.ocr.status = Status::Running(Phase::Preparing);
-    });
-    assert!(minute(cx).is_empty());
-    shared.update(cx, |doc, _| doc.ocr.status = Status::Idle);
-    cx.update(|cx| test_support::idle(299., "0.2.5", cx));
-    assert!(minute(cx).is_empty());
-    ready("0.2.5", cx);
-    assert!(minute(cx).is_empty());
-    for background in [false, true] {
-        ready("0.2.6", cx);
-        view.update(|window, _| window.activate_window());
-        if background {
+    assert!(quiet(2.9, cx).is_empty(), "the reader is still at it");
+    assert_eq!(quiet(3., cx), [Command::Install]);
+    shared.update(cx, |doc, _| doc.edits = None);
+
+    // A search holds for a minute after its last letter, whatever else the reader does meanwhile.
+    for front in [true, false] {
+        ready("0.2.6", Origin::Auto, cx);
+        view.update(|window, cx| {
+            window.activate_window();
+            viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        view.simulate_input("lease");
+        assert!(quiet(3., cx).is_empty());
+        says("updates.waitsForPause", cx);
+        if front {
+            cx.executor().advance_clock(Duration::from_secs(50));
+            cx.run_until_parked();
+            assert!(quiet(0., cx).is_empty());
+            cx.executor().advance_clock(Duration::from_secs(10));
+        } else {
             view.deactivate_window();
         }
-        assert_eq!(minute(cx), [Command::Install]);
-        assert_eq!(cx.read(test_support::background), Some(background));
+        assert_eq!(quiet(3., cx), [Command::Install], "in front: {front}");
     }
-    // What only memory holds keeps the app running, and the quiet time starts when it is gone.
-    type Hold = fn(&Viewer, bool, &mut App);
-    let holds: [(&str, Hold); 2] = [
-        ("a protected PDF", |viewer, on, cx| {
-            (viewer.shared().unwrap().clone()).update(cx, |doc, _| doc.protected = on);
-        }),
-        ("a conversation", |viewer, on, cx| {
-            use crate::assistant::{chat, providers::Driver, runtime};
-            let window = workspaces(cx)[0];
-            let tab = window
-                .read(cx)
-                .unwrap()
-                .owned_tabs()
-                .next()
-                .unwrap()
-                .0
-                .clone();
-            let key = chat::Key {
-                instance: "codex".into(),
-                owner: chat::DocumentTab::of(tab, viewer, cx),
-            };
-            let chats = runtime::chats(cx).unwrap();
-            let chat = chats.open_for_test(&key, Driver::Codex);
-            chat.messages.clear();
-            if on {
-                (chat.messages).push(chat::Message::for_test(
-                    chat::Role::Assistant,
-                    "Answer",
-                    None,
-                    Some(1),
-                ));
-            }
-        }),
-    ];
-    for (name, hold) in holds {
-        ready("0.2.6", cx);
-        let set = |on, cx: &mut gpui::TestAppContext| {
-            view.cx
-                .update(|cx| viewer.update(cx, |v, cx| hold(v, on, cx)));
-            cx.run_until_parked();
-        };
-        set(true, cx);
-        assert!(minute(cx).is_empty(), "{name}");
-        set(false, cx);
-        for _ in 0..4 {
-            assert!(minute(cx).is_empty(), "{name}: too early");
+    // The last letter above is a minute ago now. Text that the app puts into the field is not typing.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    ready("0.2.6", Origin::Auto, cx);
+    view.update(|window, cx| {
+        window.activate_window();
+        let field = viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
+        field.update(cx, |f, cx| f.set_text("rent", window, cx));
+    });
+    assert_eq!(quiet(3., cx), [Command::Install]);
+
+    // An open protected PDF would ask for its password again.
+    shared.update(cx, |doc, _| doc.protected = true);
+    for front in [true, false] {
+        view.update(|window, _| window.activate_window());
+        ready("0.2.6", Origin::Auto, cx);
+        assert!(quiet(59., cx).is_empty());
+        says("updates.waitsForPause", cx);
+        if !front {
+            view.deactivate_window();
         }
-        assert_eq!(minute(cx), [Command::Install], "{name}");
+        let idle = if front { 60. } else { 3. };
+        assert_eq!(
+            quiet(idle, cx),
+            [Command::Install],
+            "protected, in front: {front}"
+        );
     }
-    let query = view
-        .update(|window, cx| viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx)));
-    ready("0.2.6", cx);
-    view.update(|window, cx| query.update(cx, |f, cx| f.set_text("word", window, cx)));
-    assert!(minute(cx).is_empty(), "a typed search");
-    ready("0.2.6", cx);
+    shared.update(cx, |doc, _| doc.protected = false);
+
+    for origin in [Origin::Auto, Origin::Manual] {
+        for background in [false, true] {
+            view.update(|window, _| window.activate_window());
+            if background {
+                view.deactivate_window();
+            }
+            ready("0.2.6", origin, cx);
+            assert!(quiet(2.9, cx).is_empty(), "the reader is still at it");
+            assert!(notice(cx).is_none());
+            assert_eq!(quiet(3., cx), [Command::Install], "{origin:?}");
+            assert_eq!(cx.update(test_support::background), Some(background));
+            view.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            let back = cx.update(test_support::background);
+            assert_eq!(back, Some(false), "the reader came back before the handoff");
+        }
+    }
+    view.update(|window, _| window.activate_window());
+    ready("0.2.5", Origin::Auto, cx);
+    assert!(quiet(3., cx).is_empty(), "this version was tried before");
+
+    let working = |on, cx: &mut gpui::TestAppContext| {
+        shared.update(cx, |doc, _| {
+            doc.ocr.status = if on {
+                Status::Running(Phase::Preparing)
+            } else {
+                Status::Idle
+            };
+        });
+    };
+    working(true, cx);
+    ready("0.2.6", Origin::Manual, cx);
+    says("updates.waitsForWork", cx);
+    assert!(quiet(900., cx).is_empty());
+    working(false, cx);
+    assert_eq!(quiet(3., cx), [Command::Install]);
+
+    // Full screen may be a presentation, which goes on behind another window or app.
+    view.update(|window, _| window.toggle_fullscreen());
+    ready("0.2.6", Origin::Auto, cx);
+    says("updates.waitsForFullscreen", cx);
+    assert!(quiet(900., cx).is_empty());
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let other = cx
+        .read(workspaces)
+        .into_iter()
+        .find(|w| *w != handle)
+        .unwrap();
+    other
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(quiet(900., cx).is_empty());
+    other
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    view.deactivate_window();
+    cx.run_until_parked();
+    assert!(quiet(900., cx).is_empty());
+    view.update(|window, _| window.toggle_fullscreen());
+    assert_eq!(quiet(3., cx), [Command::Install]);
+    view.update(|window, _| window.activate_window());
+
+    // Later keeps the notice away, not the restart.
+    shared.update(cx, |doc, _| doc.protected = true);
+    ready("0.2.6", Origin::Auto, cx);
+    says("updates.waitsForPause", cx);
+    let later = view.debug_bounds("toast-action-update-later").unwrap();
+    view.simulate_click(later.center(), Modifiers::default());
+    assert!(quiet(0., cx).is_empty());
+    assert!(notice(cx).is_none());
+    // A newer version says it again, at once.
+    cx.update(|cx| {
+        let state = StateSummary::Ready {
+            version: "0.2.7".into(),
+        };
+        test_support::simulate_event(Event::Ready, state, Origin::Auto, true, false, false, cx);
+    });
+    cx.run_until_parked();
+    says("updates.waitsForPause", cx);
+    shared.update(cx, |doc, _| doc.protected = false);
+    assert_eq!(quiet(3., cx), [Command::Install]);
+
+    ready("0.2.6", Origin::Auto, cx);
     view.update(|window, cx| {
         viewer.update(cx, |v, cx| {
             v.show_password_for_test(root.path().join("locked.pdf"), false, window, cx);
         })
     });
-    assert!(minute(cx).is_empty());
+    assert!(quiet(3., cx).is_empty());
+    says("updates.waitsForDialog", cx);
 }

@@ -2603,6 +2603,10 @@ pub(crate) fn ocr_text_layer_to_source_batched<S: ByteSource>(
 
 #[cfg(test)]
 mod tests {
+    mod external_tool {
+        include!("../../test-support/external_tool.rs");
+    }
+
     use super::*;
     use lopdf::content::{Content, Operation as ContentOperation};
 
@@ -3557,32 +3561,31 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             "Haywood"
         );
 
-        // Verify rendered pixels are byte-identical before and after OCR rewrite when Poppler is available.
-        let render_pgm = |pdf_bytes: &[u8]| -> Option<Vec<u8>> {
-            let mut child = std::process::Command::new("pdftoppm")
+        // Verify rendered pixels are byte-identical before and after OCR rewrite in Poppler.
+        let pdftoppm = external_tool::tool_path("PDFTOPPM_PATH", "poppler", "pdftoppm");
+        let render_pgm = |pdf_bytes: &[u8]| -> Vec<u8> {
+            let mut child = std::process::Command::new(&pdftoppm)
                 .args(["-singlefile", "-gray", "-r", "72"])
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
-                .ok()?;
+                .unwrap();
             use std::io::Write as _;
-            child.stdin.as_mut()?.write_all(pdf_bytes).ok()?;
+            child.stdin.as_mut().unwrap().write_all(pdf_bytes).unwrap();
             drop(child.stdin.take());
-            let output = child.wait_with_output().ok()?;
+            let output = child.wait_with_output().unwrap();
             assert!(
                 output.status.success(),
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            Some(output.stdout)
+            output.stdout
         };
-        if let (Some(before_pgm), Some(after_pgm)) =
-            (render_pgm(&nested_pdf), render_pgm(&rewritten))
-        {
-            assert!(!before_pgm.is_empty());
-            assert_eq!(before_pgm, after_pgm);
-        }
+        let before_pgm = render_pgm(&nested_pdf);
+        let after_pgm = render_pgm(&rewritten);
+        assert!(!before_pgm.is_empty());
+        assert_eq!(before_pgm, after_pgm);
 
         // 2. Shortened-BBox negative control: Form BBox only covers half the page width -> not covered.
         let short_bbox_pdf = build_nested_cover_pdf(

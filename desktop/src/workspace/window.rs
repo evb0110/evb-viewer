@@ -463,6 +463,7 @@ pub(super) struct WindowNotice {
     pub text: String,
     pub detail: Option<String>,
     pub persistent: bool,
+    retry_work: Option<String>,
     /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
     pub kept_original: Option<KeptOriginal>,
     exports: Vec<crate::output::ExportReceipt>,
@@ -652,6 +653,8 @@ pub struct WorkspaceWindow {
     menu_snapshot: MenuSnapshot,
     frame_rendered: bool,
     placement: Placement,
+    /// `Placement::below` when the last update restart began, and after it what to put back.
+    pub(super) below: Option<u32>,
     /// Focus handle for the window-wide handover cover shown while `update::sealed(cx)`.
     seal_focus: FocusHandle,
     /// Focus captured when the handover cover opened, restored when the seal opens.
@@ -746,6 +749,8 @@ fn window_options(
         crate::version::product_name().into(),
         WindowOptions {
             display_id,
+            #[cfg(target_os = "macos")]
+            focus: !_restoring || !gpui_platform_macos::restore_in_background(),
             #[cfg(windows)]
             focus: !_restoring || !gpui_platform_windows::restore_in_background(),
             // GPUI Windows can stage zoom before the first activation.
@@ -795,10 +800,17 @@ pub fn open(
             stderr_line!("evb-viewer-next: cannot open a window: {error}");
             cx.update(|cx| {
                 if cx.windows().is_empty() {
+                    let report = first
+                        && cx
+                            .global::<session::Session>()
+                            .store
+                            .as_ref()
+                            .is_some_and(crate::store::Store::has_lock);
                     crate::application::startup::show(
                         &cx.global::<Settings>().active.strings,
                         &std::io::Error::other(error.to_string()),
                         cx.global::<session::Session>().viewer_log.as_deref(),
+                        report,
                     );
                     crate::application::shutdown::quit(cx);
                 } else {
@@ -915,6 +927,7 @@ pub fn open_restored(
     }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
     let (sidebar, assistant) = workspace.sides();
+    let below = workspace.native_placement.as_ref().and_then(|p| p.below);
     let task = open_window(
         workspace.native_placement.clone(),
         true,
@@ -923,6 +936,7 @@ pub fn open_restored(
             let mut workspace =
                 WorkspaceWindow::new(options, model, seeds, initial, Some(id), window, cx);
             workspace.sides.start(sidebar, assistant);
+            workspace.below = below;
             if assistant {
                 // Nobody presses its button, which reads the providers.
                 crate::assistant::runtime::recheck_on_return(cx);
@@ -975,6 +989,7 @@ impl WorkspaceWindow {
                     workspace.focus_active(window, cx);
                 }
                 workspace.record_placement(window, cx);
+                crate::shell::settings::Settings::follow_text_size(cx);
                 ui::motion::follow_system(cx);
                 ui::contrast::follow_system(cx);
                 let settings_shown = workspace.has_visible_settings_page(cx);
@@ -1068,6 +1083,7 @@ impl WorkspaceWindow {
             menu_snapshot: MenuSnapshot::default(),
             frame_rendered: false,
             placement,
+            below: None,
             seal_focus: cx.focus_handle(),
             seal_return: None,
             _bounds: cx.observe_window_bounds(window, Self::record_placement),
@@ -1138,7 +1154,13 @@ impl WorkspaceWindow {
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
             if let Some(notice) = &seed.notice {
-                workspace.add_persistent_notices(vec![notice.clone()], cx);
+                let retry = seed
+                    .tab
+                    .lost_work
+                    .as_ref()
+                    .filter(|_| has_document)
+                    .map(|w| w.directory.clone());
+                workspace.push_notices([(notice.clone(), None)], true, retry, cx);
                 // Lost work with no file to show as last saved (#1609): only the notice comes back.
                 if !has_document {
                     continue;
@@ -1251,7 +1273,7 @@ impl WorkspaceWindow {
             && (viewer.read(cx).has_last_complete_frame() || !self.opening.is_empty())
         {
             let id = self.create_tab(seed.tab, window, cx);
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
             self.opening
                 .push_back(Opening::new(id, Some(source), closed, cx));
             self.schedule_checkpoint(cx);
@@ -1531,7 +1553,7 @@ impl WorkspaceWindow {
         // A new tab is already the active one here, so compare with the tab that asks.
         let asks = |viewer: &Entity<Viewer>| viewer.read(cx).deciding_close().is_some();
         if !self.tabs.get(tab).is_some_and(asks) {
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
         }
         if self.model.active_tab().map(String::as_str) != Some(tab)
             && let Some(prev) = self.active_viewer().cloned()
@@ -1944,7 +1966,9 @@ impl WorkspaceWindow {
         };
         let m = stroke.modifiers;
         let plain = !m.control && !m.platform && !m.alt && !m.shift && !m.function;
-        if plain && (stroke.key == "f10" || stroke.key == "alt") {
+        // Coming back with Alt+Tab ends in a lone "alt" too, before the window counts as active.
+        let tapped_alt = stroke.key == "alt" && window.is_window_active();
+        if plain && (stroke.key == "f10" || tapped_alt) {
             viewer.update(cx, |viewer, cx| {
                 viewer.toggle_app_menu_from(anchor, window, cx);
             });
@@ -2278,7 +2302,8 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.push_notices(notices.into_iter().map(|text| (text, None)), false, cx);
+        let plain = notices.into_iter().map(|text| (text, None));
+        self.push_notices(plain, false, None, cx);
     }
 
     pub(super) fn add_error_notice(
@@ -2345,18 +2370,20 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_persistent_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
-        self.push_notices(notices.into_iter().map(|text| (text, None)), true, cx);
+        self.push_notices(notices.into_iter().map(|text| (text, None)), true, None, cx);
     }
 
     pub(super) fn push_notices(
         &mut self,
         notices: impl IntoIterator<Item = (String, Option<crate::output::ExportReceipt>)>,
         persistent: bool,
+        retry_work: Option<String>,
         cx: &mut Context<Self>,
     ) {
         for (text, export) in notices {
             if !self.notices.iter().any(|shown| {
                 shown.text == text
+                    && (retry_work.is_none() || shown.retry_work == retry_work)
                     && match &export {
                         Some(receipt) => shown.exports.iter().any(|r| r.same_receipts(receipt)),
                         None => shown.exports.is_empty(),
@@ -2368,6 +2395,7 @@ impl WorkspaceWindow {
                     id,
                     text,
                     persistent,
+                    retry_work: retry_work.clone(),
                     exports: export.into_iter().collect(),
                     ..Default::default()
                 };
@@ -2562,6 +2590,21 @@ impl WorkspaceWindow {
                 cx.notify();
             });
         });
+        if let Some(directory) = notice.retry_work.clone() {
+            let strings = &cx.global::<Settings>().active.strings;
+            let label = strings.text("common.retry").to_owned();
+            item = item.action(ui::ToastAction::new("retry-work", label, move |_, cx| {
+                let directory = directory.clone();
+                cx.defer(move |cx| {
+                    if let Some((_, viewer)) = session::tabs_waiting_for(&directory, cx)
+                        .into_iter()
+                        .find(|(_, v)| v.read(cx).retry_file(cx).is_some())
+                    {
+                        session::ask_drive_again(&viewer, cx);
+                    }
+                });
+            }));
+        }
         if let Some(folder) = &notice.unproved {
             let strings = &cx.global::<Settings>().active.strings;
             let show = strings.text("status.showInFolder").to_owned();
@@ -2924,8 +2967,6 @@ impl WorkspaceWindow {
         let mut items = session::finished::items(cx);
         if let Some(item) = crate::application::update::update_notice(window, cx)
             && session::front(cx).is_some_and(|front| front.window_id() == self.window)
-            && !self.has_dialog(window, cx)
-            && field::focused_edit_state(window, cx).is_none()
         {
             items.push(item);
         }
@@ -3066,7 +3107,16 @@ impl WorkspaceWindow {
         }
     }
 
-    #[cfg(test)]
+    pub(super) fn recovered_notice(&mut self, directory: &str, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .notices
+            .iter()
+            .position(|n| n.retry_work.as_deref() == Some(directory))
+        {
+            self.dismiss_notice(index, cx);
+        }
+    }
+
     pub(super) fn dismiss_notice(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(id) = self.notices.get(index).map(|notice| notice.id) {
             self.toasts.update(cx, |host, cx| {
@@ -3349,7 +3399,7 @@ impl WorkspaceWindow {
             .iter()
             .any(|o| o.pending.strong_count() > 0 && shows(&o.id))
         {
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
         } else {
             return false;
         }
@@ -5234,7 +5284,12 @@ impl WorkspaceWindow {
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
         let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);
         let Some(snapshot) = snapshot else {
-            self.notice("tabs.transferErrors.rolledBack", "", cx);
+            let strings = &cx.global::<Settings>().active.strings;
+            let mut message = strings.text("tabs.transferErrors.rolledBack").to_owned();
+            if let Some((key, _)) = viewer.read(cx).view_jobs().next() {
+                message = format!("{} · {message}", strings.text(key));
+            }
+            self.add_notices(vec![message], cx);
             return;
         };
         let Some(source) = WorkspaceHandle::of(window.window_handle()) else {
@@ -5243,7 +5298,7 @@ impl WorkspaceWindow {
         if matches!(target, Target::Window(handle) if handle.window_id() == source.window_id()) {
             return;
         }
-        session::call_off_close(window, cx);
+        session::call_off_close(Some(window), cx);
         let attempt = Rc::new(());
         let pending = Rc::downgrade(&attempt);
         self.outgoing.insert(tab.to_owned(), attempt);
@@ -5595,6 +5650,11 @@ impl WorkspaceWindow {
         .detach();
     }
 
+    /// The next checkpoint is written even if only its time is new.
+    pub(super) fn forget_written(&mut self) {
+        self.last_written = None;
+    }
+
     /// Writes the checkpoint at once, unless it is unchanged since the last write.
     pub(super) fn write_checkpoint_now(&mut self, cx: &mut Context<Self>) {
         self.checkpoint_due = true;
@@ -5670,6 +5730,11 @@ impl WorkspaceWindow {
                     continue;
                 };
                 let mut state = viewer.read(cx).checkpoint_tab(tab, &pane.id, cx);
+                if session::restarting_for_update(cx) {
+                    let owner =
+                        crate::assistant::chat::DocumentTab::of(tab.clone(), viewer.read(cx), cx);
+                    state.chats = crate::assistant::runtime::kept_chats(&owner, cx).or(state.chats);
+                }
                 if let Some(shared) = viewer.read(cx).owner() {
                     let shared = shared.read(cx);
                     if let Some(directory) = shared.directory() {
@@ -5690,16 +5755,15 @@ impl WorkspaceWindow {
                 tabs.push(state);
             }
         }
+        let mut placement = self.placement.clone();
+        placement.below = (self.below).filter(|_| session::restarting_for_update(cx));
         Stored {
             partial: false,
             directories,
             workspace: Workspace {
-                native_placement: Some(self.placement.clone()),
+                native_placement: Some(placement),
                 version: 1,
-                captured_at: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64,
+                captured_at: session::capture_time(cx),
                 active_pane_id: Some(model.active_pane.clone()),
                 active_tab_id: model.active_tab().cloned(),
                 layout: Some(model.layout.clone()),
@@ -5757,9 +5821,13 @@ impl WorkspaceWindow {
         }
         self.last_written = Some(bytes);
         if session::logging(cx) {
+            key.workspace.captured_at = stored.workspace.captured_at;
+            for tab in &mut key.workspace.tabs {
+                tab.chats = None;
+            }
             session::log(
                 json!({"event": "checkpoint", "window": self.id, "tag": tag,
-                "checkpoint": serde_json::from_slice::<serde_json::Value>(&stored.encode()).unwrap_or_default()}),
+                "checkpoint": serde_json::from_slice::<serde_json::Value>(&key.encode()).unwrap_or_default()}),
                 cx,
             );
         }
@@ -6000,9 +6068,8 @@ impl WorkspaceWindow {
                 .id(group.clone())
                 .group(group.clone())
                 .debug_selector(|| format!("tab-{tab}"))
-                .role(Role::Tab)
                 .when_some(tab_focus.as_ref(), |el, handle| el.track_focus(handle))
-                .keyboard_control(theme)
+                .keyboard_control(Role::Tab, theme)
                 .aria_label(if unsaved {
                     format!("{label}, {}", strings.text("tabs.unsavedChanges"))
                 } else {
@@ -7460,10 +7527,14 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[cfg_attr(
+        target_arch = "aarch64",
+        ignore = "system windows take the front on the hosted ARM desktop; x64 asks the same code"
+    )]
     fn restart_keeps_the_foreground_window() {
         for behind in ["0", "1"] {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "restart_focus_child"])
+                .args(["--ignored", "restart_focus_child", "--nocapture"])
                 .env("EVB_RESTORE_BACKGROUND", behind)
                 .status()
                 .unwrap();
@@ -7479,6 +7550,7 @@ mod tests {
         use gpui::Empty;
         use gpui::WindowBounds::{Maximized, Windowed};
         use gpui_platform_windows::is_window_in_front;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
         let behind = std::env::var("EVB_RESTORE_BACKGROUND").unwrap() == "1";
         gpui_platform::application().run(move |cx| {
             cx.spawn(async move |cx| {
@@ -7493,8 +7565,15 @@ mod tests {
                         (w.is_visible(), w.is_maximized(), is_window_in_front(w))
                     };
                     let state = restored.update(cx, inspect).unwrap();
-                    assert_eq!(state, (true, matches!(bounds, Maximized(_)), !behind));
-                    assert_eq!(front.update(cx, inspect).unwrap().2, behind);
+                    let mut class = [0; 128];
+                    // SAFETY: the buffer is as long as said. Without a window the name is empty.
+                    let length =
+                        unsafe { GetClassNameW(GetForegroundWindow(), &mut class[0], 128) };
+                    let owner = String::from_utf16_lossy(&class[..length as usize]);
+                    let expected = (true, matches!(bounds, Maximized(_)), !behind);
+                    assert_eq!(state, expected, "in front: {owner}");
+                    let first = front.update(cx, inspect).unwrap().2;
+                    assert_eq!(first, behind, "in front: {owner}");
                 }
                 std::process::exit(42);
             })

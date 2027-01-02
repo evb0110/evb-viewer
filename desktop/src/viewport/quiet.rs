@@ -1,6 +1,6 @@
-//! Calm navigation while pages pass faster than they can be drawn: missing
-//! pages show the page list's small picture, or a neutral sheet without one,
-//! complete sharp pages always paint, and one page-number overlay stands still.
+//! Calm navigation while pages pass faster than they can be read. The page-number
+//! card answers to the motion alone. Missing pages show the page list's small
+//! picture, or a neutral sheet without one, and complete sharp pages always paint.
 use super::{Frame, SHARPEN_FADE, Viewer};
 use crate::{
     shell::{settings::Settings, theme::Theme},
@@ -28,9 +28,12 @@ const STILL: Duration = Duration::from_millis(40);
 const STILL_FRAMES: usize = 3;
 /// Views a second. A page asked for now would be gone before it is drawn.
 const PASSING: f64 = 15.0;
-/// How long the strip waits for late pages: those coming next after the fast
+/// How long the sheets wait for late pages: those coming next after the fast
 /// motion, and those in view after the view stops.
 const LATE: Duration = Duration::from_millis(400);
+/// The card outlasts the slow part between two swipes of one motion, and every moment in which the
+/// fingers are off, not slow reading after it.
+const SLOWED: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct Quiet {
@@ -43,8 +46,10 @@ pub(super) struct Quiet {
     still_frames: usize,
     pub(super) fast: bool,
     pub(super) passing: bool,
-    /// Missing pages show bare sheets and the page-number overlay stays up.
+    /// Missing pages show bare sheets.
     pub(super) on: bool,
+    /// The page-number overlay is up.
+    pub(super) card: bool,
     /// Opacity of the page-number overlay. It runs both ways and evenly, as a curve would jump at its start.
     level: f32,
     stepped: Option<Instant>,
@@ -86,6 +91,8 @@ impl Quiet {
         if self.fast {
             self.hurried = Some(now);
         }
+        let slowed = (self.hurried).is_none_or(|at| now.duration_since(at) >= SLOWED);
+        self.card = self.fast || self.card && !slowed;
         self.passing = self.on && step > 0.5 && speed >= PASSING;
     }
 }
@@ -103,15 +110,15 @@ impl Viewer {
         })
     }
 
-    /// Updates whether missing pages show neutral sheets and the page-number
-    /// overlay stays up. Complete sharp pages are always painted regardless.
+    /// Updates whether missing pages show neutral sheets. Complete sharp pages
+    /// are always painted regardless.
     pub(super) fn update_quiet(&mut self, waiting: bool, holding: bool, now: Instant) -> bool {
         let late = |at: Option<Instant>| at.is_none_or(|at| now.duration_since(at) >= LATE);
         let settled = if waiting {
             late(self.quiet.moved)
         } else {
-            // While the view runs out, keep the overlay steady until the next
-            // pages are ready or motion settles.
+            // While the view runs out, keep the sheets until the next pages
+            // are ready or motion settles.
             self.quiet.hurried >= self.quiet.moved
                 || self.quiet.moves.is_empty()
                 || self.next_pages_ready()
@@ -147,13 +154,13 @@ impl Viewer {
         } else {
             elapsed.div_duration_f32(SHARPEN_FADE)
         };
-        self.quiet.level = if self.quiet.on {
+        self.quiet.level = if self.quiet.card {
             (self.quiet.level + step).min(1.0)
         } else {
             (self.quiet.level - step).max(0.0)
         };
 
-        if self.quiet.on || self.quiet.level > 0.0 {
+        if self.quiet.card || self.quiet.level > 0.0 {
             for page in &frame.pages {
                 let (left, right) = self.quiet.edges.unwrap_or((page.left(), page.right()));
                 self.quiet.edges = Some((left.min(page.left()), right.max(page.right())));
@@ -289,6 +296,15 @@ mod tests {
     fn touch(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
         let event = ScrollEvent {
             touch_phase: TouchPhase::Started,
+            ..Default::default()
+        };
+        viewer.hear(&event, cx);
+    }
+
+    /// They leave the touchpad.
+    fn lift(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
+        let event = ScrollEvent {
+            touch_phase: TouchPhase::Ended,
             ..Default::default()
         };
         viewer.hear(&event, cx);
@@ -446,7 +462,7 @@ mod tests {
             // both the outgoing and the incoming page must already be sharp.
             wheel(viewer, 1125., cx);
             let frame = viewer.prepare(area, 2., false, cx);
-            assert!(frame.strip.is_none() && !frame.waiting);
+            assert!(!frame.waiting);
             assert_eq!(frame.pages.len(), 2);
             assert!(!frame.images.is_empty());
         });
@@ -508,7 +524,8 @@ mod tests {
         });
         cx.run_until_parked();
         let mut chapters = Vec::new();
-        for dy in [1100.; 12].into_iter().chain([-1100.; 12]).chain([0.; 40]) {
+        // The card stays for its second after the motion, then fades.
+        for dy in [1100.; 12].into_iter().chain([-1100.; 12]).chain([0.; 90]) {
             let frame = tick(&view, dy, cx);
             if let Some(strip) = frame.strip {
                 view.update(cx, |viewer, _| {
@@ -549,7 +566,7 @@ mod tests {
             let frame = tick(&view, dy, cx);
             let level = frame.strip.as_ref().map_or(0.0, |strip| strip.opacity);
             view.update(cx, |viewer, _| {
-                if viewer.quiet.on {
+                if viewer.quiet.card {
                     assert!(!frame.held);
                     assert!(!frame.pages.is_empty());
                     assert!(frame.shell_labels.is_empty());
@@ -562,8 +579,6 @@ mod tests {
                     assert_eq!(number.to_string(), format!("{} / 600", viewer.page_text()));
                     assert!(frame.strip.as_ref().unwrap().title.is_none());
                     numbers.push(number);
-                } else {
-                    assert!(level == 0.0 || !frame.waiting && !frame.images.is_empty());
                 }
                 // The engine draws every third view in time.
                 if n % 3 == 0 {
@@ -612,9 +627,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn ready_pages_jumps_and_a_late_page_at_reading_speed_stay_as_they_are(
-        cx: &mut TestAppContext,
-    ) {
+    fn jumps_and_reading_speed_never_show_the_card(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-never", cx);
         let mut generation = 1000;
         view.update(cx, |viewer, cx| book(viewer, 600, &mut generation, cx));
@@ -631,22 +644,72 @@ mod tests {
             assert!(tick(&view, 0.0, cx).strip.is_none(), "a jump is no motion");
         }
 
-        view.update(cx, |viewer, cx| book(viewer, 3, &mut generation, cx));
-        for page in [1, 2, 3, 1] {
-            view.update(cx, |viewer, _| viewer.jump(page));
-            tick(&view, 0.0, cx);
-            view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
-            assert!(!tick(&view, 0.0, cx).waiting);
-        }
-        // A jump ends the wheel's motion. This is a new one.
-        view.update(cx, touch);
-        let mut fast = 0;
-        for dy in [300.0, 500.0, 400.0, 200.0, -300.0, -500.0, -600.0] {
-            let frame = tick(&view, dy, cx);
-            view.update(cx, |viewer, _| fast += usize::from(viewer.quiet.fast));
-            assert!(frame.strip.is_none() && !frame.images.is_empty());
-        }
-        assert!(fast > 3, "{fast}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_card_comes_and_goes_with_the_motion_whatever_is_drawn(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-motion", cx);
+        let mut generation = 1000;
+        // Two swipes with a slow part between them, in which the fingers lift once, then rest.
+        let mut motion = vec![300.0, 500.0, 400.0, 200.0];
+        motion.extend([5.0; 10]);
+        motion.push(0.0);
+        motion.extend([5.0; 10]);
+        motion.extend([-300.0, -500.0, -400.0]);
+        motion.extend([0.0; 90]);
+        let [ready, late] = [true, false].map(|ready| {
+            view.update(cx, |viewer, cx| {
+                viewer.clear_quiet();
+                book(viewer, 3, &mut generation, cx);
+            });
+            for page in [1, 2, 3, 1] {
+                view.update(cx, |viewer, _| viewer.jump(page));
+                tick(&view, 0.0, cx);
+                view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+                assert!(!tick(&view, 0.0, cx).waiting);
+            }
+            view.update(cx, |viewer, cx| {
+                if !ready {
+                    let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                    tiles.close(&mut viewer.ledger);
+                    tiles.frame_painted(&mut viewer.ledger);
+                    tiles.frame_painted(&mut viewer.ledger);
+                    viewer.clear_page_turn_hold();
+                }
+                // A jump ends the wheel's motion. This is a new one.
+                touch(viewer, cx);
+            });
+            let frames: Vec<_> = (motion.iter())
+                .map(|dy| {
+                    if *dy == 0.0 {
+                        view.update(cx, lift);
+                    }
+                    let frame = tick(&view, *dy, cx);
+                    assert_eq!(frame.waiting, !ready);
+                    (frame.strip).map(|strip| (strip.opacity, strip.number, strip.title))
+                })
+                .collect();
+            frames
+        });
+        assert_eq!(ready, late);
+        let shown: Vec<_> = (ready.iter())
+            .map(|strip| strip.as_ref().map_or(0.0, |strip| strip.0))
+            .collect();
+        let changes = |rises: bool| {
+            let pairs = shown.windows(2);
+            pairs
+                .filter(|at| {
+                    if rises {
+                        at[0] == 0.0 && at[1] > 0.0
+                    } else {
+                        at[0] == 1.0 && at[1] < 1.0
+                    }
+                })
+                .count()
+        };
+        assert_eq!((changes(true), changes(false)), (1, 1), "{shown:?}");
+        assert_eq!(shown.last(), Some(&0.0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -687,14 +750,13 @@ mod tests {
         // Let go, and the engine does not answer.
         view.update(cx, |viewer, _| viewer.drag = None);
         let mut waited = TICK;
-        let frame = loop {
+        loop {
             let frame = tick(&view, 0.0, cx);
-            if frame.strip.is_none() {
-                break frame;
+            if !frame.shell_labels.is_empty() {
+                break;
             }
             waited += TICK;
-        };
-        assert!(!frame.shell_labels.is_empty());
+        }
         assert!(waited >= LATE && waited < LATE + TICK * 2, "{waited:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -804,7 +866,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn quiet_strip_does_not_exit_on_same_key_disk_preview(cx: &mut TestAppContext) {
+    fn bare_sheets_do_not_end_on_same_key_disk_preview(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-disk-preview", cx);
         let mut generation = 1000;
         let small = PageBox {
@@ -822,7 +884,7 @@ mod tests {
             next(viewer, cx);
             deliver_tiles(viewer, &mut generation);
             next(viewer, cx);
-            // Put the quiet strip up as if after a fast fling, then stop on a cold page.
+            // Show bare sheets as if after a fast fling, then stop on a cold page.
             viewer.jump(10);
             viewer.clear_page_turn_hold();
             viewer.quiet.on = true;
@@ -854,8 +916,8 @@ mod tests {
             viewer.ahead.clear();
             let frame = viewer.prepare(area, 1.0, false, cx);
             assert!(
-                viewer.quiet.on && frame.strip.is_some() && frame.waiting,
-                "quiet strip must not drop onto a same-key disk preview"
+                viewer.quiet.on && frame.waiting,
+                "bare sheets must not drop onto a same-key disk preview"
             );
             // Deliver all sharp visible tiles (loop since in_flight limit may batch).
             for _ in 0..32 {
@@ -873,7 +935,7 @@ mod tests {
             let sharp = viewer.prepare(area, 1.0, false, cx);
             assert!(
                 !viewer.quiet.on && !sharp.waiting && !sharp.images.is_empty(),
-                "quiet strip must exit once sharp engine pixels arrive"
+                "bare sheets must end once sharp engine pixels arrive"
             );
         });
         let _ = std::fs::remove_dir_all(dir);

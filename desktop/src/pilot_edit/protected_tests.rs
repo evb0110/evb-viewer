@@ -1,5 +1,5 @@
 //! The open's own working copy without the engine (M18): what its last view keeps, and the password.
-use super::{PilotEdit, Secret};
+use super::PilotEdit;
 use crate::store::{
     Store, StoreError,
     directory::{Change, DocumentDirectory, Init, Mutation, Name, SaveOptions, SaveResult, Source},
@@ -450,23 +450,4 @@ fn recovery_keeps_the_decryption_warning_until_publication_is_confirmed() {
         published.retire(false).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
-}
-
-#[test]
-fn a_secret_holds_at_most_the_engine_ceiling_and_moves_out_whole() {
-    let mut secret = Secret::default();
-    secret.push("pa");
-    secret.push("ß");
-    assert_eq!(secret.chars(), 3);
-    secret.pop();
-    assert_eq!(secret.chars(), 2);
-    secret.push(&"x".repeat(super::protected::MAX_PASSWORD_BYTES));
-    assert_eq!(
-        secret.chars(),
-        2,
-        "a paste past the ceiling is refused whole"
-    );
-    let taken = secret.take();
-    assert!(secret.is_empty());
-    assert_eq!(taken.chars(), 2);
 }

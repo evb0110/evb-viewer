@@ -116,4 +116,13 @@ mod tests {
             vec![(1, 5), (8, 10), (12, 12)]
         );
     }
+
+    #[test]
+    fn arabic_and_persian_numbers_keep_page_rules() {
+        let labels = crate::page_labels::PageLabels::default();
+        assert_eq!(labels.find("۱۲", 12), Some(12));
+        assert_eq!(labels.find("١٢٫٥", 13), None);
+        assert_eq!(labels.find("١٣", 12), None);
+        assert_eq!(ends("٢–۵", 5), Some((2, 5)));
+    }
 }

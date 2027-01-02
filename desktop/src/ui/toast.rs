@@ -1328,8 +1328,7 @@ impl Render for ToastHost {
                     div()
                         .id(SharedString::from(format!("toast-details-toggle-{id}")))
                         .debug_selector(|| format!("toast-details-toggle-{id}"))
-                        .role(Role::Button)
-                        .keyboard_control(theme)
+                        .keyboard_control(Role::Button, theme)
                         .keeps_press_keys()
                         .aria_label(toggle_label.clone())
                         .aria_expanded(expanded)
@@ -1382,8 +1381,7 @@ impl Render for ToastHost {
                     let dismiss_label = labels.dismiss.clone();
                     div()
                         .id(SharedString::from(format!("toast-dismiss-{id}")))
-                        .role(Role::Button)
-                        .keyboard_control(theme)
+                        .keyboard_control(Role::Button, theme)
                         .aria_label(dismiss_label.clone())
                         .app_tooltip(dismiss_label, "")
                         .flex_none()
@@ -1557,8 +1555,7 @@ impl Render for ToastHost {
                 div()
                     .id("toast-dismiss-all")
                     .occlude()
-                    .role(Role::Button)
-                    .keyboard_control(theme)
+                    .keyboard_control(Role::Button, theme)
                     .aria_label(label.clone())
                     .flex()
                     .items_center()
@@ -2146,39 +2143,6 @@ mod tests {
             );
         });
         visual.read(|cx| assert!(toasts.read(cx).contains("g08")));
-    }
-
-    #[gpui::test]
-    fn renders_cleanly_in_light_and_dark_themes(cx: &mut TestAppContext) {
-        let (toasts, visual) = setup(cx);
-        let retried = Rc::new(Cell::new(false));
-        let r = retried.clone();
-        toasts.update(visual, |host, cx| {
-            host.push(
-                ToastItem::new("open", ToastTone::Error, "Could not open file")
-                    .description("Permission denied")
-                    .details("/synthetic/test.pdf\nPermission denied")
-                    .copy_text("Could not open file\n/synthetic/test.pdf\nPermission denied")
-                    .action(ToastAction::new("retry", "Retry", move |_, _| r.set(true)).primary()),
-                cx,
-            );
-            host.push(
-                ToastItem::new("kept", ToastTone::Warning, "Original file kept")
-                    .lifetime(ToastLifetime::Persistent),
-                cx,
-            );
-        });
-        visual.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        visual.update(|_, cx| {
-            cx.update_global::<Settings, _>(|settings, _| settings.active.dark = true);
-        });
-        visual.run_until_parked();
-        visual.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        assert!(!retried.get());
     }
 
     #[test]

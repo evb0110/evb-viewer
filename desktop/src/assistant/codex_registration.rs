@@ -1,23 +1,23 @@
-//! The External MCP entry in the user's Codex configuration, as
-//! `codexMcpIntegration.ts` writes it. Enabling External MCP, after the user
-//! confirms, registers EVB's server with `codex mcp add` in Electron's exact
-//! launch shape: this executable, the old `app.asar` proxy path as its one
-//! argument and `ELECTRON_RUN_AS_NODE=1`. The native executable recognizes
-//! that invocation (`proxy.rs`), so one registration serves the native build
-//! and a return to the Electron build at the same path.
+//! The External MCP entry in the user's Codex configuration. Enabling External
+//! MCP, after the user confirms, registers EVB's server with `codex mcp add`
+//! using this executable and `--mcp-proxy`.
 //!
 //! The token never appears in argv: `mcp add` receives a placeholder, which
 //! is then replaced in `config.toml` through a staged file renamed over the
-//! original, so a failure cannot truncate the user's other servers. Removal
-//! happens only for an entry that still matches EVB's own launch exactly; a
-//! user-edited entry is left alone and reported as needing repair.
+//! original, so a failure cannot truncate the user's other servers. Enable,
+//! Repair, and Disable only modify or remove an entry when `config.toml`
+//! parses cleanly and the entry still matches EVB's own plain generated shape
+//! (no comments, custom options, extra env keys, or ambiguous structure); any
+//! hand-changed or unreadable configuration is left untouched and explained.
 use super::process::{Finished, Provider, Spec};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
+    ops::Range,
     path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
 };
+use toml_edit::{Decor, Document, Item, Key, RawString, Value};
 
 const PLACEHOLDER: &str = "__EVB_MCP_TOKEN_PLACEHOLDER__";
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -90,6 +90,209 @@ pub enum State {
     Configured,
     /// An entry by that name that is not EVB's launch: the user's to repair.
     Mismatched,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegisterOutcome {
+    /// Entry is registered (newly created, repaired, or an already-matching custom entry left as is).
+    Configured,
+    /// Existing entry could not be confirmed as an unmodified EVB entry, so `config.toml` was left untouched.
+    KeptCustom,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ConfigEntry {
+    Missing,
+    PlainEvb,
+    Ambiguous,
+}
+
+fn raw_has_comment(raw: &RawString, src: &str) -> bool {
+    raw.span().is_some_and(|r| src[r].contains('#'))
+}
+
+fn decor_has_comment(decor: &Decor, src: &str) -> bool {
+    decor.prefix().is_some_and(|r| raw_has_comment(r, src))
+        || decor.suffix().is_some_and(|r| raw_has_comment(r, src))
+}
+
+fn key_has_comment(key: &Key, src: &str) -> bool {
+    decor_has_comment(key.leaf_decor(), src) || decor_has_comment(key.dotted_decor(), src)
+}
+
+fn span_end(decor: &Decor, span: Option<Range<usize>>) -> usize {
+    let body = span.map_or(0, |r| r.end);
+    let suffix = decor
+        .suffix()
+        .and_then(RawString::span)
+        .map_or(0, |r| r.end);
+    body.max(suffix)
+}
+
+fn has_trailing_comment(src: &str, end: usize) -> bool {
+    let Some(rest) = src.get(end..) else {
+        return true;
+    };
+    let has_next_table = rest.lines().any(|l| l.trim_start().starts_with('['));
+    for line in rest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            return true;
+        }
+        if trimmed.starts_with('[') || (has_next_table && trimmed.is_empty()) {
+            return false;
+        }
+    }
+    false
+}
+
+fn is_evb_command(cmd: &str, launch: &Launch) -> bool {
+    if Path::new(cmd) == launch.command {
+        return true;
+    }
+    let absolute = cmd.starts_with('/')
+        || (cmd.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && cmd.get(1..3).is_some_and(|s| s == ":\\" || s == ":/"));
+    let Some(name) = absolute.then(|| cmd.rsplit(['/', '\\']).next()).flatten() else {
+        return false;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "evb-viewer-next"
+            | "evb-viewer-next.exe"
+            | "evb-viewer"
+            | "evb-viewer.exe"
+            | "evb viewer"
+            | "evb viewer.exe"
+            | "evb viewer next"
+            | "evb viewer next.exe"
+    )
+}
+
+fn is_evb_url(url: &str, launch: &Launch) -> bool {
+    url == launch.url
+        || url.strip_prefix("http://127.0.0.1:").is_some_and(|port| {
+            !port.is_empty()
+                && !port.starts_with('0')
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        })
+}
+
+fn inspect_document(src: &str, name: &str, launch: &Launch, token: &str) -> ConfigEntry {
+    let Ok(doc) = Document::parse(src) else {
+        return ConfigEntry::Ambiguous;
+    };
+    let servers = match doc.as_table().get("mcp_servers") {
+        None => return ConfigEntry::Missing,
+        Some(Item::Table(table)) => table,
+        Some(Item::Value(Value::InlineTable(t))) if !t.contains_key(name) => {
+            return ConfigEntry::Missing;
+        }
+        Some(_) => return ConfigEntry::Ambiguous,
+    };
+    let Some((entry_key, entry_item)) = servers.get_key_value(name) else {
+        return ConfigEntry::Missing;
+    };
+    let Item::Table(entry) = entry_item else {
+        return ConfigEntry::Ambiguous;
+    };
+    if entry.is_dotted()
+        || entry.is_implicit()
+        || key_has_comment(entry_key, src)
+        || decor_has_comment(entry.decor(), src)
+    {
+        return ConfigEntry::Ambiguous;
+    }
+
+    let (mut has_command, mut has_url, mut has_token) = (false, false, false);
+    let mut args: Option<Vec<OsString>> = None;
+    let mut run_as_node: Option<&str> = None;
+    let mut max_end = span_end(entry.decor(), entry.span());
+
+    for (k, _) in entry.iter() {
+        let Some((key, item)) = entry.get_key_value(k) else {
+            return ConfigEntry::Ambiguous;
+        };
+        if key_has_comment(key, src) {
+            return ConfigEntry::Ambiguous;
+        }
+        match (k, item) {
+            ("command", Item::Value(Value::String(v)))
+                if !decor_has_comment(v.decor(), src) && is_evb_command(v.value(), launch) =>
+            {
+                max_end = max_end.max(span_end(v.decor(), v.span()));
+                has_command = true;
+            }
+            ("args", Item::Value(Value::Array(arr)))
+                if !decor_has_comment(arr.decor(), src)
+                    && !raw_has_comment(arr.trailing(), src) =>
+            {
+                let mut parsed = Vec::with_capacity(arr.len());
+                for elem in arr.iter() {
+                    let Value::String(v) = elem else {
+                        return ConfigEntry::Ambiguous;
+                    };
+                    if decor_has_comment(v.decor(), src) {
+                        return ConfigEntry::Ambiguous;
+                    }
+                    parsed.push(OsString::from(v.value()));
+                }
+                max_end = max_end.max(span_end(arr.decor(), arr.span()));
+                args = Some(parsed);
+            }
+            ("enabled", Item::Value(Value::Boolean(v)))
+                if *v.value() && !decor_has_comment(v.decor(), src) =>
+            {
+                max_end = max_end.max(span_end(v.decor(), v.span()));
+            }
+            ("env", Item::Table(env))
+                if !env.is_dotted()
+                    && !env.is_implicit()
+                    && !decor_has_comment(env.decor(), src) =>
+            {
+                max_end = max_end.max(span_end(env.decor(), env.span()));
+                for (ek, _) in env.iter() {
+                    let Some((ekey, Item::Value(Value::String(v)))) = env.get_key_value(ek) else {
+                        return ConfigEntry::Ambiguous;
+                    };
+                    if key_has_comment(ekey, src) || decor_has_comment(v.decor(), src) {
+                        return ConfigEntry::Ambiguous;
+                    }
+                    max_end = max_end.max(span_end(v.decor(), v.span()));
+                    match ek {
+                        "EVB_MCP_URL" if is_evb_url(v.value(), launch) => has_url = true,
+                        "EVB_MCP_TOKEN"
+                            if v.value() == token
+                                || super::token::is_token(v.value())
+                                || v.value() == PLACEHOLDER =>
+                        {
+                            has_token = true;
+                        }
+                        "ELECTRON_RUN_AS_NODE" => run_as_node = Some(v.value()),
+                        _ => return ConfigEntry::Ambiguous,
+                    }
+                }
+            }
+            _ => return ConfigEntry::Ambiguous,
+        }
+    }
+
+    let Some(args) = args else {
+        return ConfigEntry::Ambiguous;
+    };
+    let recognized = match run_as_node {
+        None => super::proxy::recognized(&args, None),
+        Some("1") => {
+            super::proxy::recognized(&args, Some(OsStr::new("1")))
+                && matches!(args.as_slice(), [script] if evb_updater::mcp_proxy::is_legacy_script(script))
+        }
+        Some(_) => false,
+    };
+    if !has_command || !has_url || !has_token || !recognized || has_trailing_comment(src, max_end) {
+        return ConfigEntry::Ambiguous;
+    }
+    ConfigEntry::PlainEvb
 }
 
 pub struct Codex {
@@ -195,10 +398,41 @@ impl Codex {
         })
     }
 
-    /// Registers EVB's server. The user confirmed; an entry by the same name is replaced.
-    pub fn register(&self, name: &str, launch: &Launch, token: &str) -> Result<(), String> {
-        if self.state(name, launch, Some(token))? != State::Missing {
-            self.remove(name, token)?;
+    fn inspect_config(&self, name: &str, launch: &Launch, token: &str) -> ConfigEntry {
+        match std::fs::read_to_string(self.config_path()) {
+            Ok(text) => inspect_document(&text, name, launch, token),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => ConfigEntry::Missing,
+            Err(_) => ConfigEntry::Ambiguous,
+        }
+    }
+
+    /// Registers or repairs EVB's server when no entry exists or the existing entry is
+    /// strictly EVB's plain generated shape. Hand-edited, commented, or unreadable
+    /// entries are left untouched.
+    pub fn register(
+        &self,
+        name: &str,
+        launch: &Launch,
+        token: &str,
+    ) -> Result<RegisterOutcome, String> {
+        let cli = self.state(name, launch, Some(token))?;
+        match (cli, self.inspect_config(name, launch, token)) {
+            (State::Missing, ConfigEntry::Missing) => {}
+            (State::Configured, ConfigEntry::PlainEvb) => {
+                return Ok(RegisterOutcome::Configured);
+            }
+            (State::Mismatched, ConfigEntry::PlainEvb) => {
+                self.remove(name, token)?;
+            }
+            (State::Configured, ConfigEntry::Ambiguous | ConfigEntry::Missing) => {
+                return Ok(RegisterOutcome::Configured);
+            }
+            (
+                State::Mismatched | State::Missing,
+                ConfigEntry::Ambiguous | ConfigEntry::Missing | ConfigEntry::PlainEvb,
+            ) => {
+                return Ok(RegisterOutcome::KeptCustom);
+            }
         }
         let url = format!("EVB_MCP_URL={}", launch.url);
         let placeholder = format!("EVB_MCP_TOKEN={PLACEHOLDER}");
@@ -234,7 +468,7 @@ impl Codex {
             let _ = self.remove(name, token);
             return Err(error);
         }
-        Ok(())
+        Ok(RegisterOutcome::Configured)
     }
 
     fn persist_token(&self, token: &str) -> Result<(), String> {
@@ -260,14 +494,19 @@ impl Codex {
         .map_err(|e| format!("Codex settings: {e}"))
     }
 
-    /// Removes EVB's entry only while it is exactly EVB's; returns the state left.
+    /// Removes EVB's entry only while it is strictly EVB's plain generated entry;
+    /// hand-edited, commented, or unreadable configurations are left untouched.
     pub fn unregister(&self, name: &str, launch: &Launch, token: &str) -> Result<State, String> {
-        match self.state(name, launch, Some(token))? {
-            State::Configured => {
+        match (
+            self.state(name, launch, Some(token))?,
+            self.inspect_config(name, launch, token),
+        ) {
+            (State::Configured, ConfigEntry::PlainEvb) => {
                 self.remove(name, token)?;
                 Ok(State::Missing)
             }
-            other => Ok(other),
+            (State::Missing, ConfigEntry::Missing) => Ok(State::Missing),
+            _ => Ok(State::Mismatched),
         }
     }
 }
@@ -375,7 +614,10 @@ mod tests {
             codex.state("evb_viewer", &launch, Some(&token)).unwrap(),
             State::Missing
         );
-        codex.register("evb_viewer", &launch, &token).unwrap();
+        assert_eq!(
+            codex.register("evb_viewer", &launch, &token).unwrap(),
+            RegisterOutcome::Configured
+        );
         assert_eq!(
             codex.state("evb_viewer", &launch, Some(&token)).unwrap(),
             State::Configured
@@ -410,6 +652,160 @@ mod tests {
                 .trim(),
             other.trim()
         );
+    }
+
+    #[test]
+    fn preserves_custom_options_comments_and_unreadable_config_on_register_and_unregister() {
+        let launch = launch(
+            Path::new("/opt/EVB Viewer/evb-viewer-next"),
+            "http://127.0.0.1:38671",
+        );
+        let token = "a".repeat(64);
+        let old_token = "b".repeat(64);
+
+        // 1. Matching EVB entry with custom timeouts and comments: kept untouched on both register and unregister.
+        let matching_custom = format!(
+            "# global comment\n[mcp_servers.github]\ncommand = \"gh\"\n\n# my EVB setup\n[mcp_servers.evb_viewer]\ncommand = \"/opt/EVB Viewer/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\nstartup_timeout_sec = 45\ntool_timeout_sec = 180 # big PDFs\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{token}\"\n"
+        );
+        let home = tempfile::tempdir().unwrap();
+        let config_path = home.path().join("config.toml");
+        std::fs::write(&config_path, &matching_custom).unwrap();
+        let cli = codex(home.path());
+        assert_eq!(
+            cli.register("evb_viewer", &launch, &token).unwrap(),
+            RegisterOutcome::Configured
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            matching_custom
+        );
+        assert_eq!(
+            cli.unregister("evb_viewer", &launch, &token).unwrap(),
+            State::Mismatched
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            matching_custom
+        );
+
+        // 2. Stale/mismatched custom entries (wrapper command, custom URL, custom token,
+        // timeouts, comments including inside args, trailing comment, extra env,
+        // enabled=false, non-EVB server, and broken TOML): never overwritten or deleted.
+        let cases = [
+            // Custom wrapper command keeping --mcp-proxy and valid env keys
+            format!(
+                "[mcp_servers.evb_viewer]\ncommand = \"/usr/local/bin/my-evb-wrapper\"\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{token}\"\n"
+            ),
+            // Custom URL keeping EVB binary and --mcp-proxy
+            format!(
+                "[mcp_servers.evb_viewer]\ncommand = \"/opt/EVB Viewer/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://localhost:38671/custom\"\nEVB_MCP_TOKEN = \"{token}\"\n"
+            ),
+            // Custom non-EVB token value
+            "[mcp_servers.evb_viewer]\ncommand = \"/opt/EVB Viewer/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"my-handwritten-token\"\n"
+                .to_owned(),
+            // Comment inside args element
+            format!(
+                "[mcp_servers.evb_viewer]\ncommand = \"/old/evb-viewer-next\"\nargs = [\n  \"--mcp-proxy\", # keep flag\n]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{old_token}\"\n"
+            ),
+            // Custom timeout on stale entry
+            format!(
+                "[mcp_servers.evb_viewer]\ncommand = \"/old/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\ntool_timeout_sec = 180\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{old_token}\"\n"
+            ),
+            // Inline comment on stale entry
+            format!(
+                "[mcp_servers.evb_viewer]\ncommand = \"/old/evb-viewer-next\" # custom\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{old_token}\"\n"
+            ),
+            // Trailing comment attached at end of entry
+            format!(
+                "[mcp_servers.evb_viewer]\ncommand = \"/old/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{old_token}\"\n# keep this note\n"
+            ),
+            // Extra env variable
+            format!(
+                "[mcp_servers.evb_viewer]\ncommand = \"/old/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{old_token}\"\nCUSTOM_FLAG = \"1\"\n"
+            ),
+            // Explicitly disabled by user
+            format!(
+                "[mcp_servers.evb_viewer]\nenabled = false\ncommand = \"/opt/EVB Viewer/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:38671\"\nEVB_MCP_TOKEN = \"{token}\"\n"
+            ),
+            // Non-EVB server under the same name
+            "[mcp_servers.evb_viewer]\ncommand = \"/usr/local/bin/my-server\"\nargs = [\"--serve\"]\n"
+                .to_owned(),
+            // Invalid TOML syntax
+            "[mcp_servers.evb_viewer\ncommand = \"broken\"\n".to_owned(),
+        ];
+        for raw in cases {
+            let home = tempfile::tempdir().unwrap();
+            let config_path = home.path().join("config.toml");
+            std::fs::write(&config_path, &raw).unwrap();
+            let cli = codex(home.path());
+            assert_eq!(
+                cli.register("evb_viewer", &launch, &token).unwrap(),
+                RegisterOutcome::KeptCustom,
+                "register should keep custom config:\n{raw}"
+            );
+            assert_eq!(std::fs::read_to_string(&config_path).unwrap(), raw);
+            assert_eq!(
+                cli.unregister("evb_viewer", &launch, &token).unwrap(),
+                State::Mismatched,
+                "unregister should keep custom config:\n{raw}"
+            );
+            assert_eq!(std::fs::read_to_string(&config_path).unwrap(), raw);
+        }
+
+        // 3. Unreadable config.toml (e.g. a directory instead of a file): never touched or deleted.
+        let home = tempfile::tempdir().unwrap();
+        let config_dir = home.path().join("config.toml");
+        std::fs::create_dir(&config_dir).unwrap();
+        let cli = codex(home.path());
+        assert_eq!(
+            cli.register("evb_viewer", &launch, &token).unwrap(),
+            RegisterOutcome::KeptCustom
+        );
+        assert!(config_dir.is_dir());
+        assert_eq!(
+            cli.unregister("evb_viewer", &launch, &token).unwrap(),
+            State::Mismatched
+        );
+        assert!(config_dir.is_dir());
+    }
+
+    #[test]
+    fn repairs_plain_stale_native_and_legacy_evb_entries() {
+        let launch = launch(
+            Path::new("/opt/EVB Viewer/evb-viewer-next"),
+            "http://127.0.0.1:38671",
+        );
+        let token = "a".repeat(64);
+        let old_token = "b".repeat(64);
+        let stale_cases = [
+            // Plain stale native entry with comments on an unrelated server
+            format!(
+                "# GitHub MCP\n[mcp_servers.github]\ncommand = \"gh-mcp\"\n\n[mcp_servers.evb_viewer]\ncommand = \"/old/evb-viewer-next\"\nargs = [\"--mcp-proxy\"]\n\n[mcp_servers.evb_viewer.env]\nEVB_MCP_URL = \"http://127.0.0.1:39999\"\nEVB_MCP_TOKEN = \"{old_token}\"\n\n# Another server\n[mcp_servers.other]\ncommand = \"other\"\n"
+            ),
+            // Plain legacy Electron app.asar entry
+            format!(
+                "[mcp_servers.github]\ncommand = \"gh-mcp\"\n\n[mcp_servers.evb_viewer]\ncommand = \"/Applications/EVB Viewer.app/Contents/MacOS/EVB Viewer\"\nargs = [\"/Applications/EVB Viewer.app/Contents/Resources/app.asar/scripts/evb-mcp-proxy.mjs\"]\n\n[mcp_servers.evb_viewer.env]\nELECTRON_RUN_AS_NODE = \"1\"\nEVB_MCP_URL = \"http://127.0.0.1:38672\"\nEVB_MCP_TOKEN = \"{old_token}\"\n"
+            ),
+        ];
+        for raw in stale_cases {
+            let home = tempfile::tempdir().unwrap();
+            let config_path = home.path().join("config.toml");
+            std::fs::write(&config_path, &raw).unwrap();
+            let cli = codex(home.path());
+            assert_eq!(
+                cli.register("evb_viewer", &launch, &token).unwrap(),
+                RegisterOutcome::Configured,
+                "plain stale EVB entry should repair:\n{raw}"
+            );
+            assert_eq!(
+                cli.state("evb_viewer", &launch, Some(&token)).unwrap(),
+                State::Configured
+            );
+            let updated = std::fs::read_to_string(&config_path).unwrap();
+            assert!(updated.contains("[mcp_servers.github]"), "{updated}");
+            assert!(updated.contains("--mcp-proxy"), "{updated}");
+            assert!(updated.contains(&token) && !updated.contains(&old_token));
+        }
     }
 
     #[test]

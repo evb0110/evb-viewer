@@ -767,7 +767,20 @@ impl ReviewRole {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct Uncut {
+    intact: bool,
+    ink: Size,
+}
+
+impl Uncut {
+    fn keeps_paper(self, shared: bool, target: Size) -> bool {
+        shared || self.intact || material_axes(self.ink, target).is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 struct CroppedOutput {
+    uncut: Option<Uncut>,
     // A tied maximum keeps its first label but loses its scale on disagreement.
     margin_scale: Option<f64>,
     page_number: u32,
@@ -843,7 +856,7 @@ struct ReviewTracker {
 }
 
 impl ReviewTracker {
-    fn push(&mut self, cohort: Option<Cell>, mut output: CroppedOutput) {
+    fn measure(&mut self, cohort: Option<Cell>, mut output: CroppedOutput) -> Option<ReviewEntry> {
         let size = (
             output
                 .width_points
@@ -880,24 +893,22 @@ impl ReviewTracker {
             consider(&mut self.height_driver, |crop| crop.height_points);
             // A moderately larger minority crop can enlarge the canvas, but
             // the threshold for fitting its peers stays fixed for the book.
-            if size.0 > self.canvas.0 {
-                self.canvas.0 = size.0;
-                self.width_setters.clear();
-            }
-            if size.1 > self.canvas.1 {
-                self.canvas.1 = size.1;
-                self.height_setters.clear();
-            }
-            let Some(axes) = material_axes(size, self.ref_size) else {
-                return;
-            };
-            (axes, ReviewRole::OversizedPeer)
+            self.canvas.0 = self.canvas.0.max(size.0);
+            self.canvas.1 = self.canvas.1.max(size.1);
+            (
+                material_axes(size, self.ref_size)?,
+                ReviewRole::OversizedPeer,
+            )
         };
+        Some(ReviewEntry { output, axes, role })
+    }
+
+    fn name(&mut self, entry: ReviewEntry) {
+        let ReviewEntry { output, axes, role } = entry;
         if self.last_page != Some(output.page_number) {
             self.last_page = Some(output.page_number);
             self.total_count += 1;
         }
-        let entry = ReviewEntry { output, axes, role };
         if self.first_entries.len() < MATCHED_SIZE_REVIEW_MAX_ENTRIES {
             self.first_entries.push(entry);
         }
@@ -905,13 +916,13 @@ impl ReviewTracker {
             return;
         }
         if axes != ReviewAxes::Height
-            && size.0 == self.canvas.0
+            && output.width_points == self.canvas.0
             && self.width_setters.len() < MATCHED_SIZE_REVIEW_MAX_ENTRIES
         {
             self.width_setters.push(entry);
         }
         if axes != ReviewAxes::Width
-            && size.1 == self.canvas.1
+            && output.height_points == self.canvas.1
             && self.height_setters.len() < MATCHED_SIZE_REVIEW_MAX_ENTRIES
         {
             self.height_setters.push(entry);
@@ -1133,7 +1144,12 @@ fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Opt
     })
 }
 
-fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<ClassifiedPage> {
+fn classify_page(
+    p: &Page,
+    record: &V,
+    detection_open: bool,
+    compatible: bool,
+) -> Option<ClassifiedPage> {
     if !p.options.match_page_size || p.options.excluded {
         return None;
     }
@@ -1195,6 +1211,10 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
                 let (cw, ch) = size(printed);
                 if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
                     outputs.push(CroppedOutput {
+                        uncut: compatible.then(|| Uncut {
+                            intact: intact(p, record),
+                            ink: (sheet_width * printed.0, y * printed.1),
+                        }),
                         margin_scale: Some(scale),
                         page_number: (p.index + 1) as u32,
                         half,
@@ -1360,14 +1380,20 @@ impl MatchedCanvas {
             return;
         }
         let (w, h) = sheet_size(p);
-        // A format vote can establish shared paper, but a straight intact sheet
-        // needs no other voters to keep its own frame.
+        let shared = paper_for(&self.papers, cell((w, h))).and_then(|i| self.papers[i]);
         let keep_frame = intact(p, record);
-        let size = match paper_for(&self.papers, cell((w, h))).and_then(|i| self.papers[i]) {
-            Some((_, size)) => size,
-            None if keep_frame => (w, h),
-            None => return,
+        let sheet = Uncut {
+            intact: keep_frame,
+            ink: content_box_for_half(p, CanvasHalf::Full, Some(&record["pagePlanEvidence"]))
+                .map_or((0., 0.), |(_, (x, y))| (x * w, y * h)),
         };
+        if !sheet.keeps_paper(
+            shared.is_some(),
+            (self.canvas.width_points, self.canvas.height_points),
+        ) {
+            return;
+        }
+        let size = shared.map_or_else(|| paper_extent(p, record, (w, h)), |(_, size)| size);
         let dpi = bounded(size, p.options.dpi, p.options.max_pixels);
         let (width, height) = dimensions(size, dpi);
         p.options.original_paper = Some(DocumentCanvas {
@@ -1440,11 +1466,12 @@ impl CanvasAccumulator {
     fn needs_resolution(&self, p: &Page, record: &V) -> bool {
         let g = p.geometry;
         oversized(g.width_points.max(g.height_points) * g.user_unit.unwrap_or(1.))
-            && classify_page(p, record, self.detection_open)
+            && classify_page(p, record, self.detection_open, false)
                 .is_some_and(|page| !page.outputs.is_empty())
     }
     pub fn add(&mut self, p: &Page, record: &V, settings: &V) {
-        let Some(page) = classify_page(p, record, self.detection_open) else {
+        let compatible = compatible_sheet(p, record, settings);
+        let Some(page) = classify_page(p, record, self.detection_open, compatible) else {
             return;
         };
         if page.produced_count == 0 {
@@ -1452,7 +1479,7 @@ impl CanvasAccumulator {
         }
         self.votes.add(page.key, page.size, page.produced_count);
         let full = &record["pagePlanEvidence"]["outputs"]["full"];
-        if compatible_sheet(p, record, settings) {
+        if compatible {
             self.compatible_count += 1;
             // Only body text establishes a format. Its paper must accommodate
             // the full extent of every compatible sheet on both axes.
@@ -1489,9 +1516,34 @@ impl CanvasAccumulator {
         self.dpi = self.dpi.max(p.options.dpi);
     }
     /// Sizes and names the cropped outputs against the totals of the whole document.
-    fn review(&mut self) -> Option<ReviewTracker> {
+    fn review(&mut self, papers: &Papers) -> Option<ReviewTracker> {
         if self.cropped_cohorts.is_empty() {
             return None;
+        }
+        // A foldout must not set the paper for the other sheets. Count
+        // original pages, including blank backs, even when scanning jitter
+        // scattered a single format across several neighbouring cells.
+        let mut foldouts = std::collections::BTreeSet::new();
+        for (&key, crop) in &self.cropped_cohorts {
+            let Some((key, &(w, h))) = key.and_then(|k| self.extents.get_key_value(&k)) else {
+                continue;
+            };
+            let size = (crop.width_points.min(w), crop.height_points.min(h));
+            let smaller: usize = self
+                .votes
+                .cohorts
+                .values()
+                .filter(|(_, paper)| material_axes(size, *paper).is_some())
+                .map(|(n, _)| n)
+                .sum();
+            if smaller * 4 >= self.votes.total * 3 {
+                foldouts.insert(*key);
+            }
+        }
+        if !foldouts.is_empty() && foldouts.len() < self.cropped_cohorts.len() {
+            self.cropped_cohorts
+                .retain(|k, _| !k.is_some_and(|k| foldouts.contains(&k)));
+            self.outputs.retain(|(k, _)| !foldouts.contains(k));
         }
         let dom_key = self.cropped_votes.dominant().map(|(k, _)| k);
         let is_dominant =
@@ -1532,9 +1584,24 @@ impl CanvasAccumulator {
             annotated_limit,
             ..Default::default()
         };
-        for (key, output) in std::mem::take(&mut self.outputs) {
-            let cohort = self.cropped_cohorts.contains_key(&Some(key)).then_some(key);
-            tracker.push(cohort, output);
+        // A later peer can enlarge the canvas. Decide which warnings to
+        // count and name against the same final target used by placement.
+        let entries: Vec<_> = std::mem::take(&mut self.outputs)
+            .into_iter()
+            .filter_map(|(key, output)| {
+                let cohort = self.cropped_cohorts.contains_key(&Some(key)).then_some(key);
+                tracker.measure(cohort, output).map(|entry| (key, entry))
+            })
+            .collect();
+        for (key, entry) in entries {
+            if entry.role == ReviewRole::FittedToCanvas
+                && entry.output.uncut.is_some_and(|sheet| {
+                    sheet.keeps_paper(paper_for(papers, key).is_some(), tracker.canvas)
+                })
+            {
+                continue;
+            }
+            tracker.name(entry);
         }
         Some(tracker)
     }
@@ -1581,7 +1648,7 @@ impl CanvasAccumulator {
         }
         let uniform = papers[0].filter(|_| uniform).map(|(_, size)| size);
         let (applied_policy, reference, named, total_count, width_driver, height_driver) =
-            if let Some(tracker) = uniform.is_none().then(|| self.review()).flatten() {
+            if let Some(tracker) = uniform.is_none().then(|| self.review(&papers)).flatten() {
                 let ref_size = tracker.ref_size;
                 let (canvas_size, entries, count, width_driver, height_driver) = tracker.finish();
                 (self.w, self.h) = canvas_size;
@@ -2021,6 +2088,7 @@ mod tests {
     #[test]
     fn review_emits_width_and_height_drivers_without_outliers() {
         let output = |page_number, half, width_points, height_points| CroppedOutput {
+            uncut: None,
             margin_scale: Some(1.),
             page_number,
             half,
@@ -2067,7 +2135,7 @@ mod tests {
             (json!("kept"), 1),
         ] {
             record["pagePlanEvidence"]["outputs"]["full"]["blankVerdict"] = verdict;
-            let classified = classify_page(&page, &record, false).unwrap();
+            let classified = classify_page(&page, &record, false, false).unwrap();
             assert_eq!(classified.crop_vote_weight, weight);
             assert!(classified.outputs.is_empty());
         }
@@ -2088,7 +2156,7 @@ mod tests {
             "layoutClassification":"two-page-spread","automaticSplit":{"xNormalized":0.5,"rotationDegrees":0},
             "outputs":{"left":{"blankVerdict":"kept"},"right":{"blankVerdict":"blank"}}}});
         let votes = |page: &Page| {
-            classify_page(page, &record, false)
+            classify_page(page, &record, false, false)
                 .unwrap()
                 .crop_vote_weight
         };
@@ -2308,6 +2376,62 @@ mod tests {
         for size in [(599.98, 800.), (600., 799.98)] {
             plan.papers[0].as_mut().unwrap().1 = size;
             assert!(!plan.fits(&p, &r, &settings));
+        }
+    }
+
+    #[test]
+    fn foldouts_keep_their_scale_without_widening_the_book() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        let mut pages = Vec::new();
+        for (i, width) in [460., 470., 480., 490., 470., 450., 1500., 460.]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut p, mut r) = leaf(i, width, 0);
+            if i == 7 {
+                p.geometry.height_points = 2100.;
+            }
+            r["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = V::Null;
+            acc.add(&p, &r, &settings);
+            pages.push((p, r));
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
+        for (mut p, r) in pages {
+            plan.place(&mut p, &r, &settings);
+            let paper = p.options.original_paper.unwrap_or(plan.canvas);
+            if p.index < 6 {
+                assert!(paper.width_points < 400. && paper.height_points < 500.);
+            } else {
+                assert_eq!((paper.width_points, paper.height_points), sheet_size(&p));
+            }
+        }
+    }
+
+    #[test]
+    fn only_pages_reduced_to_the_final_canvas_get_a_fit_warning() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        for (turn, later) in [(json!(0.), false), (V::Null, false), (V::Null, true)] {
+            let mut acc = CanvasAccumulator::new(false);
+            for i in 0..9 {
+                let (p, r) = leaf(i, 500., 20);
+                acc.add(&p, &r, &settings);
+            }
+            let (mut p, mut r) = leaf(9, 560., 0);
+            let full = &mut r["pagePlanEvidence"]["outputs"]["full"];
+            full["contentBox"]["widthNormalized"] = json!(0.88);
+            full["paperTurn"] = turn;
+            acc.add(&p, &r, &settings);
+            if later {
+                let (peer, record) = leaf(10, 570., 0);
+                acc.add(&peer, &record, &settings);
+            }
+            let (plan, review) = acc.finish_with_review(true);
+            plan.unwrap().place(&mut p, &r, &settings);
+            let review = review.unwrap();
+            assert_eq!(p.options.original_paper.is_none(), later);
+            assert_eq!(review["totalCount"], usize::from(later));
+            assert_eq!(review["entries"][0]["role"] == "fitted-to-canvas", later);
         }
     }
 

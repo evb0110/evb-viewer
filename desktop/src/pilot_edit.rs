@@ -67,7 +67,7 @@ pub use pages::{
 mod protected;
 pub(crate) use protected::signed_or_inconclusive;
 mod step;
-pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
+pub(crate) use protected::MAX_PASSWORD_BYTES;
 pub use protected::{Secret, Unlock, opens_prepared};
 pub use step::{Step, StepDone, StepTicket};
 #[cfg(test)]
@@ -200,7 +200,9 @@ fn preview_entry(label: &Entity, index: usize) -> Value {
 pub enum Saved {
     Done,
     /// Written, but the volume refused the access rights the file had of its own: it has its folder's now.
-    LostRights,
+    LostRights {
+        unacknowledged: bool,
+    },
     /// Written; another program changed the file meanwhile, and its bytes were kept here.
     KeptOriginal(PathBuf),
     /// Written, but recording it failed; recovery settles it on the next start.
@@ -2434,21 +2436,23 @@ impl PilotEdit {
         tab: &str,
         pages: impl FnOnce(&Path) -> P,
     ) -> Result<(Self, NoteDrafts, P), Unrecovered> {
-        let mut edits = if directory.snapshot().destination.is_some() && !directory.is_away() {
+        let defer = directory.defers_destination_read();
+        let mut edits = if directory.snapshot().destination.is_some() && !defer {
             Self::new(source, Some(store.clone()))
         } else {
-            // A generated document's proposed filename does not name its opened bytes, and a drive that
-            // does not answer has none.
+            // A generated document's proposed filename does not name its opened bytes; a drive that
+            // does not answer or an online-only file with a full private copy is not touched here.
             Self::on(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let (now, lasting, metadata_only) = directory.judge_destination_to_show().map_or_else(
-            |error| (Err(error), None, false),
-            |(now, lasting, metadata_only)| (Ok(now), lasting, metadata_only),
-        );
+        let (now, lasting, metadata_only) =
+            directory.judge_destination_to_show_with(defer).map_or_else(
+                |error| (Err(error), None, false),
+                |(now, lasting, metadata_only)| (Ok(now), lasting, metadata_only),
+            );
         let opened = match &now {
             Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
                 let is_named = witness::same(directory.snapshot().baseline.as_deref(), Some(fact));
@@ -2503,6 +2507,8 @@ impl PilotEdit {
         } else if slot.recovery_file == RecoveryFile::Changed {
             slot.snapshot_recovery()
                 .map_err(|error| error.to_string())?;
+        } else if defer {
+            *slot.replaced.get_mut() = true;
         } else {
             let _ = slot.destination(&mut directory);
         }
@@ -4820,7 +4826,9 @@ fn publish(
                 ),
                 // The window also shows `kept_originals`, so that notice is not lost.
                 Ok(match (kept_path, acknowledgment_error) {
-                    _ if lost_rights => Saved::LostRights,
+                    (_, error) if lost_rights => Saved::LostRights {
+                        unacknowledged: error.is_some(),
+                    },
                     (Some(kept), _) => Saved::KeptOriginal(kept),
                     (None, Some(_)) => Saved::Unacknowledged,
                     (None, None) => Saved::Done,
@@ -4828,10 +4836,18 @@ fn publish(
                 kept_originals,
             )
         }
-        Ok(SaveResult::Conflict { kept_original, .. }) => {
+        Ok(SaveResult::Conflict {
+            kept_original,
+            missing,
+            ..
+        }) => {
             if save_as.is_none_or(|path| document.is_destination(path)) {
                 slot.replaced.store(true, Ordering::Relaxed);
                 slot.disproved.store(true, Ordering::Relaxed);
+            }
+            if missing && save_as.is_none() {
+                let error = Error::new("original-missing", "The original file is unavailable.");
+                return (unsaved(bindings), Err(error), kept_originals);
             }
             let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
             let is_name_taken =
@@ -4866,15 +4882,16 @@ fn publish(
             kept_originals,
         ),
         Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(true) => {
-            (
-                Outcome::Published(bindings, Receipt::default()),
-                Ok(if save_as.is_some() {
-                    Saved::Unadopted
-                } else {
-                    Saved::Unacknowledged
-                }),
-                kept_originals,
-            )
+            // Only the copy was written. The tab still owes its edits to the original.
+            if save_as.is_some() {
+                (unsaved(bindings), Ok(Saved::Unadopted), kept_originals)
+            } else {
+                (
+                    Outcome::Published(bindings, Receipt::default()),
+                    Ok(Saved::Unacknowledged),
+                    kept_originals,
+                )
+            }
         }
         Err(error) => {
             let baseline = if save_as.is_none() {

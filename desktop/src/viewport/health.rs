@@ -65,9 +65,8 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
     )
 }
 
-/// What a refused page, or a page painted without some rows of a picture, says, and the label of
-/// its Retry. A page over a size limit or with a damaged picture has none: asking again changes
-/// neither.
+/// A partial page can lack text, graphics or part of a picture. Only name
+/// the cause when the renderer gives one, and offer Retry when it can help.
 fn notice_text(
     strings: &Strings,
     painted: bool,
@@ -291,11 +290,15 @@ impl Viewer {
                 .id(("retry-page", page as usize))
                 .debug_selector(|| "page-notice".into())
                 .cursor_default()
-                .role(if retry.is_some() {
-                    Role::Button
-                } else {
-                    Role::Label
-                })
+                .keyboard_control_when(
+                    if retry.is_some() {
+                        Role::Button
+                    } else {
+                        Role::Label
+                    },
+                    retry.is_some(),
+                    theme,
+                )
                 .aria_label(match &retry {
                     Some(retry) => format!("{message}. {retry}"),
                     None => message.clone(),
@@ -320,7 +323,6 @@ impl Viewer {
                 })
                 .when_some(retry, |notice, retry| {
                     notice
-                        .keyboard_control(theme)
                         .child(div().text_color(theme.primary).child(retry))
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
@@ -761,10 +763,7 @@ mod tests {
         );
         assert_eq!(
             super::notice_text(&strings, true, None),
-            (
-                "A picture on this page is damaged. Only part of it is shown.".to_owned(),
-                None
-            )
+            ("Part of this page could not be displayed.".to_owned(), None)
         );
         let damaged = Error::new("corrupt-xref", "broken");
         assert!(
