@@ -181,6 +181,12 @@ fn install_panic_hook() {
     }));
 }
 
+/// Side of a page tile. `page_raster` adds a repeated edge pixel on each side, and GPUI packs pictures
+/// of up to 512 px, four to a texture. On Linux a 514 px picture took 1.56 MB (AMD), a packed one 1.
+/// A shared texture stays until its last picture goes, so other systems keep 512 until a saving is
+/// measured there; a virtual Mac rounded 514 px up by less than 1 %.
+const PAGE_TILE: u32 = if cfg!(target_os = "linux") { 510 } else { 512 };
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
@@ -261,7 +267,7 @@ fn main() {
     let mut options = viewport::Options {
         pilot,
         file: None,
-        tile: 512,
+        tile: PAGE_TILE,
         log: None,
         cycles: None,
         script: Vec::new(),
@@ -300,7 +306,7 @@ fn main() {
             Some("--tile") => {
                 options.tile = value()
                     .and_then(|v| v.parse().ok())
-                    .unwrap_or(512)
+                    .unwrap_or(PAGE_TILE)
                     .clamp(64, 4096)
             }
             Some("--cycles") => {
