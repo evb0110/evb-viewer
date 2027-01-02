@@ -102,6 +102,7 @@ impl Plan {
                         exact_scans: false,
                         preview: false,
                         view: None,
+                        coming: None,
                         opaque: true,
                         slice: serde_json::json!({"intent":"display"}),
                     })?;

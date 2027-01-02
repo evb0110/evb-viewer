@@ -34,6 +34,9 @@ pub struct TileRequest {
     /// The tiles of this view still to be requested, `[x, y, width, height]`
     /// from this tile's corner. The engine may draw them all at once.
     pub view: Option<[i32; 4]>,
+    /// The tiles that follow this one, in the same form. They are drawn when they are
+    /// asked for, but the engine decodes a picture of theirs in one go.
+    pub coming: Option<[i32; 4]>,
     /// On white, as pages are painted. Otherwise what nothing covers stays clear.
     pub opaque: bool,
     pub slice: Value,
@@ -262,6 +265,7 @@ impl Session {
             exact_placement: tile.exact_placement,
             exact_scans: tile.exact_scans,
             view: tile.view,
+            coming: tile.coming,
             slice: tile.slice,
         };
         self.send_pipelined(&request)
@@ -312,6 +316,7 @@ impl Session {
             exact_placement: tile.exact_placement,
             exact_scans: tile.exact_scans,
             view: tile.view,
+            coming: tile.coming,
             slice: tile.slice,
         };
         self.send(tile.generation, &request)

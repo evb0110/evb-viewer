@@ -1690,9 +1690,21 @@ impl<I> Tiles<I> {
         if !visible.contains(key) {
             return None;
         }
+        self.area_around(key, visible)
+    }
+
+    /// The same for a row that is read ahead: what is still to be read of its page.
+    pub fn coming_area(&self, key: &TileKey) -> Option<[i32; 4]> {
+        let visible = &self.plan[..self.viewport_plan_len];
+        (!visible.contains(key))
+            .then(|| self.area_around(key, &self.ahead))
+            .flatten()
+    }
+
+    fn area_around(&self, key: &TileKey, tiles: &[TileKey]) -> Option<[i32; 4]> {
         let [mut left, mut top, width, height] = key.rect;
         let (mut right, mut bottom) = (left + width, top + height);
-        for other in visible.iter().filter(|other| {
+        for other in tiles.iter().filter(|other| {
             other.same_raster(key)
                 && self
                     .entries

@@ -396,6 +396,7 @@ fn saved_pixels(
         exact_scans: false,
         preview: false,
         view: None,
+        coming: None,
         opaque: false,
         slice: json!({"intent": "none", "stamp": object}),
     })?;

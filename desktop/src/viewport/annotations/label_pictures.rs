@@ -296,6 +296,7 @@ impl Viewer {
                 exact_scans: false,
                 preview: false,
                 view: None,
+                coming: None,
                 opaque: false,
                 slice,
             };

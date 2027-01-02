@@ -1844,6 +1844,7 @@ mod tests {
                     exact_scans: false,
                     preview: false,
                     view: None,
+                    coming: None,
                     opaque: true,
                     slice: json!({"intent":"display"}),
                 },

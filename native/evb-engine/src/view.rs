@@ -85,6 +85,9 @@ enum Request {
         /// requested, in pixels from this tile's corner. A page that costs as
         /// much for a tile as for all of them draws them together.
         view: Option<[i32; 4]>,
+        /// The tiles that follow this one, in the same form. Only their rows of a
+        /// picture are decoded now.
+        coming: Option<[i32; 4]>,
         slice: Box<RawValue>,
     },
     /// Reads a page for the tiles to come, so that the first one finds it
@@ -208,6 +211,7 @@ struct TilePayload<'a> {
     exact_scans: bool,
     prepare: bool,
     view: Option<[i32; 4]>,
+    coming: Option<[i32; 4]>,
     slice: &'a RawValue,
 }
 
@@ -468,6 +472,7 @@ impl View {
                 exact_placement,
                 exact_scans,
                 view,
+                coming,
                 slice,
             } => {
                 // The executor enforces the pixel limits before it writes.
@@ -484,6 +489,7 @@ impl View {
                     exact_scans,
                     prepare: false,
                     view,
+                    coming,
                     slice: &slice,
                 })?;
                 self.draw(&host, page, &payload)?;
@@ -523,6 +529,7 @@ impl View {
                     exact_scans: false,
                     prepare: true,
                     view: None,
+                    coming: None,
                     slice: &slice,
                 })?;
                 self.draw(&host, page, &payload)?;

@@ -1157,6 +1157,8 @@ pub enum Request {
         exact_scans: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         view: Option<[i32; 4]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        coming: Option<[i32; 4]>,
         slice: Value,
     },
     /// Reads a page for the tiles to come. Answered by `Data` without data.

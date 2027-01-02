@@ -5318,6 +5318,7 @@ impl Viewer {
                     exact_scans: !document.tiles.is_thumbnail(&key),
                     preview: document.tiles.is_thumbnail(&key),
                     view: document.tiles.unfinished_area(&key),
+                    coming: document.tiles.coming_area(&key),
                     opaque: true,
                     slice: document
                         .changed_pages
@@ -5623,6 +5624,7 @@ impl Viewer {
             exact_scans: false,
             preview: true,
             view: None,
+            coming: None,
             opaque: true,
             slice: slice.clone(),
         };

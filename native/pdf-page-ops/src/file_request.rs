@@ -475,6 +475,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     /// corner. See [`SinglePageSlice::render_view_tile`].
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     view: Option<[i32; 4]>,
+                    /// The tiles that follow this one, in the same form. See
+                    /// [`SinglePageSlice::expect_tiles`].
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    coming: Option<[i32; 4]>,
                     #[serde(borrow)]
                     slice: &'a serde_json::value::RawValue,
                 }
@@ -612,23 +616,25 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 let mut runs = tile.pixel_runs;
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                let view = tile
-                    .view
-                    .and_then(|[x, y, width, height]| {
-                        let (width, height) = (width.try_into().ok()?, height.try_into().ok()?);
-                        Some(ViewRect {
-                            x,
-                            y,
-                            width,
-                            height,
-                        })
-                    })
-                    .unwrap_or(ViewRect {
-                        x: 0,
-                        y: 0,
+                let area = |[x, y, width, height]: [i32; 4]| {
+                    let (width, height) = (width.try_into().ok()?, height.try_into().ok()?);
+                    Some(ViewRect {
+                        x,
+                        y,
                         width,
                         height,
-                    });
+                    })
+                };
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                let view = tile.view.and_then(area).unwrap_or(ViewRect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                });
+                // A kept page must not remember those of an earlier request.
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                page.expect_tiles(tile.coming.filter(|_| rows == height).and_then(area));
                 for y in (0..height).step_by(rows as usize) {
                     let top = y.saturating_sub(GUTTER);
                     let end = (y + rows).min(height);
