@@ -2967,6 +2967,8 @@ export default {
             timeout: 'La operación de OCR excedió el límite de 30 minutos',
             start: 'No se pudo iniciar el OCR',
             noPdfData: 'No hay datos PDF ni ruta en la respuesta',
+            checkSource: 'No se pudo leer el PDF original para comprobar la copia. Asegúrate de que esté disponible y vuelve a intentarlo.',
+            checkCopy: 'La copia nueva no pasó la comprobación. El PDF original no ha cambiado. Vuelve a intentarlo.',
             createSearchablePdf: 'No se pudo crear el PDF con búsqueda',
             documentChanged: 'El documento cambió durante el OCR, así que los resultados no se aplicaron. Ejecuta OCR de nuevo.',
             fileChanged:
