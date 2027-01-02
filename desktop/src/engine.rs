@@ -410,7 +410,7 @@ fn run_typed<R: DeserializeOwned + Send>(
     job: Value,
 ) -> Result<Outcome<R>, Error> {
     let budget = run_budget(1);
-    let request = build_run_request(inputs, &scratch.0, &job, budget)?;
+    let request = build_run_request(inputs, scratch.path(), &job, budget)?;
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
     let mut engine = Engine::spawn_with_options(engine, "run", launch_options_for_job(&job))?;
