@@ -60,7 +60,8 @@
                                     type="text"
                                     inputmode="decimal"
                                     :aria-label="t('zoom.custom')"
-                                    @keydown.enter.prevent="applyCustomZoom"
+                                    @input="customZoomDirty = true"
+                                    @keydown.enter="applyCustomZoom"
                                     @focus="selectCustomZoomInput"
                                 />
                                 <span class="zoom-chip-custom-suffix">%</span>
@@ -251,6 +252,7 @@ const isOpen = computed({
     set: (value: boolean) => emit('update:open', value),
 });
 const customZoomValue = ref(formatZoomValue(zoom));
+const customZoomDirty = ref(false);
 const customInputRef = useTemplateRef<HTMLInputElement>('customInputRef');
 
 const shortcutLabels = useShortcutLabels();
@@ -286,6 +288,7 @@ watch(
         const zoomChanged = !previous || effectiveZoomValue !== previous[1];
         if (opened || zoomChanged) {
             customZoomValue.value = formatZoomValue(effectiveZoomValue);
+            customZoomDirty.value = false;
         }
         if (opened && !isCoarsePointer()) {
             void nextTick(() => {
@@ -363,7 +366,15 @@ function handleToggleEqualizePageWidths() {
     close();
 }
 
-function applyCustomZoom() {
+function applyCustomZoom(event?: KeyboardEvent) {
+    if (event?.isComposing) {
+        return;
+    }
+    event?.preventDefault();
+    if (!customZoomDirty.value) {
+        close();
+        return;
+    }
     const parsed = Number.parseFloat(customZoomValue.value);
     if (!Number.isFinite(parsed)) {
         customZoomValue.value = formatZoomValue(normalizedEffectiveZoom.value);

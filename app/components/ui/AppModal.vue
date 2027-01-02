@@ -25,6 +25,8 @@
                 ]"
                 v-bind="content"
                 v-on="dismissGuards"
+                @open-auto-focus="handleOpenAutoFocus"
+                @keydown.enter="handleModalEnter"
                 @after-enter="emit('after:enter')"
                 @after-leave="emit('after:leave')"
             >
@@ -181,6 +183,82 @@ function preventDismissal(event: Event) {
 // A busy dialog keeps Escape and outside clicks from closing it; reka-ui still
 // traps focus and restores it when the dialog does close.
 const dismissGuards = computed(() => (dismissible ? {} : { interactOutside: preventDismissal, escapeKeyDown: preventDismissal }));
+
+const MODAL_FOCUSABLE_SELECTOR =
+    'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+const NON_TEXT_INPUT_TYPES = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
+
+function isTextEntryControl(element: HTMLElement): boolean {
+    return (
+        element.isContentEditable ||
+        element.tagName === 'TEXTAREA' ||
+        (element instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(element.type))
+    );
+}
+
+function findInitialFocusTarget(container: HTMLElement): HTMLElement | null {
+    for (const slot of ['[data-slot="body"]', '[data-slot="footer"]']) {
+        const root = container.querySelector(slot);
+        if (!root) {
+            continue;
+        }
+        for (const candidate of root.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE_SELECTOR)) {
+            if (
+                candidate.getAttribute('tabindex') === '-1' ||
+                candidate.classList.contains('app-button--error') ||
+                candidate.closest('[hidden], [inert], [data-state="closed"]') ||
+                (typeof candidate.checkVisibility === 'function' && !candidate.checkVisibility({ checkVisibilityCSS: true })) ||
+                getComputedStyle(candidate).visibility === 'hidden'
+            ) {
+                continue;
+            }
+            return candidate;
+        }
+    }
+    return null;
+}
+
+function handleOpenAutoFocus(event: Event) {
+    if (event.defaultPrevented || typeof content?.onOpenAutoFocus === 'function') {
+        return;
+    }
+    const container =
+        event.target instanceof HTMLElement ? event.target : event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    if (!container) {
+        return;
+    }
+    event.preventDefault();
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== container && container.contains(active) && !active.closest('.app-modal__close')) {
+        return;
+    }
+    const target = findInitialFocusTarget(container);
+    const isTouch =
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    (target && (!isTouch || !isTextEntryControl(target)) ? target : container).focus({ preventScroll: true });
+}
+
+function handleModalEnter(event: KeyboardEvent) {
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const form = target?.closest('form') ?? null;
+    if (!form) {
+        return;
+    }
+    if (event.isComposing) {
+        event.preventDefault();
+        return;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !target?.matches('[role="radio"], [role="checkbox"]')) {
+        return;
+    }
+    event.preventDefault();
+    const submitter = form.id
+        ? document.querySelector<HTMLButtonElement>(`button[type="submit"][form="${CSS.escape(form.id)}"]`)
+        : form.querySelector<HTMLButtonElement>('button[type="submit"]');
+    if (!submitter || !submitter.disabled) {
+        form.requestSubmit(submitter ?? undefined);
+    }
+}
 </script>
 
 <style scoped>
