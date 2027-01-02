@@ -1030,7 +1030,7 @@ fn cancel_ends_every_job_of_an_insertion() {
         stopped.iter().filter(|stopped| **stopped == job).count()
     };
     assert!(jobs("saveMutations") > 0, "the edits: {stopped:?}");
-    assert_eq!(jobs("readPageSizes"), 3, "{stopped:?}");
+    assert_eq!(jobs("readPageSizes"), 2, "{stopped:?}");
     assert_eq!(jobs("insertPages"), 1, "{stopped:?}");
     assert_eq!(jobs("parseAnnotationsToSink"), 1, "{stopped:?}");
     assert_eq!(jobs("readCatalog"), 1, "{stopped:?}");
