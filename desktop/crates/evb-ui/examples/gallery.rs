@@ -19,7 +19,7 @@ use evb_ui::{
     tokens,
 };
 use gpui::{
-    App, AssetSource, Axis, Context, CursorStyle, Div, Hsla, KeyDownEvent, Pixels, Render,
+    App, AssetSource, Axis, Context, CursorStyle, Div, Hsla, KeyDownEvent, Pixels, Render, Role,
     SharedString, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, svg,
     uniform_list,
 };
@@ -65,7 +65,9 @@ fn states(name: &'static str, states: StateColors, surface: Hsla, theme: Theme) 
     line(name).bg(surface).children(held.map(|(word, held)| {
         let control = div().id((name, held as usize)).px_2();
         let control = control.rounded(px(tokens::CONTROL_RADIUS)).child(word);
-        control.control_states(states, held).keyboard_control(theme)
+        control
+            .control_states(states, held)
+            .keyboard_control(Role::Button, theme)
     }))
 }
 
@@ -200,7 +202,12 @@ impl Gallery {
         line("motion")
             .child(motion::icon("ph:circle-notch", px(16.), theme.text))
             .child(div().w(px(120.)).h(px(6.)).overflow_hidden().child(bar))
-            .child(unfold.keyboard_control(theme).child(caret).on_click(toggle))
+            .child(
+                unfold
+                    .keyboard_control(Role::Button, theme)
+                    .child(caret)
+                    .on_click(toggle),
+            )
             .children(
                 self.open
                     .then(|| motion::expand(body(), "opened", self.height.clone())),

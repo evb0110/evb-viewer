@@ -291,4 +291,70 @@ describe('public release mirror verification', () => {
             String(limit),
         );
     });
+
+    it('verifies a Mac-only release while keeping GitHub latest and mirror stable.json on the common fallback', async () => {
+        const sums = [
+            { name: 'EVB-Viewer-1.2.4-arm64.dmg', sha256: 'a'.repeat(64) },
+            { name: 'evb-viewer-mac-only.json', sha256: 'b'.repeat(64) },
+        ];
+        const makeFetch = (overrides: { latest?: unknown; macRelease?: unknown } = {}): typeof fetch => {
+            const latest = overrides.latest ?? { tag_name: 'v1.2.3', draft: false, prerelease: false, assets: [] };
+            const macRelease = overrides.macRelease ?? {
+                tag_name: 'v1.2.4',
+                draft: false,
+                prerelease: false,
+                assets: [{ name: 'evb-viewer-mac-only.json' }],
+            };
+            return async (url) => {
+                const requestUrl = String(url);
+                if (requestUrl.endsWith('/releases/latest')) {
+                    return response(latest);
+                }
+                if (requestUrl.endsWith('/releases/tags/v1.2.4')) {
+                    return response(macRelease);
+                }
+                if (requestUrl.endsWith('/channels/stable.json')) {
+                    return response({ release: { tag: 'v1.2.3' } });
+                }
+                if (requestUrl.endsWith('/releases/v1.2.4/manifest.json')) {
+                    return response({
+                        release: { tag: 'v1.2.4' },
+                        assets: [...sums, { name: 'SHA256SUMS', sha256: 'c'.repeat(64) }],
+                    });
+                }
+                return response({}, 200);
+            };
+        };
+
+        await expect(verify('v1.2.4', { repository: 'owner/repo', common: 'v1.2.3', sums, fetchFn: makeFetch() })).resolves.toMatchObject({
+            publicRoute: true,
+            tag: 'v1.2.4',
+        });
+        await expect(
+            verify('v1.2.4', {
+                repository: 'owner/repo',
+                common: 'v1.2.3',
+                sums,
+                fetchFn: makeFetch({ latest: { tag_name: 'v1.2.4', draft: false, prerelease: false, assets: [] } }),
+            }),
+        ).rejects.toThrow('expected v1.2.3');
+        await expect(
+            verify('v1.2.4', {
+                repository: 'owner/repo',
+                common: 'v1.2.3',
+                sums,
+                fetchFn: makeFetch({
+                    latest: { tag_name: 'v1.2.3', draft: false, prerelease: false, assets: [{ name: 'evb-viewer-mac-only.json' }] },
+                }),
+            }),
+        ).rejects.toThrow('evb-viewer-mac-only.json');
+        await expect(
+            verify('v1.2.4', {
+                repository: 'owner/repo',
+                common: 'v1.2.3',
+                sums,
+                fetchFn: makeFetch({ macRelease: { tag_name: 'v1.2.4', draft: false, prerelease: false, assets: [] } }),
+            }),
+        ).rejects.toThrow('missing evb-viewer-mac-only.json');
+    });
 });

@@ -960,7 +960,7 @@ impl Viewer {
                 // Respect manual rail scrolling without yanking back once the cooldown ends.
                 self.rail.followed = self.page;
                 self.rail.follow_settle_task = None;
-            } else if !self.wheel.motion(now).moving {
+            } else if previous.is_none() || !self.quiet.moving(now) {
                 let page_idx = self.page.wrapping_sub(1);
                 if page_idx < self.rail.page_count
                     && let Some(next_scroll) = resolve_reveal_scroll_top(
@@ -1838,7 +1838,6 @@ impl Viewer {
                                         div()
                                             .id(("thumb-retry", page))
                                             .debug_selector(move || format!("thumb-retry-{page}"))
-                                            .role(Role::Button)
                                             .aria_label(retry_word.clone())
                                             .absolute()
                                             .bottom(px(retry_bottom))
@@ -1851,7 +1850,7 @@ impl Viewer {
                                             .border_color(theme.error)
                                             .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                             .text_color(theme.error)
-                                            .keyboard_control(theme)
+                                            .keyboard_control(Role::Button, theme)
                                             .keeps_press_keys()
                                             .cursor_default()
                                             .on_mouse_down(
@@ -2923,9 +2922,14 @@ mod tests {
             assert_eq!(viewer.rail.followed, 1);
             assert!(viewer.rail.follow_settle_task.is_none());
 
-            // Simulate active wheel motion during a fast viewport fling to page 20.
-            viewer.wheel.zoom(cx.background_executor().now());
-            assert!(viewer.wheel.motion(cx.background_executor().now()).moving);
+            // Simulate active scroll motion during a fast viewport fling to page 20.
+            let now = cx.background_executor().now();
+            viewer.quiet.observe(now, [0.0, 0.0], 5000.0, 600.0, 600.0);
+            viewer.quiet.scrolled = true;
+            viewer
+                .quiet
+                .observe(now, [0.0, 200.0], 5000.0, 600.0, 600.0);
+            assert!(viewer.quiet.moving(now));
             viewer.page = 20;
             viewer.rested = true;
             viewer.prepare_rail(rail_bounds, 2.0, cx);
@@ -2938,9 +2942,9 @@ mod tests {
                 "deferred auto-follow must schedule a settle wake-up timer"
             );
 
-            // Once wheel motion ends, the next prepare scrolls to page 20 and clears `rested`.
-            viewer.wheel.fence(&mut viewer.scroll);
-            assert!(!viewer.wheel.motion(cx.background_executor().now()).moving);
+            // Once motion ends, the next prepare scrolls to page 20 and clears `rested`.
+            viewer.clear_quiet();
+            assert!(!viewer.quiet.moving(now));
             viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert_eq!(viewer.rail.followed, 20);
             assert!(viewer.rail.follow_settle_task.is_none());

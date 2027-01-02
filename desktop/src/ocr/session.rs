@@ -675,6 +675,10 @@ pub fn outcome(outcome: &Outcome, strings: &Strings, unsaved: bool) -> (String, 
                 crate::shell::catalog::file_key(code.strip_prefix("adopt:").unwrap_or(code))
             {
                 key
+            } else if code == "check:source-unreadable" {
+                "errors.ocr.checkSource"
+            } else if code.starts_with("check:") {
+                "errors.ocr.checkCopy"
             } else if code == "start" {
                 "errors.ocr.start"
             } else {
