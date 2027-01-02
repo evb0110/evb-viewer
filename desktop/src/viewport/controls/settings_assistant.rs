@@ -3713,48 +3713,16 @@ mod tests {
         click("settings-provider-row-codex", cx);
 
         click("icon-button:settings-provider-accent", cx);
-        click("settings-accent-swatch-5", cx);
-        assert_eq!(rig.record("codex")["accentColor"], "#7c3aed");
-        click("icon-button:settings-provider-accent", cx);
-        click("settings-provider-accent-clear", cx);
-        assert!(rig.record("codex")["accentColor"].is_null());
-    }
-
-    #[gpui::test]
-    fn the_model_filter_clears_and_accent_colours_have_names(cx: &mut TestAppContext) {
-        let (rig, mut cx) = setup_host(cx);
-        let cx = &mut cx;
-        cx.update(|_, cx| {
-            let models = (0..9).map(|n| Model {
-                id: format!("model-{n}"),
-                label: format!("Model {n}"),
-                ..Model::default()
-            });
-            let ready = Catalog::Ready(models.collect());
-            let assistant = cx.global_mut::<Assistant>();
-            assistant.catalogs.insert("codex".into(), ready);
-        });
-        let filter = rig.state(cx).read_with(cx, |s, _| s.model_filter.clone());
-        for clear in [None, Some("settings-assistant-models-filter-clear")] {
-            click("settings-assistant-models-filter", cx);
-            cx.simulate_input("Model 3");
-            assert_eq!(
-                filter.read_with(cx, |f, cx| f.text(cx).to_owned()),
-                "Model 3"
-            );
-            match clear {
-                Some(button) => click(button, cx),
-                None => cx.simulate_keystrokes("escape"),
-            }
-            assert_eq!(filter.read_with(cx, |f, cx| f.text(cx).to_owned()), "");
-        }
-
-        click("icon-button:settings-provider-accent", cx);
         assert!(
             names("Button", cx)
                 .iter()
                 .all(|name| !name.starts_with('#'))
         );
+        click("settings-accent-swatch-5", cx);
+        assert_eq!(rig.record("codex")["accentColor"], "#7c3aed");
+        click("icon-button:settings-provider-accent", cx);
+        click("settings-provider-accent-clear", cx);
+        assert!(rig.record("codex")["accentColor"].is_null());
     }
 
     #[gpui::test]
@@ -3877,6 +3845,32 @@ mod tests {
         let state = rig.state(cx);
         state.update(cx, |s, cx| s.remove_model("gpt-6-custom", cx));
         assert!(rig.record("codex")["customModels"].is_null());
+
+        // A long list has a filter: Escape and the clear button empty it.
+        cx.update(|_, cx| {
+            let models = (0..9).map(|n| Model {
+                id: format!("model-{n}"),
+                label: format!("Model {n}"),
+                ..Model::default()
+            });
+            let ready = Catalog::Ready(models.collect());
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.catalogs.insert("codex".into(), ready);
+        });
+        let filter = state.read_with(cx, |s, _| s.model_filter.clone());
+        for clear in [None, Some("settings-assistant-models-filter-clear")] {
+            scroll_to_end(&rig, cx);
+            click("settings-assistant-models-filter", cx);
+            cx.simulate_input("Model 3");
+            let typed = filter.read_with(cx, |f, cx| f.text(cx).to_owned());
+            assert_eq!(typed, "Model 3");
+            scroll_to_end(&rig, cx);
+            match clear {
+                Some(button) => click(button, cx),
+                None => cx.simulate_keystrokes("escape"),
+            }
+            assert_eq!(filter.read_with(cx, |f, cx| f.text(cx).to_owned()), "");
+        }
     }
 
     #[gpui::test]
