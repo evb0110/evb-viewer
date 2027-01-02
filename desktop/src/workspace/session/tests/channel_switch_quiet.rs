@@ -421,6 +421,21 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     }
     assert_eq!(quiet(3., cx), [Command::Install; 2]);
 
+    // A restart that could not keep everything says why until it is tried again a minute later.
+    ready("0.2.6", Origin::Auto, cx);
+    assert_eq!(quiet(3., cx), [Command::Install]);
+    cx.update(|cx| {
+        let version = "0.2.6".into();
+        test_support::set_state(StateSummary::Ready { version }, cx);
+        test_support::hold("updates.waitsForSave", cx);
+    });
+    cx.run_until_parked();
+    for _ in 0..59 {
+        assert_eq!(quiet(3., cx).len(), 1, "not at once");
+        says("updates.waitsForSave", cx);
+    }
+    assert_eq!(quiet(3., cx), [Command::Install; 2]);
+
     let working = |on, cx: &mut gpui::TestAppContext| {
         shared.update(cx, |doc, _| {
             doc.ocr.status = if on {

@@ -1681,21 +1681,7 @@ fn handle_event(
                 && ReleaseTag::parse_version(&version) > owner.attempted
             {
                 owner.notice = Notice::Off;
-                let wait = cx.spawn(async move |cx| {
-                    // A restart that could not keep everything, or got no answer from the server,
-                    // is asked for again after five minutes. What it waits for is told meanwhile.
-                    const PAUSE: u32 = 5 * 60;
-                    let mut pause = 0;
-                    loop {
-                        let asked = cx.update(|cx| restart_when_quiet(pause == 0, cx));
-                        pause = if asked {
-                            PAUSE
-                        } else {
-                            pause.saturating_sub(1)
-                        };
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                    }
-                });
+                let wait = wait_for_quiet(Duration::ZERO, cx);
                 cx.global_mut::<Owner>().waiting = Some(wait);
             }
         }
@@ -2201,6 +2187,37 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
         && super::pending(cx) == 0
 }
 
+/// Looks for the moment to restart each second, the first time after `delay`.
+fn wait_for_quiet(delay: Duration, cx: &mut App) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        // A restart that got no answer from the server is asked for again after five minutes.
+        // What it waits for is told meanwhile.
+        const PAUSE: u32 = 5 * 60;
+        let mut pause = 0;
+        loop {
+            let asked = cx.update(|cx| restart_when_quiet(pause == 0, cx));
+            pause = if asked {
+                PAUSE
+            } else {
+                pause.saturating_sub(1)
+            };
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+        }
+    })
+}
+
+/// An automatic restart could not keep everything. It says why for a minute, then tries again.
+fn wait_after_hold(reason: Option<&'static str>, cx: &mut App) {
+    let wait = wait_for_quiet(Duration::from_secs(60), cx);
+    let owner = cx.global_mut::<Owner>();
+    owner.waiting = Some(wait);
+    owner.waits_for = reason;
+    if owner.notice == Notice::Off {
+        owner.notice = Notice::Pending;
+    }
+}
+
 /// Restarts for a ready update at the first quiet moment in which nothing would be lost, and until
 /// then says what it waits for. Returns whether it asked for the restart, which it does only if it `may`.
 fn restart_when_quiet(may: bool, cx: &mut App) -> bool {
@@ -2281,11 +2298,7 @@ fn finish_preservation(
             if !automatic {
                 session::present_restart_held(cx);
             } else {
-                let owner = cx.global_mut::<Owner>();
-                owner.waits_for = result.err();
-                if owner.notice == Notice::Off {
-                    owner.notice = Notice::Pending;
-                }
+                wait_after_hold(result.err(), cx);
             }
         }
         InstallStep::Recheck(job) => {
@@ -2505,6 +2518,11 @@ pub(crate) mod test_support {
             mock.idle = Some(seconds);
         }
         owner.attempted = ReleaseTag::parse_version(tried);
+    }
+
+    pub(crate) fn hold(reason: &'static str, cx: &mut App) {
+        wait_after_hold(Some(reason), cx);
+        cx.refresh_windows();
     }
 
     pub(crate) fn background(cx: &mut App) -> Option<bool> {
