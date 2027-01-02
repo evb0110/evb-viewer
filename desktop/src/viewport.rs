@@ -3572,14 +3572,12 @@ impl Viewer {
 
     /// A turn made by scrolling arrives at the near edge of the next row.
     fn step_to_edge(&mut self, forward: bool) {
-        let (page, top) = (self.page, self.scroll.top);
         self.step_row(forward);
         if !forward {
             let geometry = self.layout(self.viewport, self.scale_factor);
             self.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.0);
             self.last_scroll = self.scroll;
         }
-        self.quiet.scrolled |= self.page != page || (self.scroll.top - top).abs() > 0.5;
     }
 
     /// The height of the row shown in single-page mode, at its own zoom.
@@ -3678,6 +3676,7 @@ impl Viewer {
     }
 
     fn scroll_by(&mut self, dx: f64, dy: f64) {
+        self.last_input = Instant::now();
         self.wheel.fence(&mut self.scroll);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
@@ -3714,6 +3713,7 @@ impl Viewer {
         // Chromium's step for the same key.
         let screen = (height * 0.875).max(height - 40.0);
         self.scroll_by(0.0, if forward { screen } else { -screen });
+        self.quiet.scrolled = false;
     }
 
     fn cancel_pending_zoom_for_scroll(&mut self) {
@@ -3762,6 +3762,7 @@ impl Viewer {
                 if let Some((_, Some(notches))) = wheel {
                     self.wheel.notch(notches);
                 }
+                self.quiet.scrolled |= wheel.is_some() || self.drag.is_some();
                 // More travel than one row steps several at once.
                 loop {
                     let Some((_, notches)) = wheel else {
@@ -5229,10 +5230,7 @@ impl Viewer {
                 (false, false) => self.ledger.policy().thumbnail_in_flight.max(1),
             },
             rows_first: resizing,
-            idle: (self.rested && !self.quiet.moving(now)).then(|| {
-                let i = self.last_input.elapsed();
-                self.quiet.moved.map_or(i, |t| i.min(now.duration_since(t)))
-            }),
+            idle: (self.rested && !self.quiet.moving(now)).then(|| self.last_input.elapsed()),
         }
     }
 
@@ -7098,7 +7096,7 @@ impl Render for Viewer {
                         for mut notice in notices {
                             notice.paint(window, cx);
                         }
-                        let quiet = strip.is_some();
+                        let quiet = strip.is_some() || entity.read(cx).quiet.on;
                         if let Some(mut strip) = strip {
                             strip.paint(window, cx);
                         }

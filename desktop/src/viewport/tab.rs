@@ -43,7 +43,6 @@ use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
-    time::Instant,
 };
 
 /// Stable's sidebar dock threshold (`WorkspaceDocumentSidebar.vue` / C6):

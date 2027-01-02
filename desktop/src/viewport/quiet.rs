@@ -2898,12 +2898,13 @@ mod tests {
     fn no_tidying_while_moving_and_once_after_stillness(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("step1-tidy", cx);
         let mut generation = 1000;
-        let (p25, evicted) = view.update(cx, |viewer, cx| {
+        let (p25, rot90) = view.update(cx, |viewer, cx| {
             let doc = viewer.document.as_mut().unwrap();
             doc.tiles.close(&mut viewer.ledger);
             doc.tiles.frame_painted(&mut viewer.ledger);
             doc.tiles.frame_painted(&mut viewer.ledger);
             viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            viewer.scale_factor = 1.0;
             book(viewer, 30, &mut generation, cx);
             // Warm far page 25 at 1.0x (for KeepNear) and page 1 rotated 90° (for retire_other_scales).
             viewer.jump(25);
@@ -2914,6 +2915,7 @@ mod tests {
             viewer.jump(1);
             next(viewer, cx);
             deliver_tiles(viewer, &mut generation);
+            let rot90 = viewer.planned[0].clone();
             viewer.rotation = 0;
             viewer.jump(1);
             viewer.clear_page_turn_hold();
@@ -2924,7 +2926,7 @@ mod tests {
             let key = viewer.planned[0].clone();
             let doc = viewer.document.as_mut().unwrap();
             doc.rotated_stand_ins.insert((key, 90), img);
-            (p25, doc.tiles.counts.evicted)
+            (p25, rot90)
         });
         let paint = |cx: &mut VisualTestContext, gen_id: &mut u64| {
             cx.update(|window, cx| {
@@ -2954,7 +2956,7 @@ mod tests {
                 let doc = viewer.document.as_ref().unwrap();
                 assert!(viewer.rested);
                 assert!(!doc.rotated_stand_ins.is_empty());
-                assert_eq!(doc.tiles.counts.evicted, evicted);
+                assert!(doc.tiles.image(&rot90).is_some());
                 assert!(viewer.release_task.is_none());
             });
         }
@@ -2965,7 +2967,7 @@ mod tests {
             let viewer = view.read(cx);
             let doc = viewer.document.as_ref().unwrap();
             assert!(!doc.rotated_stand_ins.is_empty());
-            assert_eq!(doc.tiles.counts.evicted, evicted);
+            assert!(doc.tiles.image(&rot90).is_some());
             assert!(viewer.release_task.is_none());
         });
         // Past 1 s stillness: tidying runs once (other scales, rotated stand-ins, 2 s KeepNear armed).
@@ -2975,7 +2977,7 @@ mod tests {
             let viewer = view.read(cx);
             let doc = viewer.document.as_ref().unwrap();
             assert!(doc.rotated_stand_ins.is_empty());
-            assert!(doc.tiles.counts.evicted > evicted);
+            assert!(doc.tiles.image(&rot90).is_none());
             assert!(doc.tiles.image(&p25).is_some());
             assert!(viewer.tidy_task.is_none());
             assert!(viewer.release_task.is_some());
@@ -3066,6 +3068,111 @@ mod tests {
             viewer.zoom_to(super::super::Zoom::Manual(1.5), viewer.centre())
         });
         assert!(tick(&view, 0.0, cx).strip.is_none());
+        // Space and a scrollbar track click in continuous view with the next page missing
+        // are steps, not motion: no card and !quiet.on.
+        view.update(cx, |viewer, cx| {
+            viewer.jump(2);
+            next(viewer, cx);
+            viewer.scroll_screen(true);
+        });
+        let space = tick(&view, 0.0, cx);
+        assert!(space.strip.is_none() && !cx.read(|cx| view.read(cx).quiet.on));
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = super::super::Zoom::Manual(0.5);
+            viewer.jump(2);
+            next(viewer, cx);
+            let bar = viewer.scrollbar(gpui::Axis::Vertical).unwrap();
+            let below = point(bar.track().center().x, bar.track().bottom() - px(4.0));
+            assert!(viewer.scrollbar_down(below));
+        });
+        let track = tick(&view, 0.0, cx);
+        assert!(track.strip.is_none() && !cx.read(|cx| view.read(cx).quiet.on));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn short_fast_swipe_at_404_percent_clears_quiet_through_real_window(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("step1-window-quiet", cx);
+        let mut generation = 1000;
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            book(viewer, 30, &mut generation, cx);
+            viewer.zoom = super::super::Zoom::Manual(4.04);
+            viewer.jump(1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            for _ in 0..8 {
+                deliver_tiles(viewer, &mut generation);
+                if viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&viewer.planned)
+                {
+                    break;
+                }
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for _ in 0..10 {
+            if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                break;
+            }
+            cx.run_until_parked();
+        }
+        // Short fast swipe at 404 % (900 px < row ~3200 px): quiet.on latches with no card.
+        cx.executor().advance_clock(TICK);
+        view.update(cx, |viewer, cx| {
+            wheel(viewer, 900.0, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.read(|cx| {
+            let v = view.read(cx);
+            v.quiet.on && v.quiet.card.is_none()
+        }));
+        // Tiles arrive and paint sharp so rested turns true while quiet.on is still latched.
+        view.update(cx, |viewer, cx| {
+            for _ in 0..8 {
+                deliver_tiles(viewer, &mut generation);
+                if viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&viewer.planned)
+                {
+                    break;
+                }
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // Drain any animation frame queued while tiles were still missing (clock unchanged).
+        let _ = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| {
+            let v = view.read(cx);
+            v.rested && !v.busy() && v.quiet.on && v.quiet.card.is_none()
+        }));
+        // Without any further input or forced draw, requested animation frames clear quiet.on.
+        for _ in 0..40 {
+            cx.executor().advance_clock(TICK);
+            let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            if asked == 0 {
+                break;
+            }
+        }
+        assert!(!cx.read(|cx| view.read(cx).quiet.on));
         let _ = std::fs::remove_dir_all(dir);
     }
 

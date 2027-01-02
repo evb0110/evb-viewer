@@ -2925,6 +2925,7 @@ mod tests {
 
             // Simulate active scroll motion during a fast viewport fling to page 20.
             let now = cx.background_executor().now();
+            viewer.quiet.observe(now, [0.0, 0.0], 5000.0, 600.0, 600.0);
             viewer.quiet.scrolled = true;
             viewer
                 .quiet

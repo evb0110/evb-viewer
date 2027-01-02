@@ -56,6 +56,7 @@ impl Viewer {
         // Between the foot of one row and the head of the next, the nearer wins.
         let gap = geometry.viewport_height / geometry.content_height.max(1.0);
         let row = ((at + gap / 2.0).floor().max(0.0) as usize).min(rows.saturating_sub(1));
+        self.last_input = std::time::Instant::now();
         self.wheel.fence(&mut self.scroll);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
@@ -140,10 +141,13 @@ impl Viewer {
                 }
                 self.drag = Some(Drag::Thumb(axis, grip));
             }
-            Press::Page(to) => match axis {
-                Axis::Vertical => self.scroll_bar_to(to, bar.offset()),
-                Axis::Horizontal => self.scroll_by(to - bar.offset(), 0.),
-            },
+            Press::Page(to) => {
+                match axis {
+                    Axis::Vertical => self.scroll_bar_to(to, bar.offset()),
+                    Axis::Horizontal => self.scroll_by(to - bar.offset(), 0.),
+                }
+                self.quiet.scrolled = false;
+            }
         }
         true
     }
