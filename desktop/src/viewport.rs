@@ -4337,6 +4337,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Frame {
         let prepare_started = Instant::now();
+        #[cfg(test)]
         if let Some(d) = &self.document {
             eprintln!(
                 "TRACE frame doc {} needs_plan {} released {} rested {} missing {} base_plan {:?} in_flight {:?} idle {:?} {}",
@@ -7841,6 +7842,7 @@ impl Viewer {
 
     /// Another frame is needed to drain retired tiles or log a rest.
     fn busy(&self) -> bool {
+        #[cfg(test)]
         if let Some(d) = &self.document {
             eprintln!(
                 "TRACE busy? closing {} draining {} needs_plan {} released+missing {} at_rest_unrested {}",
