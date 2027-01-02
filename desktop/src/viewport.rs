@@ -6134,14 +6134,6 @@ impl Viewer {
         let Some(document) = &self.document else {
             return;
         };
-        // Let tiles share a DjVu decode, then shed excess RGB at rest even without a trace.
-        if let Source::Djvu(view) = &document.source
-            && view.counters.retained_bytes > 40 << 20
-            && let Err(error) = document.session.release()
-        {
-            self.fault(&error.to_string(), cx);
-            return;
-        }
         if self.log.is_some() {
             let line = self.rest_record(document, window, cx);
             self.record(line);
