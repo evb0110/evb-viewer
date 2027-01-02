@@ -1128,4 +1128,31 @@ describe('createPdfTextLayer', () => {
             metricsSpy.mockRestore();
         }
     });
+
+    it('renders only one copy of a coincident overprinted text layer', async () => {
+        const container = document.createElement('div');
+        const line = 'This layer is drawn twice at the same origin so that search sees it once. '.repeat(3).trimEnd();
+        const item = () => ({
+            str: line,
+            dir: 'ltr',
+            transform: [6, 0, 0, 6, 20, 700],
+            width: 571.56,
+            height: 6,
+            fontName: 'f1',
+            hasEOL: false,
+        });
+        const layer = createPdfTextLayer({
+            textContentSource: {
+                items: [item(), item()],
+                styles: { f1: { fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2, vertical: false } },
+                lang: null,
+            },
+            container,
+            viewport: createViewport({ viewBox: [0, 0, 612, 792], scale: 1 }),
+        });
+        await layer.render();
+        expect(layer.textDivs).toHaveLength(1);
+        expect(container.textContent).toBe(line);
+        layer.cancel();
+    });
 });

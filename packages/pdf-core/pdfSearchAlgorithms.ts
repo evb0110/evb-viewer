@@ -45,6 +45,7 @@ export interface ISearchablePageTextSerializer {
     };
     readonly rawLength: number;
     finishRaw(): string;
+    finishJoined(): string;
     finishNormalized(): string;
 }
 
@@ -110,6 +111,9 @@ export function createSearchablePageTextSerializer(): ISearchablePageTextSeriali
         },
         finishRaw() {
             return flush();
+        },
+        finishJoined() {
+            return joinSearchLineHyphenation(flush());
         },
         finishNormalized() {
             return normalizeSearchablePageText(flush());

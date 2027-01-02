@@ -9,6 +9,7 @@ import { getPdfPageViewBox, type IPdfPageViewBox } from '@pdf-core/pdfTextGeomet
 import { createPdfTextItemWordBoxBuilder } from '@pdf-core/pdfTextItemWordBoxes';
 import {
     createPositionedPdfGlyphMerger,
+    findCoincidentLayerEndIndex,
     pdfTextItemIntersectsBox,
     restorePdfRtlItemTexts,
     type IPositionedPdfTextItem,
@@ -936,7 +937,7 @@ function createBoundedVisibleSearchAccumulator(): IBoundedVisibleSearchAccumulat
         finish() {
             flush(true);
             return {
-                text: serializer.finishNormalized(),
+                text: serializer.finishJoined(),
                 hasVerticalText,
             };
         },
@@ -983,6 +984,8 @@ async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IR
     let accumulatedBytes = 0;
 
     const mergedStyles: Record<string, IPdfRawTextStyle> = {};
+    let coincidentEndIndex: number | null = null;
+    const isVisibleItem = (item: IPdfRawTextItem) => visibleSearchItemIntersects(item, visibleBox, mergedStyles);
     const consumed = await consumePdfPageText<TPdfPageTextResult>(page, PDF_SELECTABLE_TEXT_OPTIONS, {
         signal,
         yieldControl,
@@ -991,15 +994,17 @@ async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IR
             if (content.styles) {
                 Object.assign(mergedStyles, content.styles);
             }
+            coincidentEndIndex = findCoincidentLayerEndIndex(content.items, isVisibleItem);
             return undefined;
         },
         onItemRange(items, start, end) {
-            for (let index = start; index < end; index += 1) {
+            const stop = coincidentEndIndex === null ? end : Math.min(end, coincidentEndIndex);
+            for (let index = start; index < stop; index += 1) {
                 const item = items[index]!;
                 if (!isTextItem(item)) {
                     continue;
                 }
-                if (!visibleSearchItemIntersects(item, visibleBox, mergedStyles)) {
+                if (!isVisibleItem(item)) {
                     if (item.hasEOL) {
                         accumulator.carryRejectedLineBreak();
                         wordBoxBuilder?.carryRejectedLineBreak();
