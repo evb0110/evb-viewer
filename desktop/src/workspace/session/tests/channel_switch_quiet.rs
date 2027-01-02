@@ -317,20 +317,63 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     ready("0.2.6", Origin::Auto, cx);
     says("updates.waitsForSave", cx);
     assert!(quiet(900., cx).is_empty());
-    // Undo lives in memory: it holds while the reader works here, then no longer.
+    // The steps of Undo merely stand there: they hold nothing.
     shared.update(cx, |doc, _| assert!(doc.edits.as_mut().unwrap().undo()));
     assert!(!cx.read(unsaved));
-    assert!(quiet(0., cx).is_empty());
-    says("updates.waitsForPause", cx);
-    for _ in 0..599 {
-        assert!(
-            quiet(3., cx).is_empty(),
-            "within ten minutes of the last input"
-        );
+    assert!(quiet(2.9, cx).is_empty(), "the reader is still at it");
+    assert_eq!(quiet(3., cx), [Command::Install]);
+    shared.update(cx, |doc, _| doc.edits = None);
+
+    // A search holds for a minute after its last letter, whatever else the reader does meanwhile.
+    for front in [true, false] {
+        ready("0.2.6", Origin::Auto, cx);
+        view.update(|window, cx| {
+            window.activate_window();
+            viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        view.simulate_input("lease");
+        assert!(quiet(3., cx).is_empty());
+        says("updates.waitsForPause", cx);
+        if front {
+            cx.executor().advance_clock(Duration::from_secs(50));
+            cx.run_until_parked();
+            assert!(quiet(0., cx).is_empty());
+            cx.executor().advance_clock(Duration::from_secs(10));
+        } else {
+            view.deactivate_window();
+        }
+        assert_eq!(quiet(3., cx), [Command::Install], "in front: {front}");
     }
+    // The last letter above is a minute ago now. Text that the app puts into the field is not typing.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    ready("0.2.6", Origin::Auto, cx);
+    view.update(|window, cx| {
+        window.activate_window();
+        let field = viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
+        field.update(cx, |f, cx| f.set_text("rent", window, cx));
+    });
     assert_eq!(quiet(3., cx), [Command::Install]);
 
-    shared.update(cx, |doc, _| doc.edits = None);
+    // An open protected PDF would ask for its password again.
+    shared.update(cx, |doc, _| doc.protected = true);
+    for front in [true, false] {
+        view.update(|window, _| window.activate_window());
+        ready("0.2.6", Origin::Auto, cx);
+        assert!(quiet(59., cx).is_empty());
+        says("updates.waitsForPause", cx);
+        if !front {
+            view.deactivate_window();
+        }
+        let idle = if front { 60. } else { 3. };
+        assert_eq!(
+            quiet(idle, cx),
+            [Command::Install],
+            "protected, in front: {front}"
+        );
+    }
+    shared.update(cx, |doc, _| doc.protected = false);
+
     for origin in [Origin::Auto, Origin::Manual] {
         for background in [false, true] {
             view.update(|window, _| window.activate_window());
@@ -368,19 +411,35 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     working(false, cx);
     assert_eq!(quiet(3., cx), [Command::Install]);
 
-    // Full screen may be a presentation. Behind another app it is none.
+    // Full screen may be a presentation, which goes on behind another window or app.
     view.update(|window, _| window.toggle_fullscreen());
     ready("0.2.6", Origin::Auto, cx);
     says("updates.waitsForFullscreen", cx);
     assert!(quiet(900., cx).is_empty());
-    view.deactivate_window();
-    assert!(quiet(0., cx).is_empty());
-    says("updates.waitsForPause", cx);
-    view.update(|window, _| {
-        window.activate_window();
-        window.toggle_fullscreen();
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
     });
+    cx.run_until_parked();
+    let other = cx
+        .read(workspaces)
+        .into_iter()
+        .find(|w| *w != handle)
+        .unwrap();
+    other
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(quiet(900., cx).is_empty());
+    other
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    view.deactivate_window();
+    cx.run_until_parked();
+    assert!(quiet(900., cx).is_empty());
+    view.update(|window, _| window.toggle_fullscreen());
     assert_eq!(quiet(3., cx), [Command::Install]);
+    view.update(|window, _| window.activate_window());
 
     // Later keeps the notice away, not the restart.
     shared.update(cx, |doc, _| doc.protected = true);

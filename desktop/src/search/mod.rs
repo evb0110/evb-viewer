@@ -406,7 +406,6 @@ impl Pool {
         let index = Index {
             source,
             revision: format!("text-11:rev:{revision}"),
-            scratch: Scratch::create()?,
             engine,
         };
         thread::Builder::new()
@@ -486,7 +485,6 @@ struct Work {
 struct Index {
     source: Source,
     revision: String,
-    scratch: Scratch,
     engine: PathBuf,
 }
 
@@ -630,6 +628,7 @@ impl Index {
     }
 
     fn run(self, inbox: mpsc::Receiver<Work>) {
+        let mut scratch: Option<Scratch> = None;
         let mut index: Option<(PathBuf, bool)> = None;
         for work in inbox {
             let worker = Worker {
@@ -667,7 +666,7 @@ impl Index {
                         results: Vec::new(),
                         finished: false,
                     });
-                match worker.build(&mut follow) {
+                match worker.build(&mut scratch, &mut follow) {
                     Ok(built) => index = Some(built),
                     Err(error) => {
                         if let Some(request) = &work.request
@@ -825,9 +824,16 @@ impl Worker<'_> {
     }
 
     /// The index, and whether no page of the document has text.
-    fn build(&self, follow: &mut Option<Follow>) -> Result<(PathBuf, bool), Error> {
+    fn build(
+        &self,
+        scratch: &mut Option<Scratch>,
+        follow: &mut Option<Follow>,
+    ) -> Result<(PathBuf, bool), Error> {
         self.index.check_source()?;
-        let folder = self.index.scratch.path();
+        let folder = match scratch {
+            Some(dir) => dir.path(),
+            None => scratch.insert(Scratch::create()?).path(),
+        };
         if !folder.is_dir() {
             let mut builder = fs::DirBuilder::new();
             builder.recursive(true);
@@ -876,7 +882,7 @@ impl Worker<'_> {
         let output = result
             .output
             .ok_or_else(|| Error::new("protocol", "the index job wrote no index"))?;
-        let index = self.index.scratch.path().join("index");
+        let index = folder.join("index");
         fs::rename(output, &index)?;
         fs::remove_file(&records)?;
         Ok((index, wordless))
