@@ -106,10 +106,12 @@ pub(super) fn select(chosen: &mut Selection<usize>, pages: impl IntoIterator<Ite
 /// The same pages after a change of the bytes: each where `map` put it. A page the change removed
 /// leaves the selection (Electron's `remapSelectedPages`).
 pub(super) fn follow(chosen: &mut Selection<usize>, map: &PageMap) {
+    let pages = chosen.iter().map(|page| *page as u32).collect();
     chosen.retarget(|page| {
         let page = u32::try_from(page.checked_sub(1)?).ok()?;
-        map.map(page).map(|page| page as usize + 1)
+        map.shown_on(page).map(|page| page as usize + 1)
     });
+    chosen.set(map.follow(&pages).into_iter().map(|page| page as usize));
 }
 
 /// The pages a page command acts on, zero-based, and the generation of the document's bytes this view
@@ -1332,6 +1334,15 @@ mod tests {
         assert_eq!(*selection, BTreeSet::from([4, 5]), "Redo");
         follow(&mut selection, &PageMap::insert(5, 0, 2).unwrap());
         assert_eq!(*selection, BTreeSet::from([6, 7]));
+        let split = PageMap::split(7, &[5]).unwrap();
+        follow(&mut selection, &split);
+        assert_eq!(*selection, BTreeSet::from([6, 7, 8]), "both halves");
+        select(&mut selection, [7]);
+        follow(&mut selection, &split.invert());
+        assert_eq!(*selection, BTreeSet::from([6]), "Undo from the second half");
+        assert_eq!(selection.anchor, Some(6));
+        select(&mut selection, [6, 7]);
+        selection.move_to(Some(7));
         follow(&mut selection, &PageMap::delete(7, &[5]).unwrap());
         assert_eq!(
             *selection,
