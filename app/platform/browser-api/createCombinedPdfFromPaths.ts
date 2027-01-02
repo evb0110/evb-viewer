@@ -80,7 +80,7 @@ export async function createCombinedPdfFromPaths(
                 return undefined;
             },
             // Unsaved, the PDF is kept and offered after a crash until a working copy has it.
-            { combineScratch: true },
+            { combineScratch: true, ...(output.unsaved === false ? { imported: true } : {}) },
         );
         if (losses) {
             progressOptions?.onLosses?.(losses);

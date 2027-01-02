@@ -106,6 +106,22 @@ describe('browser image combine into a stored document', () => {
             { processed: 1, total: 3, percent: (1 / 3) * 95 },
             { processed: 3, total: 3, percent: 95 },
         ]);
+
+        await createCombinedPdfFromPaths(['browser://documents/b/scan-1.jpg'], undefined, {
+            fileName: 'scan-1.pdf',
+            kind: 'source',
+            retention: 'durable',
+            unsaved: false,
+        });
+        expect(storeMock.rewrite).toHaveBeenLastCalledWith(
+            'browser://documents/created-2/scan-1.pdf',
+            'token-of-browser://documents/created-2/scan-1.pdf',
+            expect.any(Function),
+            {
+                combineScratch: true,
+                imported: true,
+            },
+        );
     });
 
     it('writes buffered PDF bytes when the document store has no OPFS scratch stage', async () => {
