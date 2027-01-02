@@ -2894,6 +2894,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Eight views on and eight back in one motion, as fast as their tiles come.
+    #[gpui::test]
+    fn a_motion_back_to_its_start_finds_that_view_whole(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("rested-view", cx);
+        let mut generation = 1000;
+        let draw = |viewer: &mut Viewer, generation: &mut u64, cx: &mut Context<Viewer>| {
+            next(viewer, cx);
+            deliver_tiles(viewer, generation);
+            let doc = viewer.document.as_mut().unwrap();
+            for key in &viewer.planned {
+                doc.tiles.painted(key, &mut viewer.ledger);
+            }
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            next(viewer, cx);
+        };
+        let (began, height) = view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(36 << 30)).join();
+            book(viewer, 30, &mut generation, cx);
+            viewer.zoom = super::super::Zoom::Manual(4.04);
+            viewer.jump(3);
+            draw(viewer, &mut generation, cx);
+            (viewer.planned.clone(), viewer.viewport.1)
+        });
+        for way in [[1.0; 8], [-1.0; 8]].concat() {
+            view.update(cx, |viewer, cx| draw(viewer, &mut generation, cx));
+            cx.executor().advance_clock(Duration::from_millis(100));
+            view.update(cx, |viewer, cx| {
+                viewer.scroll_by(0.0, way * height);
+                next(viewer, cx);
+            });
+        }
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.planned, began);
+            assert!(viewer.document.as_ref().unwrap().tiles.all_ready(&began));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn no_tidying_while_moving_and_once_after_stillness(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("step1-tidy", cx);
