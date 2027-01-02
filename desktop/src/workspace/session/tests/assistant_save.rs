@@ -14,7 +14,11 @@ use crate::{
 };
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{TestAppContext, VisualTestContext};
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::Duration,
+};
 
 const PAGE: crate::layout::PageBox = crate::layout::PageBox {
     view_box: [0., 0., 612., 792.],
@@ -44,16 +48,16 @@ struct Call {
     answer: mpsc::Receiver<Answer>,
 }
 
-fn make_inert_seed(path: &PathBuf, cx: &mut App) -> (Entity<SharedDocument>, Seed) {
+fn make_inert_seed(path: &Path, cx: &mut App) -> (Entity<SharedDocument>, Seed) {
     let opened = cx
         .global::<Session>()
         .readers
-        .inert_pdf_pages(path.clone(), vec![PAGE; 3]);
+        .inert_pdf_pages(path.to_path_buf(), vec![PAGE; 3]);
     let revision = crate::engine::file_revision(path).unwrap();
-    let mut edits = PilotEdit::new(path.clone(), None);
+    let mut edits = PilotEdit::new(path.to_path_buf(), None);
     edits.set_fake_publish_for_test();
     edits.import(vec![], &revision).unwrap();
-    let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+    let shared = cx.new(|cx| SharedDocument::new(path.to_path_buf(), revision, Some(edits), cx));
     let mut seed = Seed::opened(Ok(opened));
     seed.tab.shared = Some(shared.clone());
     (shared, seed)
