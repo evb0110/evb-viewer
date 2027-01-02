@@ -835,7 +835,7 @@ impl Viewer {
         let mut strip = div()
             .id("whiteboard-add-page")
             .debug_selector(|| "whiteboard-add-page".into())
-            .role(Role::Button)
+            .keyboard_control_when(Role::Button, enabled, theme)
             .aria_label(label.clone())
             .size_full()
             .overflow_hidden()
@@ -850,9 +850,7 @@ impl Viewer {
             .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_SM))
             .text_color(theme.muted)
             .bg(theme.canvas)
-            .when(enabled, |el| {
-                el.keyboard_control(theme).control_states(theme.bar, false)
-            })
+            .when(enabled, |el| el.control_states(theme.bar, false))
             .when(!enabled, |el| {
                 el.opacity(0.45)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())

@@ -262,7 +262,7 @@ impl Viewer {
         let mut folder_btn = div()
             .id("status-show-in-folder")
             .debug_selector(|| "status-show-in-folder".into())
-            .role(Role::Button)
+            .keyboard_control_when(Role::Button, can_show_in_folder, theme)
             .aria_label(SharedString::from(show_in_folder_label.clone()))
             .flex_none()
             .flex()
@@ -286,7 +286,6 @@ impl Viewer {
             ));
         if let Some(path) = file_path.clone().filter(|p| p.is_absolute()) {
             folder_btn = folder_btn
-                .keyboard_control(theme)
                 .control_states(theme.bar.lifting(theme.text), false)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, _, cx| {
@@ -362,10 +361,11 @@ impl Viewer {
         let tint = save_dot_tint(save.dot, theme);
         let (icon_name, label, aria_label, tooltip) =
             status_save_copy(save.dot, save.failure, &strings);
+        let live = save.dot != SaveDotState::Idle && (save.enabled || save.working);
         let mut save_btn = div()
             .id("status-save-state")
             .debug_selector(|| "status-save-state".into())
-            .role(Role::Button)
+            .keyboard_control_when(Role::Button, live, theme)
             .aria_label(SharedString::from(aria_label))
             .flex_none()
             .flex()
@@ -391,14 +391,13 @@ impl Viewer {
                         ),
                 )
             });
-        if save.dot != SaveDotState::Idle && (save.enabled || save.working) {
+        if live {
             // GPUI can redraw the bar between mouse down and mouse up. Keep the
             // pressed target across that redraw, including a switch of active pane.
             let press =
                 window.use_keyed_state("status-save-press", cx, |_, _| std::cell::Cell::new(None));
             let down = press.clone();
             save_btn = save_btn
-                .keyboard_control(theme)
                 .control_states(theme.bar, if save.working { Held::Open } else { Held::Off })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     down.read(cx).set(Some(target));
@@ -477,9 +476,8 @@ impl Viewer {
                 let shown = update::offer_frame(cx);
 
                 control = control
-                    .role(Role::Button)
                     .aria_label(SharedString::from(status.tooltip))
-                    .keyboard_control(theme)
+                    .keyboard_control(Role::Button, theme)
                     .control_states(
                         theme.bar.lifting(if is_idle { theme.text } else { tint }),
                         false,

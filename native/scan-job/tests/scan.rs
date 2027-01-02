@@ -1,3 +1,6 @@
+#[path = "../../test-support/external_tool.rs"]
+mod external_tool;
+
 use evb_native_support::job::Host;
 use evb_scan_job::*;
 use std::{
@@ -1466,33 +1469,34 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
         stats.min_gray,
         stats.max_gray
     );
-    // Independent external reader check when Poppler pdftoppm is installed.
+    // Independent external reader check via Poppler pdftoppm.
     let out_pdf_path = dir.join("saved.pdf");
     fs::write(&out_pdf_path, &out_pdf)?;
     let poppler_prefix = dir.join("poppler-p2");
-    if let Ok(status) = std::process::Command::new("pdftoppm")
-        .args(["-png", "-r", "300", "-f", "2", "-l", "2"])
-        .arg(&out_pdf_path)
-        .arg(&poppler_prefix)
-        .status()
-    {
-        if status.success() {
-            let poppler_png = fs::read_dir(&dir)?
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .find(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("poppler-p2") && n.ends_with(".png"))
-                })
-                .ok_or("pdftoppm did not write page 2 PNG")?;
-            let (_, _, poppler_dark) = count_dark_pixels_in_png(&fs::read(poppler_png)?)?;
-            assert!(
-                poppler_dark > 50_000,
-                "independent Poppler render of saved page 2 must retain ink, got {poppler_dark}"
-            );
-        }
-    }
+    let status = std::process::Command::new(external_tool::tool_path(
+        "PDFTOPPM_PATH",
+        "poppler",
+        "pdftoppm",
+    ))
+    .args(["-png", "-r", "300", "-f", "2", "-l", "2"])
+    .arg(&out_pdf_path)
+    .arg(&poppler_prefix)
+    .status()?;
+    assert!(status.success(), "pdftoppm failed with status {status}");
+    let poppler_png = fs::read_dir(&dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("poppler-p2") && n.ends_with(".png"))
+        })
+        .ok_or("pdftoppm did not write page 2 PNG")?;
+    let (_, _, poppler_dark) = count_dark_pixels_in_png(&fs::read(poppler_png)?)?;
+    assert!(
+        poppler_dark > 50_000,
+        "independent Poppler render of saved page 2 must retain ink, got {poppler_dark}"
+    );
 
     fs::remove_dir_all(dir)?;
     Ok(())
@@ -4925,10 +4929,14 @@ fn a_book_is_cleaned_and_only_the_page_with_form_text_loses_its_text(
         summary.source_text_omission,
         Some(serde_json::json!({"count": 1, "pages": [2]}))
     );
-    let text = std::process::Command::new("pdftotext")
-        .arg(dir.join("output"))
-        .arg("-")
-        .output()?;
+    let text = std::process::Command::new(external_tool::tool_path(
+        "PDFTOTEXT_PATH",
+        "poppler",
+        "pdftotext",
+    ))
+    .arg(dir.join("output"))
+    .arg("-")
+    .output()?;
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("First") && text.contains("Third"), "{text}");
     assert!(!text.contains("Second"), "{text}");

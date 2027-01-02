@@ -59,7 +59,7 @@ impl Viewer {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
-                .role(Role::Button)
+                .keyboard_control_when(Role::Button, !disabled, *theme)
                 .aria_label(label.clone())
                 .flex_none()
                 .flex()
@@ -75,10 +75,7 @@ impl Viewer {
                     el.opacity(tokens::OPACITY_DISABLED)
                         .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                 })
-                .when(!disabled, |el| {
-                    el.keyboard_control(*theme)
-                        .control_states(theme.bar, selected)
-                })
+                .when(!disabled, |el| el.control_states(theme.bar, selected))
         };
         let mut row = div()
             .id("scan-fix-controls")

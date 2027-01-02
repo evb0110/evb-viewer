@@ -53,6 +53,15 @@ struct Typed {
     selection: BTreeSet<usize>,
     scope: Scope,
     range: Option<String>,
+    applied: bool,
+}
+
+fn default_scope(selected: &BTreeSet<usize>) -> Scope {
+    if selected.is_empty() {
+        Scope::All
+    } else {
+        Scope::Selection
+    }
 }
 
 /// The number the user reads on one page. It holds for the whole numbering, so the start number
@@ -80,10 +89,13 @@ pub(in crate::viewport) struct SidebarNumbering {
     style_select: Entity<Select<usize>>,
     style_locale_marker: String,
     prefix: Entity<Field>,
+    last_prefix_text: String,
     start: Entity<NumberField>,
     /// The box for the number on the page on screen, and what was typed there.
     printed: Entity<NumberField>,
     printed_as: Option<PrintedAs>,
+    /// The reader changed the style, the prefix or a number since the last Apply or Clear.
+    edited: bool,
     /// The Opening Page box of the same section, and the page and page count it last showed.
     opening: Entity<NumberField>,
     opening_shown: (u32, u32),
@@ -100,8 +112,7 @@ impl SidebarNumbering {
     fn scope(&self, selected: &BTreeSet<usize>) -> Scope {
         match self.typed_for(selected) {
             Some(typed) => typed.scope,
-            None if selected.is_empty() => Scope::All,
-            None => Scope::Selection,
+            None => default_scope(selected),
         }
     }
 
@@ -145,7 +156,16 @@ impl SidebarNumbering {
             }
             cx.notify();
         });
-        let prefix_sub = cx.observe(&prefix, |_, _, cx| cx.notify());
+        let prefix_sub = cx.observe(&prefix, |viewer, field, cx| {
+            let sidebar = viewer.tab.sidebar.as_mut();
+            if let Some(state) = sidebar.and_then(|s| s.numbering.as_mut())
+                && state.last_prefix_text != field.read(cx).text()
+            {
+                state.last_prefix_text = field.read(cx).text().to_owned();
+                state.edited = true;
+            }
+            cx.notify();
+        });
         let style_sub = cx.subscribe(
             &style_select,
             |viewer, _, event: &SelectChanged<usize>, cx| {
@@ -156,6 +176,7 @@ impl SidebarNumbering {
                     .and_then(|s| s.numbering.as_mut())
                     && event.0 < STYLES.len()
                 {
+                    state.edited |= state.style != event.0;
                     state.style = event.0;
                     cx.notify();
                 }
@@ -199,9 +220,11 @@ impl SidebarNumbering {
             style_select,
             style_locale_marker,
             prefix,
+            last_prefix_text: String::new(),
             start,
             printed,
             printed_as: None,
+            edited: false,
             opening,
             opening_shown: (1, 1),
             _subscriptions: vec![
@@ -472,6 +495,25 @@ impl Viewer {
         Some(numbering)
     }
 
+    /// Whether the form, open or not, holds choices the reader has neither applied nor cleared.
+    /// What the document or the selection does afterwards makes no new ones, and a form that looks
+    /// as it opens has nothing to lose.
+    pub(crate) fn has_unapplied_numbering(&self, cx: &App) -> bool {
+        let Some(state) = self.tab.sidebar.as_ref().and_then(|s| s.numbering.as_ref()) else {
+            return false;
+        };
+        let selected = &self.rail.selection;
+        let pages = (state.typed_for(selected))
+            .is_some_and(|typed| !typed.applied && typed.scope != default_scope(selected));
+        let labels = state.edited
+            && (state.style != 0
+                || !state.prefix.read(cx).text().is_empty()
+                || state.start.read(cx).value() != Some(1.)
+                || state.printed_as.is_some());
+        // Without the labels there is neither Apply nor Clear.
+        (pages || labels) && self.numbering_snapshot(state, cx).is_some()
+    }
+
     fn apply_label_range(
         &mut self,
         total: u32,
@@ -479,25 +521,31 @@ impl Viewer {
         last: u32,
         replacement: &LabelRange,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some((_, edits)) = self.edit_snapshot() else {
-            return;
+            return false;
         };
         let Some(current) = edits.metadata().labels.as_deref() else {
-            return;
+            return false;
         };
         let labels = metadata::replace(total, current, first, last, replacement);
-        self.set_labels("apply", labels, cx);
+        self.set_labels("apply", labels, cx)
     }
 
-    /// The labels as edited, as one undoable metadata change; `name` is the log's.
-    fn set_labels(&mut self, name: &'static str, labels: Vec<LabelRange>, cx: &mut Context<Self>) {
+    /// The labels as edited, as one undoable metadata change; `name` is the log's. Whether the
+    /// document has them now.
+    fn set_labels(
+        &mut self,
+        name: &'static str,
+        labels: Vec<LabelRange>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some((_, mut edits)) = self.edit_snapshot() else {
-            return;
+            return false;
         };
         let mut next = edits.metadata().clone();
         if next.labels.is_none() {
-            return;
+            return false;
         }
         next.labels = Some(labels);
         match edits.set_metadata(next) {
@@ -508,10 +556,13 @@ impl Viewer {
                 self.record(
                     json!({"event": "page-labels-edited", "edit": name, "changed": changed}),
                 );
+                true
             }
-            Err(error) => self
-                .editor
-                .feedback_error("errors.annotation.pageLabels", &error),
+            Err(error) => {
+                self.editor
+                    .feedback_error("errors.annotation.pageLabels", &error);
+                false
+            }
         }
     }
 
@@ -534,10 +585,14 @@ impl Viewer {
             return;
         };
         let scope = numbering.scope;
-        self.apply_label_range(numbering.total, first, last, &replacement, cx);
+        let applied = self.apply_label_range(numbering.total, first, last, &replacement, cx);
         // The pages just numbered stay the selection; numbering every page leaves none.
         let range = (scope != Scope::All).then_some((first, last));
-        self.keep_numbering_target(scope, range.map(format_range), range);
+        self.keep_numbering_target(scope, range.map(format_range), range, applied);
+        if applied && let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut())
+        {
+            state.edited = false;
+        }
         cx.notify();
     }
 
@@ -547,6 +602,7 @@ impl Viewer {
         scope: Scope,
         range: Option<String>,
         pages: Option<(u32, u32)>,
+        applied: bool,
     ) {
         let pages = pages.into_iter().flat_map(|(a, b)| a as usize..=b as usize);
         crate::viewport::pages::select(&mut self.rail.selection, pages);
@@ -557,6 +613,7 @@ impl Viewer {
                 selection,
                 scope,
                 range,
+                applied,
             });
         }
     }
@@ -584,16 +641,18 @@ impl Viewer {
                     selection,
                     scope: Scope::Range,
                     range: Some(text),
+                    applied: false,
                 });
             }
             return;
         };
-        self.keep_numbering_target(scope, Some(text), pages);
+        self.keep_numbering_target(scope, Some(text), pages, false);
     }
 
     fn set_printed_as(&mut self, printed: Option<PrintedAs>, cx: &mut Context<Self>) {
         if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
             state.printed_as = printed;
+            state.edited = true;
             cx.notify();
         }
     }
@@ -640,18 +699,31 @@ impl Viewer {
                 selection: BTreeSet::clone(selected),
                 scope,
                 range,
+                applied: false,
             });
             cx.notify();
         }
     }
 
-    /// Stable's Clear: it drops the page selection and the form's choices, and writes no labels.
-    pub(in crate::viewport) fn clear_sidebar_numbering(&mut self, cx: &mut Context<Self>) {
+    /// Drops the page selection and everything entered in the form, so nothing unapplied is left
+    /// for a restart to lose. Labels already applied and Opening Page stay. Up to 0.2.7 and in the
+    /// web app the prefix, style and start number stayed in the form.
+    pub(in crate::viewport) fn clear_sidebar_numbering(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.rail.selection.clear();
         self.rested = false;
         if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
             state.typed = None;
             state.printed_as = None;
+            state.style = 0;
+            (state.style_select).update(cx, |select, cx| select.set_selected(Some(0), cx));
+            state.last_prefix_text.clear();
+            (state.prefix).update(cx, |field, cx| field.set_text("", window, cx));
+            (state.start).update(cx, |field, cx| field.set_value(Some(1.), Some(window), cx));
+            state.edited = false;
         }
         cx.notify();
     }
@@ -868,17 +940,16 @@ impl Viewer {
                     .child(
                         div()
                             .id("sidebar-numbering-clear")
-                            .role(Role::Button)
                             .aria_label(SharedString::from(clear_label.clone()))
-                            .keyboard_control(theme)
+                            .keyboard_control(Role::Button, theme)
                             .flex_none()
                             .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_XS))
                             .text_color(theme.primary)
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                viewer.clear_sidebar_numbering(cx);
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.clear_sidebar_numbering(window, cx);
                             }))
                             .child(clear_label),
                     ),
@@ -926,7 +997,10 @@ mod tests {
     fn the_named_pages_follow_the_selection_and_clear_writes_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::shell::commands::{Action, Origin};
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
         use gpui::{EntityInputHandler, VisualTestContext};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("numbering-target", cx);
         cx.update(|window, cx| {
@@ -971,9 +1045,13 @@ mod tests {
             })
         };
         settle(cx);
+        let unapplied = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).has_unapplied_numbering(cx))
+        };
 
         // A selection with a gap names no pages, so Apply does nothing.
         assert_eq!(target(cx), (None, String::new()));
+        assert!(!unapplied(cx), "the form as it opens");
         let before = labels(cx);
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx)));
         settle(cx);
@@ -991,6 +1069,41 @@ mod tests {
         assert_eq!(target(cx), (Some((2, 3)), "2-3".to_owned()));
         let selected = cx.update(|_, cx| view.read(cx).rail.selection.clone());
         assert_eq!(selected.iter().copied().collect::<Vec<_>>(), [2, 3]);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let state = viewer.tab.sidebar.as_mut().unwrap().numbering.as_mut();
+                let prefix = state.unwrap().prefix.clone();
+                prefix.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "A-", window, cx);
+                });
+                viewer.toggle_sidebar_numbering(cx);
+            });
+        });
+        assert!(unapplied(cx), "a closed form keeps its choices");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar_numbering(cx);
+                viewer.apply_sidebar_numbering(cx);
+            })
+        });
+        settle(cx);
+        assert_eq!(labels(cx)[1].as_deref(), Some("A-1"));
+        assert!(!unapplied(cx), "the document has them now");
+        // The prefix still stands in the form. Neither Undo nor other pages make it new work.
+        let show = |action: Action, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.run_action(action, Origin::Toolbar, window, cx)
+                })
+            });
+            settle(cx);
+        };
+        show(Action::Reader(Command::Undo), cx);
+        assert_eq!(labels(cx), before);
+        assert!(!unapplied(cx), "the reader took them back");
+        show(Action::Reader(Command::Redo), cx);
+        assert!(!unapplied(cx));
+        view.update(cx, |viewer, cx| viewer.toggle_sidebar_numbering(cx));
 
         // Selecting another page drops the typed range.
         view.update(cx, |viewer, cx| {
@@ -999,15 +1112,48 @@ mod tests {
             cx.notify();
         });
         settle(cx);
+        assert!(!unapplied(cx), "other pages in a closed form");
+        view.update(cx, |viewer, cx| viewer.toggle_sidebar_numbering(cx));
+        settle(cx);
         assert_eq!(target(cx), (Some((6, 6)), "6".to_owned()));
+        assert!(!unapplied(cx), "other pages in an open form");
 
-        // Clear drops the selection, returns to every page and writes no labels.
+        // Clear empties the form, drops the selection, returns to every page and writes no labels.
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx)));
         settle(cx);
         let numbered = labels(cx);
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.clear_sidebar_numbering(cx)));
+        cx.update(|window, cx| {
+            let (prefix, style, start) = view.update(cx, |viewer, _| {
+                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+                let state = sidebar.numbering.as_mut().unwrap();
+                state.style = 2;
+                (
+                    state.prefix.clone(),
+                    state.style_select.clone(),
+                    state.start.clone(),
+                )
+            });
+            style.update(cx, |select, cx| select.set_selected(Some(2), cx));
+            start.update(cx, |field, cx| field.set_value(Some(5.), Some(window), cx));
+            prefix.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "B-", window, cx)
+            });
+        });
         settle(cx);
+        assert!(unapplied(cx));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.clear_sidebar_numbering(window, cx))
+        });
+        settle(cx);
+        cx.update(|_, cx| {
+            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+            let state = sidebar.numbering.as_ref().unwrap();
+            assert_eq!(state.prefix.read(cx).text(), "");
+            assert_eq!(state.style_select.read(cx).selected(), Some(&0));
+            assert_eq!((state.style, state.start.read(cx).value()), (0, Some(1.)));
+        });
         assert_eq!(labels(cx), numbered);
+        assert!(!unapplied(cx), "the reader gave them up");
         assert_eq!(target(cx), (Some((1, 8)), String::new()));
         assert!(cx.update(|_, cx| view.read(cx).rail.selection.is_empty()));
         let _ = std::fs::remove_dir_all(dir);
