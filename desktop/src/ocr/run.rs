@@ -622,15 +622,15 @@ fn recognize(
     }
     drill::delay_at("ocr-validation");
     match validate(input, &output.path, &report, handle) {
-        Some(()) if !handle.cancelled() => Finish::Written(
+        Ok(()) if !handle.cancelled() => Finish::Written(
             Box::new(Candidate {
                 output,
                 pages: Some(pages),
             }),
             outline,
         ),
-        _ if handle.cancelled() => Finish::Cancelled,
-        _ => failed("invalid-result", outline),
+        Err(reason) if !handle.cancelled() => failed(reason, outline),
+        _ => Finish::Cancelled,
     }
 }
 
@@ -706,11 +706,11 @@ pub fn follow(
         Err(error) => return Err(Some(Box::new(engine_failed("engine", error)))),
     };
     let output = output.ok_or(None)?;
-    if validate(input, &output.path, &report, handle).is_none() {
+    if let Err(reason) = validate(input, &output.path, &report, handle) {
         return Err(Some(Box::new(if handle.cancelled() {
             Finish::Cancelled
         } else {
-            failed("invalid-result", outline)
+            failed(reason, outline)
         })));
     }
     candidate.output = output;
@@ -742,19 +742,30 @@ pub fn follow(
 
 /// The candidate is the engine's whole report: the digest it names, and the source's pages, each
 /// with its own size and rotation, read back by a separate engine call.
-fn validate(source: &Path, candidate: &Path, report: &Value, handle: &Handle) -> Option<()> {
-    let digest = super::models::hash(candidate, &|| handle.cancelled())?;
+fn validate(
+    source: &Path,
+    candidate: &Path,
+    report: &Value,
+    handle: &Handle,
+) -> Result<(), &'static str> {
+    let cancelled = || handle.cancelled();
+    let unreadable = "check:copy-unreadable";
+    let digest = super::models::hash(candidate, &cancelled).ok_or(unreadable)?;
     if let Some(named) = report["resultSha256"].as_str()
         && named != digest
     {
-        return None;
+        return Err("check:copy-digest-mismatch");
     }
-    let before = engine::read_page_sizes_cancellable(source, &|| handle.cancelled()).ok()?;
-    if handle.cancelled() {
-        return None;
+    let before = engine::read_page_sizes_cancellable(source, &cancelled)
+        .map_err(|_| "check:source-unreadable")?;
+    if cancelled() {
+        return Err("cancelled");
     }
-    let after = engine::read_page_sizes_cancellable(candidate, &|| handle.cancelled()).ok()?;
-    (before.page_count == after.page_count && before.pages == after.pages).then_some(())
+    let after =
+        engine::read_page_sizes_cancellable(candidate, &cancelled).map_err(|_| unreadable)?;
+    (before.page_count == after.page_count && before.pages == after.pages)
+        .then_some(())
+        .ok_or("check:page-layout-mismatch")
 }
 
 #[cfg(test)]
@@ -887,7 +898,16 @@ mod tests {
                 "Stop must not launch a second page-size read"
             );
             let uninterrupted = Handle::default();
-            assert!(validate(&input, &input, &json!({}), &uninterrupted).is_some());
+            assert_eq!(
+                validate(
+                    &input,
+                    &input,
+                    &json!({"resultSha256":"different"}),
+                    &uninterrupted
+                ),
+                Err("check:copy-digest-mismatch")
+            );
+            assert!(validate(&input, &input, &json!({}), &uninterrupted).is_ok());
             assert_eq!(
                 fs::read_to_string(dir.join("calls"))
                     .unwrap()
