@@ -99,6 +99,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         if (command === 'app') {
             verifyMacPrograms(plan, directory, 'evb-viewer-next');
         }
-        appendFileSync(env.GITHUB_OUTPUT, command + '=' + macPartDigest(directory, command, plan, env) + '\n');
+        const osKey = plan.platform === 'darwin' ? 'mac' : plan.platform === 'win32' ? 'win' : 'linux';
+        appendFileSync(
+            env.GITHUB_OUTPUT,
+            `${env.JOB_PREFIX ?? ''}${osKey}_${plan.arch}_${command}=${macPartDigest(directory, command, plan, env)}\n`,
+        );
     }
 }

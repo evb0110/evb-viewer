@@ -309,7 +309,7 @@ jobs:
             exit 1
           fi
           echo "public=$public" >> "$GITHUB_OUTPUT"
-      - name: Require compatible Mac builders for a new Stable package
+      - name: Require compatible split builders for a new Stable package
         if: ${{ steps.published.outputs.public != 'true' && steps.resolve.outputs.channel == 'stable' && steps.resolve.outputs.desktop == 'native' }}
         env:
           TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
@@ -477,35 +477,40 @@ jobs:
           retention-days: 7
 
   build_mac_parts:
-    name: Build Mac ${{ matrix.part }}
+    name: Build ${{ matrix.build.slot == 'low_' && 'outgoing ' || '' }}Mac ${{ matrix.build.part }}
     needs: [gate]
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
           inputs.promote_run == '' && needs.gate.outputs.desktop == 'native' }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.target.os }}
     permissions: { contents: read }
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { os: [macos-15], platform: [mac], arch: [arm64], part: [app, engine] }
+      matrix:
+        target: &mac_targets
+          - { os: macos-15, platform: mac, arch: arm64 }
+        build: &pair_builds ${{ fromJSON(inputs.paired_stable && '[{"part":"app","slot":""},{"part":"engine","slot":""},{"part":"app","slot":"low_"}]' || '[{"part":"app","slot":""},{"part":"engine","slot":""}]') }}
     env: &native_env
-      JOB_PREFIX: ''
+      JOB_PREFIX: ${{ matrix.build.slot }}
       EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
       EVB_RELEASE_IDENTITY: ${{ needs.gate.outputs.channel == 'stable' && 'stable' || 'native-nightly' }}
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
-      EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+      EVB_RELEASE_VERSION: ${{ matrix.build.slot == 'low_' && '0.1.999' || needs.gate.outputs.version }}
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
       EVB_BUILD_GIT_SHA: ${{ needs.gate.outputs.target_sha }}
-      EVB_RELEASE_TARGET_ARCH: ${{ matrix.arch }}
-      EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.platform }}
-      EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
-      EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.platform }}
+      EVB_RELEASE_TARGET_ARCH: ${{ matrix.target.arch }}
+      EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.target.platform }}
+      EVB_NATIVE_TARGET_ARCH: ${{ matrix.target.arch }}
+      EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.target.platform }}
       EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
       EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
-    outputs: &build_parts_outputs
-      app: ${{ steps.bind.outputs.app }}
-      engine: ${{ steps.bind.outputs.engine }}
+    defaults: { run: { shell: bash } }
+    outputs:
+      mac_arm64_app: ${{ steps.bind.outputs.mac_arm64_app }}
+      mac_arm64_engine: ${{ steps.bind.outputs.mac_arm64_engine }}
+      low_mac_arm64_app: ${{ steps.bind.outputs.low_mac_arm64_app }}
     steps: &build_parts_steps
       - &native_checkout
         name: Checkout the validated workflow revision
@@ -523,20 +528,17 @@ jobs:
           } catch {
             Write-Host "::warning::Add-MpPreference skipped: $_"
           }
-      - name: Setup native packaging environment
+      - name: Setup native build environment
         uses: ./.github/actions/setup-release-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          apt-packages: ${{ matrix.platform == 'linux' && matrix.part == 'app' && 'libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev' || '' }}
+          apt-packages: ${{ matrix.target.platform == 'linux' && matrix.build.part == 'app' && 'libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev' || '' }}
           skip-install-scripts: 'true'
       - name: Install pinned engine and desktop toolchains
         id: toolchains
         run: |
           (cd native && rustup toolchain install --profile minimal)
           (cd desktop && rustup toolchain install --profile minimal && rustup component add llvm-tools)
-          if [ "$RUNNER_OS" = Windows ] && [ "$EVB_NATIVE_TARGET_ARCH" = arm64 ]; then
-            rustup target add aarch64-pc-windows-msvc
-          fi
           case "${EVB_NATIVE_TARGET_PLATFORM}-${EVB_NATIVE_TARGET_ARCH}" in
             mac-arm64) triple=aarch64-apple-darwin ;;
             win-x64) triple=x86_64-pc-windows-msvc ;;
@@ -545,6 +547,10 @@ jobs:
             linux-arm64) triple=aarch64-unknown-linux-gnu ;;
             *) echo "::error::Unknown native release target ${EVB_NATIVE_TARGET_PLATFORM}-${EVB_NATIVE_TARGET_ARCH}"; exit 1 ;;
           esac
+          if [ "$RUNNER_OS" = Windows ] && [ "$EVB_NATIVE_TARGET_ARCH" = arm64 ]; then
+            (cd native && rustup target add aarch64-pc-windows-msvc)
+            (cd desktop && rustup target add aarch64-pc-windows-msvc)
+          fi
           fp="$(printf 'profile=release\ntriple=%s\nnative=%s\ndesktop=%s\n' \
             "$triple" \
             "$(cd native && rustc -Vv)" \
@@ -557,20 +563,20 @@ jobs:
         env:
           EVB_RELEASE_CACHE_FINGERPRINT: profile=release;triple=${{ steps.toolchains.outputs.triple }};toolchains=${{ steps.toolchains.outputs.fingerprint }};wrapper=${{ hashFiles('scripts/lib/cargo-rustc-*') }}
         with:
-          workspaces: ${{ matrix.part == 'app' && 'desktop -> target' || 'native -> target' }}
+          workspaces: ${{ matrix.build.part == 'app' && 'desktop -> target' || 'native -> target' }}
           # Protected main-only third-party crate cache (`cache-all-crates: false`
           # excludes all workspace crates so evb-engine/evb-viewer-next/updater always
           # compile fresh with full thin-LTO; key covers Cargo.lock, both workspaces'
           # `rustc -Vv`, target triple, wrapper files, and release profile; PRs can never write it).
-          shared-key: release-deps-v1-release-${{ steps.toolchains.outputs.triple }}${{ matrix.part == 'engine' && '-engine' || '' }}
+          shared-key: release-deps-v1-release-${{ steps.toolchains.outputs.triple }}${{ matrix.build.part == 'engine' && '-engine' || '' }}
           env-vars: EVB_RELEASE_CACHE_FINGERPRINT EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
           cache-all-crates: 'false'
           cache-directories: .tmp/cargo-wrapper-flags
-          save-if: ${{ github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' && github.event_name != 'pull_request' && env.JOB_PREFIX == '' && (matrix.os == 'macos-15' || matrix.os == 'windows-2022') }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.ref_protected && github.event_name == 'workflow_dispatch' && github.event_name != 'pull_request' && matrix.build.slot == '' && (matrix.target.os == 'macos-15' || matrix.target.os == 'windows-2022') }}
       - name: Compile only this workspace with the selected identity
         env:
-          SENTRY_DESKTOP_DSN: ${{ matrix.part == 'app' && secrets.SENTRY_DESKTOP_DSN || '' }}
-          PART: ${{ matrix.part }}
+          SENTRY_DESKTOP_DSN: ${{ matrix.build.part == 'app' && secrets.SENTRY_DESKTOP_DSN || '' }}
+          PART: ${{ matrix.build.part }}
         run: |
           if [[ "$PART" == app && -z "$SENTRY_DESKTOP_DSN" ]]; then
             echo '::error::Native releases require the desktop crash report key.'
@@ -578,39 +584,84 @@ jobs:
           fi
           node desktop/scripts/build-payload.mjs --identity "$EVB_RELEASE_IDENTITY" --version "$EVB_RELEASE_VERSION" --part "$PART" --bin "$RUNNER_TEMP/part"
       - name: Generate and check notices from the candidate checkout
-        if: matrix.part == 'app'
+        if: matrix.build.part == 'app'
         run: |
           (cd desktop && cargo fetch --locked)
           node desktop/scripts/notices.mjs "$RUNNER_TEMP/part/THIRD-PARTY-NOTICES.txt"
           node desktop/scripts/notices.mjs --check "$RUNNER_TEMP/part/THIRD-PARTY-NOTICES.txt"
       - name: Bind the exact binaries to this build
         id: bind
-        run: node desktop/scripts/mac-release-parts.mjs "${{ matrix.part }}" "$RUNNER_TEMP/part"
+        run: node desktop/scripts/mac-release-parts.mjs "${{ matrix.build.part }}" "$RUNNER_TEMP/part"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: ${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.part }}-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
+          name: ${{ matrix.target.platform }}-${{ matrix.target.arch }}-${{ matrix.build.part }}-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
           path: ${{ runner.temp }}/part/
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
+  build_native_parts:
+    name: Build ${{ matrix.build.slot == 'low_' && 'outgoing ' || '' }}${{ matrix.target.platform }}-${{ matrix.target.arch }} ${{ matrix.build.part }}
+    needs: [gate]
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' &&
+          needs.gate.outputs.public_release != 'true' &&
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
+          inputs.promote_run == '' && inputs.stable_mac_common == '' &&
+          ((needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native') ||
+           (needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha &&
+            needs.gate.outputs.desktop == 'native' && inputs.native_nightly && inputs.platforms == 'all' && !inputs.dry_run && needs.gate.outputs.drill == 'false')) }}
+    runs-on: ${{ matrix.target.os }}
+    permissions: { contents: read }
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target: &native_targets
+          - { os: windows-2022, platform: win, arch: x64 }
+          - { os: windows-11-arm, platform: win, arch: arm64 }
+          - { os: ubuntu-22.04, platform: linux, arch: x64 }
+          - { os: ubuntu-22.04-arm, platform: linux, arch: arm64 }
+        build: *pair_builds
+    env: *native_env
+    defaults: { run: { shell: bash } }
+    outputs:
+      win_x64_app: ${{ steps.bind.outputs.win_x64_app }}
+      win_x64_engine: ${{ steps.bind.outputs.win_x64_engine }}
+      low_win_x64_app: ${{ steps.bind.outputs.low_win_x64_app }}
+      win_arm64_app: ${{ steps.bind.outputs.win_arm64_app }}
+      win_arm64_engine: ${{ steps.bind.outputs.win_arm64_engine }}
+      low_win_arm64_app: ${{ steps.bind.outputs.low_win_arm64_app }}
+      linux_x64_app: ${{ steps.bind.outputs.linux_x64_app }}
+      linux_x64_engine: ${{ steps.bind.outputs.linux_x64_engine }}
+      low_linux_x64_app: ${{ steps.bind.outputs.low_linux_x64_app }}
+      linux_arm64_app: ${{ steps.bind.outputs.linux_arm64_app }}
+      linux_arm64_engine: ${{ steps.bind.outputs.linux_arm64_engine }}
+      low_linux_arm64_app: ${{ steps.bind.outputs.low_linux_arm64_app }}
+    steps: *build_parts_steps
+
   # Only protected workflow-revision packaging scripts run beside signing keys.
   # Candidate files are data only. Verify both digests before importing keys.
   # No candidate execution, compilation, install scripts or shared cache restores.
   package_mac:
-    name: Package Mac
+    name: Package ${{ matrix.build.slot == 'low_' && 'outgoing ' || '' }}Mac
     needs: [gate, build_mac_parts]
-    runs-on: macos-15
+    runs-on: ${{ matrix.target.os }}
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     permissions: { contents: read }
     timeout-minutes: 60
     strategy: &package_mac_strategy
-      matrix: { os: [macos-15], platform: [mac], arch: [arm64] }
+      fail-fast: false
+      matrix:
+        target: *mac_targets
+        build: &pair_slots ${{ fromJSON(inputs.paired_stable && '[{"slot":""},{"slot":"low_"}]' || '[{"slot":""}]') }}
     env: *native_env
-    outputs: &package_outputs
-      artifact_id: ${{ steps.upload_native.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload_native.outputs.artifact-digest }}
-    steps: &package_mac_steps
+    outputs:
+      mac_arm64: ${{ steps.binding.outputs.mac_arm64 }}
+      low_mac_arm64: ${{ steps.binding.outputs.low_mac_arm64 }}
+      mac_arm64_digest: ${{ steps.binding.outputs.mac_arm64_digest }}
+      low_mac_arm64_digest: ${{ steps.binding.outputs.low_mac_arm64_digest }}
+    steps:
       - &mac_workflow_checkout
         name: Use packaging code from protected main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -631,28 +682,31 @@ jobs:
           run_install: false
       - name: Install locked packaging dependencies without lifecycle scripts
         run: node scripts/ci-install-dependencies.mjs --frozen-lockfile --ignore-scripts
-      - id: fetch_app
+      - &fetch_app
+        id: fetch_app
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: mac-arm64-app-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
+          name: ${{ matrix.target.platform }}-${{ matrix.target.arch }}-app-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
           path: ${{ runner.temp }}/parts/app
           digest-mismatch: error
-      - id: fetch_engine
+      - &fetch_engine
+        id: fetch_engine
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: mac-arm64-engine-${{ github.run_attempt }}
+          name: ${{ matrix.target.platform }}-${{ matrix.target.arch }}-engine-${{ github.run_attempt }}
           path: ${{ runner.temp }}/parts/engine
           digest-mismatch: error
       - id: verify_parts
         name: Verify both builder digests against the approved commit and version
         env:
-          MAC_APP_DIGEST: ${{ needs[format('{0}build_mac_parts', env.JOB_PREFIX)].outputs.app }}
-          MAC_ENGINE_DIGEST: ${{ needs.build_mac_parts.outputs.engine }}
+          PART_APP_DIGEST: ${{ needs.build_mac_parts.outputs[format('{0}mac_arm64_app', matrix.build.slot)] }}
+          PART_ENGINE_DIGEST: ${{ needs.build_mac_parts.outputs.mac_arm64_engine }}
         run: node desktop/scripts/mac-release-parts.mjs assemble "$RUNNER_TEMP/parts"
-      - name: Explain how to recover missing or mismatched Mac inputs
+      - &recover_parts
+        name: Explain how to recover missing or mismatched part inputs
         if: ${{ failure() && (steps.fetch_app.outcome == 'failure' || steps.fetch_engine.outcome == 'failure' || steps.verify_parts.outcome == 'failure') }}
         run: |
-          echo '::error::Both Mac parts must come from this attempt. To retry, re-run all jobs. Re-running only failed jobs cannot reuse earlier builds.'
+          echo '::error::Both parts must come from this attempt. To retry, re-run all jobs. Re-running only failed jobs cannot reuse earlier builds.'
           exit 1
       - name: Import the Developer ID certificate and prepare notarization
         env:
@@ -671,6 +725,7 @@ jobs:
       - name: Package and notarize the verified binaries
         env:
           EVB_MAC_VERIFIED_PARTS: 'true'
+          EVB_VERIFIED_PARTS: 'true'
           TSX_TSCONFIG_PATH: tsconfig.scripts.json
         run: node --import tsx scripts/release/rehearsal/nativeDrill.ts
       - &native_upload
@@ -679,25 +734,38 @@ jobs:
         if: ${{ needs.gate.outputs.desktop == 'native' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: ${{ inputs.native_nightly && 'native' || 'stable' }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
+          name: ${{ inputs.native_nightly && 'native' || 'stable' }}-${{ matrix.target.platform }}-${{ matrix.target.arch }}-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
           path: native-nightly-assets/
           if-no-files-found: error
           compression-level: 0
+      - &expose_native_binding
+        name: Expose the native package artifact ID and digest
+        id: binding
+        if: ${{ steps.upload_native.outcome == 'success' }}
+        env:
+          ARTIFACT_ID: ${{ steps.upload_native.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload_native.outputs.artifact-digest }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ARTIFACT_DIGEST" =~ ^(sha256:)?[0-9a-f]{64}$ ]]
+          key="${JOB_PREFIX}${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}"
+          printf '%s=%s\n%s_digest=%s\n' "$key" "$ARTIFACT_ID" "$key" "$ARTIFACT_DIGEST" >> "$GITHUB_OUTPUT"
 
   # Runs beside the draft of a Nightly. A failure fails this run, and
   # cut-next.mjs publishes only from a successful run.
   check_mac:
-    name: ${{ inputs.native_nightly && inputs.platforms == 'mac' && 'Start, open and save in the signed Nightly' || 'Check signed Mac applications without signing keys' }}
+    name: ${{ inputs.native_nightly && inputs.platforms == 'mac' && 'Start, open and save in the signed Nightly' || (matrix.build.slot == 'low_' && 'Check signed outgoing Mac applications' || 'Check signed Mac applications without signing keys') }}
     needs: [gate, package_mac]
-    runs-on: macos-15
+    runs-on: ${{ matrix.target.os }}
     permissions: { contents: read }
     timeout-minutes: 20
     strategy: *package_mac_strategy
     env: *native_env
-    outputs: &checked_mac_outputs
-      artifact_id: &checked_mac_id ${{ needs[format('{0}package_mac', env.JOB_PREFIX)].outputs.artifact_id }}
-      artifact_digest: ${{ needs[format('{0}package_mac', env.JOB_PREFIX)].outputs.artifact_digest }}
-    steps: &check_mac_steps
+    outputs:
+      mac_arm64: ${{ steps.binding.outputs.mac_arm64 }}
+      low_mac_arm64: ${{ steps.binding.outputs.low_mac_arm64 }}
+      mac_arm64_digest: ${{ steps.binding.outputs.mac_arm64_digest }}
+      low_mac_arm64_digest: ${{ steps.binding.outputs.low_mac_arm64_digest }}
+    steps:
       - *mac_workflow_checkout
       - name: Setup Mac verification environment
         uses: ./.github/actions/setup-release-env
@@ -706,7 +774,7 @@ jobs:
           skip-install-scripts: 'true'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          artifact-ids: *checked_mac_id
+          artifact-ids: ${{ needs.package_mac.outputs[format('{0}mac_arm64', matrix.build.slot)] }}
           path: ${{ runner.temp }}/signed
           merge-multiple: true
           digest-mismatch: error
@@ -724,6 +792,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Verify the viewer and updater in both delivered packages
+        id: binding
+        env:
+          ARTIFACT_ID: ${{ needs.package_mac.outputs[format('{0}mac_arm64', matrix.build.slot)] }}
+          ARTIFACT_DIGEST: ${{ needs.package_mac.outputs[format('{0}mac_arm64_digest', matrix.build.slot)] }}
         run: |
           base="$(ls "$RUNNER_TEMP"/signed/*.dmg)"
           base="${base%.dmg}"
@@ -734,93 +806,57 @@ jobs:
           for source in zip dmg; do
             node desktop/scripts/mac-release-parts.mjs signed "$RUNNER_TEMP/$source"/*.app/Contents/MacOS
           done
+          printf '%smac_arm64=%s\n%smac_arm64_digest=%s\n' "$JOB_PREFIX" "$ARTIFACT_ID" "$JOB_PREFIX" "$ARTIFACT_DIGEST" >> "$GITHUB_OUTPUT"
 
-  build_win_x64_parts:
-    name: Build Windows x64 ${{ matrix.part }}
-    needs: [gate]
-    if: &native_build_if >-
-      ${{ !cancelled() && needs.gate.result == 'success' &&
-          needs.gate.outputs.public_release != 'true' &&
-          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
-          inputs.promote_run == '' && inputs.stable_mac_common == '' &&
-          ((needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native') ||
-           (needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha &&
-            needs.gate.outputs.desktop == 'native' && inputs.native_nightly && inputs.platforms == 'all' && !inputs.dry_run && needs.gate.outputs.drill == 'false')) }}
-    runs-on: windows-2022
-    permissions: { contents: read }
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix: { os: [windows-2022], platform: [win], arch: [x64], part: [app, engine] }
-    env: *native_env
-    defaults: { run: { shell: bash } }
-    outputs: *build_parts_outputs
-    steps: *build_parts_steps
-
-  build_win_arm64_parts:
-    name: Build Windows arm64 ${{ matrix.part }}
-    needs: [gate]
-    if: *native_build_if
-    runs-on: windows-11-arm
-    permissions: { contents: read }
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix: { os: [windows-11-arm], platform: [win], arch: [arm64], part: [app, engine] }
-    env: *native_env
-    defaults: { run: { shell: bash } }
-    outputs: *build_parts_outputs
-    steps: *build_parts_steps
-
-  build_linux_x64_parts:
-    name: Build Linux x64 ${{ matrix.part }}
-    needs: [gate]
-    if: *native_build_if
-    runs-on: ubuntu-22.04
-    permissions: { contents: read }
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix: { os: [ubuntu-22.04], platform: [linux], arch: [x64], part: [app, engine] }
-    env: *native_env
-    outputs: *build_parts_outputs
-    steps: *build_parts_steps
-
-  build_linux_arm64_parts:
-    name: Build Linux arm64 ${{ matrix.part }}
-    needs: [gate]
-    if: *native_build_if
-    runs-on: ubuntu-22.04-arm
-    permissions: { contents: read }
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix: { os: [ubuntu-22.04-arm], platform: [linux], arch: [arm64], part: [app, engine] }
-    env: *native_env
-    outputs: *build_parts_outputs
-    steps: *build_parts_steps
-
-  package_win_x64:
-    name: ${{ inputs.native_nightly && 'EVB Viewer Nightly' || 'Native' }} package (windows-2022, x64)
-    needs: [gate, build_win_x64_parts]
-    runs-on: windows-2022
+  package_native:
+    name: ${{ inputs.native_nightly && 'EVB Viewer Nightly' || (matrix.build.slot == 'low_' && 'Outgoing 0.1.999' || 'Native') }} package (${{ matrix.target.os }}, ${{ matrix.target.arch }})
+    needs: [gate, build_native_parts]
+    runs-on: ${{ matrix.target.os }}
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
+    timeout-minutes: 90
     permissions: { contents: read }
-    timeout-minutes: 60
-    strategy: &package_win_x64_strategy
-      matrix: { os: [windows-2022], platform: [win], arch: [x64] }
+    outputs:
+      win_x64: ${{ steps.binding.outputs.win_x64 }}
+      win_arm64: ${{ steps.binding.outputs.win_arm64 }}
+      linux_x64: ${{ steps.binding.outputs.linux_x64 }}
+      linux_arm64: ${{ steps.binding.outputs.linux_arm64 }}
+      low_win_x64: ${{ steps.binding.outputs.low_win_x64 }}
+      low_win_arm64: ${{ steps.binding.outputs.low_win_arm64 }}
+      low_linux_x64: ${{ steps.binding.outputs.low_linux_x64 }}
+      low_linux_arm64: ${{ steps.binding.outputs.low_linux_arm64 }}
+      win_x64_digest: ${{ steps.binding.outputs.win_x64_digest }}
+      win_arm64_digest: ${{ steps.binding.outputs.win_arm64_digest }}
+      linux_x64_digest: ${{ steps.binding.outputs.linux_x64_digest }}
+      linux_arm64_digest: ${{ steps.binding.outputs.linux_arm64_digest }}
+      low_win_x64_digest: ${{ steps.binding.outputs.low_win_x64_digest }}
+      low_win_arm64_digest: ${{ steps.binding.outputs.low_win_arm64_digest }}
+      low_linux_x64_digest: ${{ steps.binding.outputs.low_linux_x64_digest }}
+      low_linux_arm64_digest: ${{ steps.binding.outputs.low_linux_arm64_digest }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: *native_targets
+        build: *pair_slots
     env: *native_env
     defaults: { run: { shell: bash } }
-    outputs: *package_outputs
-    steps: &package_native_steps
+    steps:
       - *native_checkout
       - *win_defender
       - name: Setup native packaging environment
         uses: ./.github/actions/setup-release-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          needs-system-fpm: ${{ matrix.platform == 'linux' }}
+          needs-system-fpm: ${{ matrix.target.platform == 'linux' }}
           skip-install-scripts: 'true'
+      - *fetch_app
+      - *fetch_engine
+      - id: verify_parts
+        name: Verify both builder digests against the approved commit and version
+        env:
+          PART_APP_DIGEST: ${{ needs.build_native_parts.outputs[format('{0}{1}_{2}_app', matrix.build.slot, matrix.target.platform, matrix.target.arch)] }}
+          PART_ENGINE_DIGEST: ${{ needs.build_native_parts.outputs[format('{0}_{1}_engine', matrix.target.platform, matrix.target.arch)] }}
+        run: node desktop/scripts/mac-release-parts.mjs assemble "$RUNNER_TEMP/parts"
+      - *recover_parts
       - name: Configure Linux packaging
         if: runner.os == 'Linux'
         run: |
@@ -828,76 +864,14 @@ jobs:
           if [ "$EVB_RELEASE_TARGET_ARCH" = arm64 ]; then
             find node_modules -path '*/app-builder-bin/linux/arm64/app-builder' -type f -exec chmod +x {} +
           fi
-      - id: fetch_app
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: ${{ matrix.platform }}-${{ matrix.arch }}-app-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
-          path: ${{ runner.temp }}/parts/app
-          digest-mismatch: error
-      - id: fetch_engine
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: ${{ matrix.platform }}-${{ matrix.arch }}-engine-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/parts/engine
-          digest-mismatch: error
-      - id: verify_parts
-        name: Verify both builder digests against the approved commit and version
-        env:
-          PART_APP_DIGEST: ${{ needs[format('{0}build_{1}_{2}_parts', env.JOB_PREFIX, matrix.platform, matrix.arch)].outputs.app }}
-          PART_ENGINE_DIGEST: ${{ needs[format('build_{0}_{1}_parts', matrix.platform, matrix.arch)].outputs.engine }}
-        run: node desktop/scripts/mac-release-parts.mjs assemble "$RUNNER_TEMP/parts"
-      - name: Explain how to recover missing or mismatched inputs
-        if: ${{ failure() && (steps.fetch_app.outcome == 'failure' || steps.fetch_engine.outcome == 'failure' || steps.verify_parts.outcome == 'failure') }}
-        run: |
-          echo '::error::Both payload parts must come from this attempt. To retry, re-run all jobs. Re-running only failed jobs cannot reuse earlier builds.'
-          exit 1
-      - name: Package the verified native binaries
+      - name: Package verified native installers and exercise the private feed during rehearsals
         env:
           EVB_VERIFIED_PARTS: 'true'
           WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
           WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
         run: node --import tsx scripts/release/rehearsal/nativeDrill.ts
       - *native_upload
-
-  package_win_arm64:
-    name: ${{ inputs.native_nightly && 'EVB Viewer Nightly' || 'Native' }} package (windows-11-arm, arm64)
-    needs: [gate, build_win_arm64_parts]
-    runs-on: windows-11-arm
-    environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
-    permissions: { contents: read }
-    timeout-minutes: 60
-    strategy: &package_win_arm64_strategy
-      matrix: { os: [windows-11-arm], platform: [win], arch: [arm64] }
-    env: *native_env
-    defaults: { run: { shell: bash } }
-    outputs: *package_outputs
-    steps: *package_native_steps
-
-  package_linux_x64:
-    name: ${{ inputs.native_nightly && 'EVB Viewer Nightly' || 'Native' }} package (ubuntu-22.04, x64)
-    needs: [gate, build_linux_x64_parts]
-    runs-on: ubuntu-22.04
-    environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
-    permissions: { contents: read }
-    timeout-minutes: 60
-    strategy: &package_linux_x64_strategy
-      matrix: { os: [ubuntu-22.04], platform: [linux], arch: [x64] }
-    env: *native_env
-    outputs: *package_outputs
-    steps: *package_native_steps
-
-  package_linux_arm64:
-    name: ${{ inputs.native_nightly && 'EVB Viewer Nightly' || 'Native' }} package (ubuntu-22.04-arm, arm64)
-    needs: [gate, build_linux_arm64_parts]
-    runs-on: ubuntu-22.04-arm
-    environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
-    permissions: { contents: read }
-    timeout-minutes: 60
-    strategy: &package_linux_arm64_strategy
-      matrix: { os: [ubuntu-22.04-arm], platform: [linux], arch: [arm64] }
-    env: *native_env
-    outputs: *package_outputs
-    steps: *package_native_steps
+      - *expose_native_binding
 
   reserve_nightly_tag:
     name: Reserve EVB Viewer Nightly tag
@@ -947,7 +921,7 @@ jobs:
 
   draft_nightly:
     name: Verify and draft EVB Viewer Nightly
-    needs: [gate, reserve_nightly_tag, package_win_x64, package_win_arm64, package_linux_x64, package_linux_arm64, package_mac]
+    needs: [gate, reserve_nightly_tag, package_native, package_mac]
     if: >-
       ${{ !cancelled() && inputs.native_nightly && !inputs.dry_run &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
@@ -955,10 +929,7 @@ jobs:
           needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
           needs.gate.outputs.drill == 'false' && needs.reserve_nightly_tag.result == 'success' &&
           needs.package_mac.result == 'success' &&
-          needs.package_win_x64.result == (inputs.platforms == 'mac' && 'skipped' || 'success') &&
-          needs.package_win_arm64.result == (inputs.platforms == 'mac' && 'skipped' || 'success') &&
-          needs.package_linux_x64.result == (inputs.platforms == 'mac' && 'skipped' || 'success') &&
-          needs.package_linux_arm64.result == (inputs.platforms == 'mac' && 'skipped' || 'success') }}
+          needs.package_native.result == (inputs.native_nightly && inputs.platforms == 'mac' && 'skipped' || 'success') }}
     runs-on: ubuntu-latest
     environment: nightly
     timeout-minutes: 20
@@ -980,18 +951,15 @@ jobs:
       - name: Require distinct artifacts for the selected targets
         id: select
         env:
-          MAC_ID: ${{ needs.package_mac.outputs.artifact_id }}
-          WIN_X64_ID: ${{ needs.package_win_x64.outputs.artifact_id }}
-          WIN_ARM64_ID: ${{ needs.package_win_arm64.outputs.artifact_id }}
-          LINUX_X64_ID: ${{ needs.package_linux_x64.outputs.artifact_id }}
-          LINUX_ARM64_ID: ${{ needs.package_linux_arm64.outputs.artifact_id }}
+          MATRIX: ${{ toJSON(needs.package_native.outputs) }}
+          MAC_ID: ${{ needs.package_mac.outputs.mac_arm64 }}
           MAC_ONLY: ${{ inputs.native_nightly && inputs.platforms == 'mac' }}
         run: &select_native_legs |
           node -e '
-            const keys = process.env.MAC_ONLY === "true"
-              ? ["MAC_ID"]
-              : ["MAC_ID", "WIN_X64_ID", "WIN_ARM64_ID", "LINUX_X64_ID", "LINUX_ARM64_ID"];
-            const ids = keys.map(key => process.env[key]);
+            const macOnly = process.env.MAC_ONLY === "true";
+            const prefix = process.env.JOB_PREFIX || "";
+            const matrix = macOnly ? {} : JSON.parse(process.env.MATRIX);
+            const ids = [process.env.MAC_ID, ...(macOnly ? [] : ["win_x64", "win_arm64", "linux_x64", "linux_arm64"].map(key => matrix[prefix + key]))];
             if (!ids.every(id => typeof id === "string" && /^[1-9][0-9]*$/.test(id)) || new Set(ids).size !== ids.length) {
               throw new Error("Missing or duplicated native artifact ID");
             }
@@ -1024,31 +992,36 @@ jobs:
   # The nine public desktop files of a native release, as one artifact. A dry
   # run ends here: installation drills take this artifact.
   native_release:
-    name: Verify the native desktop release
-    needs: [gate, package_win_x64, package_win_arm64, package_linux_x64, package_linux_arm64, package_mac, check_mac]
+    name: Verify ${{ matrix.build.slot == 'low_' && 'outgoing' || 'the native' }} desktop release
+    needs: [gate, package_native, package_mac, check_mac]
     if: >-
       ${{ !cancelled() && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' &&
-          needs.package_mac.result == 'success' && needs.check_mac.result == 'success' &&
-          needs.package_win_x64.result == (inputs.stable_mac_common != '' && 'skipped' || 'success') &&
-          needs.package_win_arm64.result == (inputs.stable_mac_common != '' && 'skipped' || 'success') &&
-          needs.package_linux_x64.result == (inputs.stable_mac_common != '' && 'skipped' || 'success') &&
-          needs.package_linux_arm64.result == (inputs.stable_mac_common != '' && 'skipped' || 'success') }}
+          ((inputs.stable_mac_common == '' && needs.package_native.result == 'success') ||
+           (inputs.stable_mac_common != '' && needs.package_native.result == 'skipped')) &&
+          needs.package_mac.result == 'success' && needs.check_mac.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       actions: read
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        build: *pair_slots
     outputs:
-      leg_ids: ${{ steps.select.outputs.ids }}
-      archive_digest: ${{ steps.upload.outputs.artifact-digest }}
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      leg_ids: ${{ steps.binding.outputs.leg_ids }}
+      archive_digest: ${{ steps.binding.outputs.archive_digest }}
+      artifact_id: ${{ steps.binding.outputs.artifact_id }}
+      low_leg_ids: ${{ steps.binding.outputs.low_leg_ids }}
+      low_archive_digest: ${{ steps.binding.outputs.low_archive_digest }}
+      low_artifact_id: ${{ steps.binding.outputs.low_artifact_id }}
     env:
-      JOB_PREFIX: ''
+      JOB_PREFIX: ${{ matrix.build.slot }}
       EVB_STABLE_MAC_COMMON: ${{ inputs.stable_mac_common }}
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
-      EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+      EVB_RELEASE_VERSION: ${{ matrix.build.slot == 'low_' && '0.1.999' || needs.gate.outputs.version }}
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-    steps: &native_release_steps
+    steps:
       - name: Checkout the packaged revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1061,11 +1034,8 @@ jobs:
       - name: Require distinct artifacts for every selected system
         id: select
         env:
-          MAC_ID: ${{ needs[format('{0}check_mac', env.JOB_PREFIX)].outputs.artifact_id }}
-          WIN_X64_ID: ${{ needs[format('{0}package_win_x64', env.JOB_PREFIX)].outputs.artifact_id }}
-          WIN_ARM64_ID: ${{ needs[format('{0}package_win_arm64', env.JOB_PREFIX)].outputs.artifact_id }}
-          LINUX_X64_ID: ${{ needs[format('{0}package_linux_x64', env.JOB_PREFIX)].outputs.artifact_id }}
-          LINUX_ARM64_ID: ${{ needs[format('{0}package_linux_arm64', env.JOB_PREFIX)].outputs.artifact_id }}
+          MATRIX: ${{ toJSON(needs.package_native.outputs) }}
+          MAC_ID: ${{ needs.check_mac.outputs[format('{0}mac_arm64', matrix.build.slot)] }}
           MAC_ONLY: ${{ inputs.stable_mac_common != '' }}
         run: *select_native_legs
       - name: Download only this run's selected native packages
@@ -1088,178 +1058,19 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-
-  # Paired rehearsal outgoing 0.1.999 builds only the versioned app part and
-  # reuses each system's verified engine part from the same run and attempt.
-  low_build_mac_parts:
-    name: Build outgoing Mac app
-    needs: [gate]
-    if: &paired_drill ${{ success() && inputs.paired_stable && needs.gate.outputs.drill == 'true' && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' && github.ref == 'refs/heads/main' && github.ref_protected }}
-    runs-on: macos-15
-    permissions: { contents: read }
-    timeout-minutes: 60
-    strategy: { matrix: { os: [macos-15], platform: [mac], arch: [arm64], part: [app] } }
-    env: &low_env
-      JOB_PREFIX: low_
-      EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
-      EVB_RELEASE_IDENTITY: ${{ needs.gate.outputs.channel == 'stable' && 'stable' || 'native-nightly' }}
-      EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
-      EVB_RELEASE_VERSION: '0.1.999'
-      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-      EVB_BUILD_GIT_SHA: ${{ needs.gate.outputs.target_sha }}
-      EVB_RELEASE_TARGET_ARCH: ${{ matrix.arch }}
-      EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.platform }}
-      EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
-      EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.platform }}
-      EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
-      EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
-    outputs: &low_build_parts_outputs
-      app: ${{ steps.bind.outputs.app }}
-    steps: *build_parts_steps
-
-  low_package_mac:
-    name: Package outgoing Mac
-    needs: [gate, build_mac_parts, low_build_mac_parts]
-    runs-on: macos-15
-    environment: release
-    permissions: { contents: read }
-    timeout-minutes: 60
-    strategy: *package_mac_strategy
-    env: *low_env
-    outputs: *package_outputs
-    steps: *package_mac_steps
-
-  low_check_mac:
-    name: Check signed outgoing Mac applications
-    needs: [gate, low_package_mac]
-    runs-on: macos-15
-    permissions: { contents: read }
-    timeout-minutes: 20
-    strategy: *package_mac_strategy
-    env: *low_env
-    outputs: *checked_mac_outputs
-    steps: *check_mac_steps
-
-  low_build_win_x64_parts:
-    name: Build outgoing Windows x64 app
-    needs: [gate]
-    if: *paired_drill
-    runs-on: windows-2022
-    permissions: { contents: read }
-    timeout-minutes: 120
-    strategy: { matrix: { os: [windows-2022], platform: [win], arch: [x64], part: [app] } }
-    env: *low_env
-    defaults: { run: { shell: bash } }
-    outputs: *low_build_parts_outputs
-    steps: *build_parts_steps
-
-  low_build_win_arm64_parts:
-    name: Build outgoing Windows arm64 app
-    needs: [gate]
-    if: *paired_drill
-    runs-on: windows-11-arm
-    permissions: { contents: read }
-    timeout-minutes: 120
-    strategy: { matrix: { os: [windows-11-arm], platform: [win], arch: [arm64], part: [app] } }
-    env: *low_env
-    defaults: { run: { shell: bash } }
-    outputs: *low_build_parts_outputs
-    steps: *build_parts_steps
-
-  low_build_linux_x64_parts:
-    name: Build outgoing Linux x64 app
-    needs: [gate]
-    if: *paired_drill
-    runs-on: ubuntu-22.04
-    permissions: { contents: read }
-    timeout-minutes: 90
-    strategy: { matrix: { os: [ubuntu-22.04], platform: [linux], arch: [x64], part: [app] } }
-    env: *low_env
-    outputs: *low_build_parts_outputs
-    steps: *build_parts_steps
-
-  low_build_linux_arm64_parts:
-    name: Build outgoing Linux arm64 app
-    needs: [gate]
-    if: *paired_drill
-    runs-on: ubuntu-22.04-arm
-    permissions: { contents: read }
-    timeout-minutes: 90
-    strategy: { matrix: { os: [ubuntu-22.04-arm], platform: [linux], arch: [arm64], part: [app] } }
-    env: *low_env
-    outputs: *low_build_parts_outputs
-    steps: *build_parts_steps
-
-  low_package_win_x64:
-    name: Outgoing 0.1.999 (windows-2022, x64)
-    needs: [gate, build_win_x64_parts, low_build_win_x64_parts]
-    runs-on: windows-2022
-    environment: release
-    permissions: { contents: read }
-    timeout-minutes: 60
-    strategy: *package_win_x64_strategy
-    env: *low_env
-    defaults: { run: { shell: bash } }
-    outputs: *package_outputs
-    steps: *package_native_steps
-
-  low_package_win_arm64:
-    name: Outgoing 0.1.999 (windows-11-arm, arm64)
-    needs: [gate, build_win_arm64_parts, low_build_win_arm64_parts]
-    runs-on: windows-11-arm
-    environment: release
-    permissions: { contents: read }
-    timeout-minutes: 60
-    strategy: *package_win_arm64_strategy
-    env: *low_env
-    defaults: { run: { shell: bash } }
-    outputs: *package_outputs
-    steps: *package_native_steps
-
-  low_package_linux_x64:
-    name: Outgoing 0.1.999 (ubuntu-22.04, x64)
-    needs: [gate, build_linux_x64_parts, low_build_linux_x64_parts]
-    runs-on: ubuntu-22.04
-    environment: release
-    permissions: { contents: read }
-    timeout-minutes: 60
-    strategy: *package_linux_x64_strategy
-    env: *low_env
-    outputs: *package_outputs
-    steps: *package_native_steps
-
-  low_package_linux_arm64:
-    name: Outgoing 0.1.999 (ubuntu-22.04-arm, arm64)
-    needs: [gate, build_linux_arm64_parts, low_build_linux_arm64_parts]
-    runs-on: ubuntu-22.04-arm
-    environment: release
-    permissions: { contents: read }
-    timeout-minutes: 60
-    strategy: *package_linux_arm64_strategy
-    env: *low_env
-    outputs: *package_outputs
-    steps: *package_native_steps
-
-  low_native_release:
-    name: Verify outgoing desktop release
-    needs: [gate, low_package_win_x64, low_package_win_arm64, low_package_linux_x64, low_package_linux_arm64, low_package_mac, low_check_mac]
-    runs-on: ubuntu-latest
-    permissions: { actions: read, contents: read }
-    env:
-      JOB_PREFIX: low_
-      EVB_STABLE_MAC_COMMON: ${{ inputs.stable_mac_common }}
-      EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
-      EVB_RELEASE_VERSION: '0.1.999'
-      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-    outputs:
-      leg_ids: ${{ steps.select.outputs.ids }}
-      archive_digest: ${{ steps.upload.outputs.artifact-digest }}
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-    steps: *native_release_steps
+      - name: Expose the verified release archive binding
+        id: binding
+        env:
+          LEG_IDS: ${{ steps.select.outputs.ids }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARCHIVE_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          printf '%sleg_ids=%s\n%sartifact_id=%s\n%sarchive_digest=%s\n' \
+            "$JOB_PREFIX" "$LEG_IDS" "$JOB_PREFIX" "$ARTIFACT_ID" "$JOB_PREFIX" "$ARCHIVE_DIGEST" >> "$GITHUB_OUTPUT"
 
   attest_pair:
     name: Attest verified Stable package sets
-    needs: [gate, native_release, low_native_release, build_android]
+    needs: [gate, native_release, build_android]
     if: ${{ success() && inputs.paired_stable }}
     runs-on: ubuntu-latest
     permissions:
@@ -1279,11 +1090,11 @@ jobs:
           EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
           EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
           EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
-          OUTGOING_LEGS: ${{ needs.low_native_release.outputs.leg_ids }}
+          OUTGOING_LEGS: ${{ needs.native_release.outputs.low_leg_ids }}
           INCOMING_LEGS: ${{ needs.native_release.outputs.leg_ids }}
-          OUTGOING_DIGEST: ${{ needs.low_native_release.outputs.archive_digest }}
+          OUTGOING_DIGEST: ${{ needs.native_release.outputs.low_archive_digest }}
           INCOMING_DIGEST: ${{ needs.native_release.outputs.archive_digest }}
-          OUTGOING_ID: ${{ needs.low_native_release.outputs.artifact_id }}
+          OUTGOING_ID: ${{ needs.native_release.outputs.low_artifact_id }}
           EVB_ANDROID_SIGNING_CERT_SHA256: ${{ vars.EVB_ANDROID_SIGNING_CERT_SHA256 }}
           EVB_ANDROID_TRUSTED_OTA_KEYS: ${{ vars.EVB_ANDROID_TRUSTED_OTA_KEYS }}
           INCOMING_ID: ${{ needs.native_release.outputs.artifact_id }}
@@ -1295,19 +1106,31 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/paired-stable.json
 
-  installed_update_mac_arm64:
-    name: Check installed Stable updates (mac-arm64)
-    needs: [gate, check_mac, low_check_mac]
-    if: *paired_drill
-    runs-on: macos-15
+  installed_update:
+    name: Check installed Stable updates (${{ matrix.system }})
+    needs: [gate, package_native]
+    if: &paired_drill ${{ success() && inputs.paired_stable && needs.gate.outputs.drill == 'true' && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' && github.ref == 'refs/heads/main' && github.ref_protected }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     permissions: { actions: read, contents: read }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: win-x64, key: win_x64, os: windows-2022, suffix: x64-setup.exe }
+          - { system: win-arm64, key: win_arm64, os: windows-11-arm, suffix: arm64-setup.exe }
+          - { system: linux-x64, key: linux_x64, os: ubuntu-22.04, suffix: amd64.deb }
+          - { system: linux-arm64, key: linux_arm64, os: ubuntu-22.04-arm, suffix: arm64.deb }
+    defaults: { run: { shell: bash } }
     env:
-      SYSTEM: mac-arm64
-      SUFFIX: arm64.dmg
-      LEG_JOB: check_mac
+      SYSTEM: ${{ matrix.system }}
+      SUFFIX: ${{ matrix.suffix }}
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
       EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+      OUTGOING_ID: ${{ needs.package_native.outputs[format('low_{0}', matrix.key)] }}
+      OUTGOING_DIGEST: ${{ needs.package_native.outputs[format('low_{0}_digest', matrix.key)] }}
+      INCOMING_ID: ${{ needs.package_native.outputs[matrix.key] }}
+      INCOMING_DIGEST: ${{ needs.package_native.outputs[format('{0}_digest', matrix.key)] }}
     steps: &installed_update_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1321,10 +1144,6 @@ jobs:
         id: inputs
         env:
           GH_TOKEN: ${{ github.token }}
-          OUTGOING_ID: ${{ needs[format('low_{0}', env.LEG_JOB)].outputs.artifact_id }}
-          OUTGOING_DIGEST: ${{ needs[format('low_{0}', env.LEG_JOB)].outputs.artifact_digest }}
-          INCOMING_ID: ${{ needs[env.LEG_JOB].outputs.artifact_id }}
-          INCOMING_DIGEST: ${{ needs[env.LEG_JOB].outputs.artifact_digest }}
         run: |
           py=python3
           if [[ $RUNNER_OS == Windows ]]; then py=python; fi
@@ -1356,66 +1175,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  installed_update_win_x64:
-    name: Check installed Stable updates (win-x64)
-    needs: [gate, package_win_x64, low_package_win_x64]
+  installed_update_mac:
+    name: Check installed Stable updates (mac-arm64)
+    needs: [gate, check_mac]
     if: *paired_drill
-    runs-on: windows-2022
+    runs-on: macos-15
     timeout-minutes: 75
     permissions: { actions: read, contents: read }
     defaults: { run: { shell: bash } }
     env:
-      SYSTEM: win-x64
-      SUFFIX: x64-setup.exe
-      LEG_JOB: package_win_x64
+      SYSTEM: mac-arm64
+      SUFFIX: arm64.dmg
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
       EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
-    steps: *installed_update_steps
-
-  installed_update_win_arm64:
-    name: Check installed Stable updates (win-arm64)
-    needs: [gate, package_win_arm64, low_package_win_arm64]
-    if: *paired_drill
-    runs-on: windows-11-arm
-    timeout-minutes: 75
-    permissions: { actions: read, contents: read }
-    defaults: { run: { shell: bash } }
-    env:
-      SYSTEM: win-arm64
-      SUFFIX: arm64-setup.exe
-      LEG_JOB: package_win_arm64
-      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-      EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
-    steps: *installed_update_steps
-
-  installed_update_linux_x64:
-    name: Check installed Stable updates (linux-x64)
-    needs: [gate, package_linux_x64, low_package_linux_x64]
-    if: *paired_drill
-    runs-on: ubuntu-22.04
-    timeout-minutes: 75
-    permissions: { actions: read, contents: read }
-    env:
-      SYSTEM: linux-x64
-      SUFFIX: amd64.deb
-      LEG_JOB: package_linux_x64
-      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-      EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
-    steps: *installed_update_steps
-
-  installed_update_linux_arm64:
-    name: Check installed Stable updates (linux-arm64)
-    needs: [gate, package_linux_arm64, low_package_linux_arm64]
-    if: *paired_drill
-    runs-on: ubuntu-22.04-arm
-    timeout-minutes: 75
-    permissions: { actions: read, contents: read }
-    env:
-      SYSTEM: linux-arm64
-      SUFFIX: arm64.deb
-      LEG_JOB: package_linux_arm64
-      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-      EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+      OUTGOING_ID: ${{ needs.check_mac.outputs.low_mac_arm64 }}
+      OUTGOING_DIGEST: ${{ needs.check_mac.outputs.low_mac_arm64_digest }}
+      INCOMING_ID: ${{ needs.check_mac.outputs.mac_arm64 }}
+      INCOMING_DIGEST: ${{ needs.check_mac.outputs.mac_arm64_digest }}
     steps: *installed_update_steps
 
   promote_native:

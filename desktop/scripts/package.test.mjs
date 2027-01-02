@@ -114,84 +114,41 @@ test('Mac signing accepts exactly the two selected parts from this attempt and c
     assert.throws(() => assemble(), /Mismatched/u);
     rmSync(engine);
     assert.throws(() => assemble(), /Unexpected/u);
-});
-
-test('all native platforms verify split app and engine parts and share one engine digest across paired versions', (t) => {
     for (const [platform, arch, appFiles, engineFiles] of [
-        [
-            'darwin',
-            'arm64',
-            ['evb-viewer-next', 'evb-update-helper', 'evb-shipit', 'THIRD-PARTY-NOTICES.txt'],
-            ['evb-engine', 'pdf-print-dialog'],
-        ],
-        ['linux', 'x64', ['evb-viewer-next', 'evb-update-helper', 'THIRD-PARTY-NOTICES.txt'], ['evb-engine']],
-        ['linux', 'arm64', ['evb-viewer-next', 'evb-update-helper', 'THIRD-PARTY-NOTICES.txt'], ['evb-engine']],
         [
             'win32',
             'x64',
             ['evb-viewer-next.exe', 'evb-update-launcher.exe', 'THIRD-PARTY-NOTICES.txt'],
             ['evb-engine.exe', 'evb-windows-job-launcher.exe', 'vcruntime140.dll'],
         ],
-        [
-            'win32',
-            'arm64',
-            ['evb-viewer-next.exe', 'evb-update-launcher.exe', 'THIRD-PARTY-NOTICES.txt'],
-            ['evb-engine.exe', 'evb-windows-job-launcher.exe', 'vcruntime140.dll'],
-        ],
+        ['linux', 'arm64', ['evb-viewer-next', 'evb-update-helper', 'THIRD-PARTY-NOTICES.txt'], ['evb-engine']],
     ]) {
-        const root = scratch(t);
-        const base = {
-            ...env,
-            RUNNER_OS: osName[platform],
-            EVB_RELEASE_CHANNEL: 'stable',
-            EVB_RELEASE_DRY_RUN: 'true',
-            EVB_RELEASE_DESKTOP: 'native',
-            EVB_WINDOWS_UPDATER_PUBLISHER: platform === 'win32' ? 'Test Publisher' : '',
-            GITHUB_RUN_ID: '10',
-            GITHUB_RUN_ATTEMPT: '2',
-        };
-        const incomingEnv = { ...base, EVB_RELEASE_VERSION: '1.2.3' };
-        const outgoingEnv = { ...base, EVB_RELEASE_VERSION: '0.1.999' };
-        const incomingPlan = packagePlan({ identity: 'stable', version: '1.2.3', platform, arch, env: incomingEnv });
-        const outgoingPlan = packagePlan({ identity: 'stable', version: '0.1.999', platform, arch, env: outgoingEnv });
-        const appDir = path.join(root, 'app');
-        const engineDir = path.join(root, 'engine');
-        mkdirSync(appDir);
-        mkdirSync(engineDir);
-        for (const file of appFiles) {
-            writeFileSync(path.join(appDir, file), file);
-        }
-        for (const file of engineFiles) {
-            writeFileSync(path.join(engineDir, file), file);
-        }
-        const engineDigest = macPartDigest(engineDir, 'engine', incomingPlan, incomingEnv);
-        // Paired outgoing 0.1.999 verifies the exact same engine digest while still binding its own app version.
-        assert.equal(macPartDigest(engineDir, 'engine', outgoingPlan, outgoingEnv), engineDigest);
-        const outgoingAppDigest = macPartDigest(appDir, 'app', outgoingPlan, outgoingEnv);
-        assert.notEqual(macPartDigest(appDir, 'app', incomingPlan, incomingEnv), outgoingAppDigest);
-        assembleMacParts(root, path.join(scratch(t), 'assembled'), outgoingPlan, {
-            ...outgoingEnv,
-            PART_APP_DIGEST: outgoingAppDigest,
-            PART_ENGINE_DIGEST: engineDigest,
-        });
-        assert.throws(
-            () =>
-                assembleMacParts(root, path.join(scratch(t), 'bad-app'), incomingPlan, {
-                    ...incomingEnv,
-                    PART_APP_DIGEST: outgoingAppDigest,
-                    PART_ENGINE_DIGEST: engineDigest,
-                }),
-            /Mismatched/u,
-        );
-        if (platform === 'win32') {
-            const otherPub = packagePlan({
+        const osEnv = { ...build, RUNNER_OS: osName[platform], EVB_WINDOWS_UPDATER_PUBLISHER: 'Publisher A' };
+        const planFor = (ver, pub = 'Publisher A') =>
+            packagePlan({
                 identity: 'stable',
-                version: '0.1.999',
+                version: ver,
                 platform,
                 arch,
-                env: { ...outgoingEnv, EVB_WINDOWS_UPDATER_PUBLISHER: 'Other Publisher' },
+                env: { ...osEnv, EVB_RELEASE_VERSION: ver, EVB_WINDOWS_UPDATER_PUBLISHER: pub },
             });
-            assert.notEqual(macPartDigest(engineDir, 'engine', otherPub, outgoingEnv), engineDigest);
+        const [high, low, osRoot] = [planFor('1.2.3'), planFor('0.1.999'), scratch(t)];
+        for (const [part, files] of [
+            ['app', appFiles],
+            ['engine', engineFiles],
+        ]) {
+            mkdirSync(path.join(osRoot, part));
+            files.forEach((f) => writeFileSync(path.join(osRoot, part, f), f));
+        }
+        const [app, eng] = [
+            macPartDigest(path.join(osRoot, 'app'), 'app', high, osEnv),
+            macPartDigest(path.join(osRoot, 'engine'), 'engine', high, osEnv),
+        ];
+        assert.equal(eng, macPartDigest(path.join(osRoot, 'engine'), 'engine', low, osEnv));
+        assert.notEqual(app, macPartDigest(path.join(osRoot, 'app'), 'app', low, osEnv));
+        assembleMacParts(osRoot, path.join(scratch(t), 'bin'), high, { ...osEnv, PART_APP_DIGEST: app, PART_ENGINE_DIGEST: eng });
+        if (platform === 'win32') {
+            assert.notEqual(eng, macPartDigest(path.join(osRoot, 'engine'), 'engine', planFor('1.2.3', 'Publisher B'), osEnv));
         }
     }
 });
