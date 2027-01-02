@@ -270,6 +270,7 @@ struct Shown {
     requires_save_as: bool,
     pages_missing: bool,
     working: Option<store::lease::ReadLease>,
+    current: Option<(u64, store::lease::ReadLease)>,
     version: Option<String>,
     /// The byte revision, as a Save names it.
     token: String,
@@ -285,6 +286,10 @@ impl Shown {
             requires_save_as: self.requires_save_as,
             pages_missing: self.pages_missing,
             working: self.working.as_ref().map(store::lease::ReadLease::again),
+            current: self
+                .current
+                .as_ref()
+                .map(|(id, lease)| (*id, lease.again())),
             version: self.version.clone(),
             token: self.token.clone(),
         }
@@ -452,6 +457,7 @@ impl Slot {
                 requires_save_as: unplaced,
                 pages_missing: false,
                 working: None,
+                current: None,
                 version: self.fact.clone(),
                 token: "0:0".to_owned(),
             };
@@ -472,6 +478,10 @@ impl Slot {
             } else {
                 self.working_lease(document)
             },
+            current: state
+                .current
+                .as_ref()
+                .and_then(|current| document.lease_current().map(|lease| (current.id, lease))),
             version: state.baseline,
             token: format!(
                 "{}:{}",
@@ -2715,6 +2725,10 @@ impl PilotEdit {
     /// Save would publish.
     pub fn working(&self) -> Option<store::lease::ReadLease> {
         self.document.shown().working
+    }
+
+    pub(crate) fn current_lease(&self) -> Option<(u64, store::lease::ReadLease)> {
+        self.document.shown().current
     }
 
     /// Zero-based page. Quads are in PDF user space, TL TR BL BR.

@@ -161,7 +161,7 @@ pub struct QueuedRun {
     pub options: Options,
     /// Admitted document basis and read lease captured when Run was requested.
     pub basis: Basis,
-    pub lease: crate::pilot_edit::OcrBasis,
+    pub lease: Option<crate::store::lease::ReadLease>,
     /// Frozen annotation and metadata edits captured when Run was requested.
     pub output_edits: crate::pilot_edit::OutputEdits,
     pub edits: crate::pilot_edit::PilotEdit,

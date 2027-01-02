@@ -240,7 +240,7 @@ pub struct SharedDocument {
     pub scan: Review,
     pub scan_review: String,
     pending_scan: Option<super::checkpoint::ScanCheckpoint>,
-    pub(super) scan_run: Option<files::Cancel>,
+    pub(super) scan_run: Option<(files::Cancel, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
     scan_progress: scan::ProgressThrottle,
     /// A page operation runs (M18): editing, Save and OCR wait.
@@ -992,6 +992,17 @@ impl SharedDocument {
 
     pub fn version(&self) -> Option<&str> {
         self.version.as_deref()
+    }
+
+    pub(super) fn expected_file_revision(&self) -> Option<String> {
+        let witness = self
+            .version
+            .as_deref()
+            .or_else(|| self.grant.as_ref().map(Grant::version));
+        witness
+            .and_then(crate::engine::witness_revision)
+            .or_else(|| self.scan.on_disk.as_ref().map(|d| d.file.revision.clone()))
+            .or_else(|| (!self.revision.is_empty()).then(|| self.revision.clone()))
     }
 
     /// What a reading place needs to mean the same after a restart. A document without a file is its directory.
