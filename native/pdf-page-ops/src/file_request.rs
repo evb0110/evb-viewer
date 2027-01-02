@@ -670,10 +670,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                             return Err(error.into());
                         }
                     };
-                    let strip =
-                        &mut pixels[(y - top) as usize * stride..(end - top) as usize * stride];
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     if runs {
+                        let strip =
+                            &mut pixels[(y - top) as usize * stride..(end - top) as usize * stride];
                         if let Some(size) = tile_runs::encode(strip) {
                             self.sink()
                                 .write_all(&strip[..size])
