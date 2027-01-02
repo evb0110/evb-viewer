@@ -2560,6 +2560,7 @@ impl Viewer {
     }
 
     /// The toolbar's Pages button: the Pages section of the application menu, under the button.
+    /// That menu inserts pages only at the end, so this one adds before and after the current page.
     fn open_app_menu_section(
         &mut self,
         key: &'static str,
@@ -2579,9 +2580,15 @@ impl Viewer {
                 } if name.as_ref() == label.as_str() => Some(entries),
                 _ => None,
             });
-        let Some(entries) = section else {
+        let Some(mut entries) = section else {
             return;
         };
+        let focus = self.focus_state(window, cx);
+        let insert = [Action::InsertPagesBefore, Action::InsertPagesAfter].map(|action| {
+            self.command_item(action, action.descriptor().1, action.state(focus), cx)
+                .into()
+        });
+        entries.splice(1..1, insert);
         let anchor = match self.buttons.iter().find(|(id, _)| *id == trigger) {
             Some((_, bounds)) => ui::MenuAnchor::BelowEnd(*bounds),
             None => ui::MenuAnchor::Point(window.mouse_position()),
