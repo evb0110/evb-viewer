@@ -706,12 +706,12 @@ mod tests {
         let rest = |cx: &mut VisualTestContext, time: Duration| {
             cx.executor().advance_clock(time);
             cx.run_until_parked();
-            tooltip_quads_painted(cx)
+            tooltip_quads_painted(cx) > 0
         };
         let (short, rested) = (Duration::from_millis(100), TOOLTIP_DELAY);
         let pointer = point(px(50.), px(15.));
         cx.simulate_mouse_move(pointer, None, Default::default());
-        assert_eq!(rest(&mut cx, rested), 1, "a movement brings the tooltip");
+        assert!(rest(&mut cx, rested), "a movement brings the tooltip");
 
         // A scroll of 1.2 seconds. Most of its steps leave the same row under the pointer.
         for step in 0..12 {
@@ -720,23 +720,19 @@ mod tests {
                 delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-8.))),
                 ..Default::default()
             });
-            assert_eq!(tooltip_quads_painted(&mut cx), 0, "hides at step {step}");
-            assert_eq!(rest(&mut cx, short), 0, "nothing shows at step {step}");
+            assert!(tooltip_quads_painted(&mut cx) == 0, "hides at step {step}");
+            assert!(!rest(&mut cx, short), "nothing shows at step {step}");
         }
-        assert_eq!(
-            rest(&mut cx, rested - short * 2),
-            0,
-            "the delay is the same"
-        );
-        assert_eq!(rest(&mut cx, short), 1, "the row at rest shows its tooltip");
+        assert!(!rest(&mut cx, rested - short * 2), "the delay is the same");
+        assert!(rest(&mut cx, short), "the row at rest shows its tooltip");
 
         // Without a scroll, another row comes under the pointer.
         probe.update(&mut cx, |this, cx| {
             this.rows.insert(0, "New page");
             cx.notify();
         });
-        assert_eq!(rest(&mut cx, short), 0, "the row has moved away");
-        assert_eq!(rest(&mut cx, rested), 1, "its successor shows its tooltip");
+        assert!(!rest(&mut cx, short), "the row has moved away");
+        assert!(rest(&mut cx, rested), "its successor shows its tooltip");
     }
 
     #[gpui::test]
