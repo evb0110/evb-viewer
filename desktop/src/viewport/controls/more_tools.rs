@@ -1974,7 +1974,7 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         let history = ["undo", "redo"].map(|id| (id, cx.debug_bounds(id).is_some()));
-        cx.read(|cx| {
+        cx.update(|window, cx| {
             let viewer = view.read(cx);
             assert!(viewer.menu_opened_by("menu", cx));
             let (menu, _) = viewer.controls.menu.as_ref().unwrap();
@@ -1987,11 +1987,24 @@ mod tests {
                 !labels.iter().any(|l| l == "Scan & OCR >"),
                 "Scan & OCR stays on the toolbar at 760 px: {labels:?}"
             );
-            let choices = viewer.controls.choices(cx);
+            // The diagnostic command list omits disabled items. A new document
+            // must still show both grey actions, in Edit or on the bar.
+            let (entries, _) = viewer.more_tools_wide_menu(window, cx);
+            let edit = entries.iter().find_map(|entry| match entry {
+                ui::MenuEntry::Submenu { label, entries, .. } if label.as_ref() == "Edit" => {
+                    Some(entries)
+                }
+                _ => None,
+            });
+            assert_eq!(edit.is_some(), labels.iter().any(|l| l == "Edit >"));
             for (command, on_bar) in history {
+                let in_edit = edit.is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                    matches!(row, ui::MenuEntry::Item(item) if item.value.name() == command)
+                })
+                });
                 assert_ne!(
-                    on_bar,
-                    choices.contains(&command),
+                    on_bar, in_edit,
                     "{command} must be on the bar or in Edit exactly once: {labels:?}"
                 );
             }
