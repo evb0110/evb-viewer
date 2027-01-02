@@ -1051,7 +1051,7 @@ fn a_table_of_single_digits_is_read() {
         eprintln!("skipping real-model OCR test: eng.traineddata missing");
         return;
     };
-    // The same 6 by 10 digits twice: without and with table rules.
+    // The same 6 by 10 digits without rules, with rules, then with rules and a heading.
     let pdf =
         fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/digit-table-scan.pdf"))
             .unwrap();
@@ -1071,24 +1071,29 @@ fn a_table_of_single_digits_is_read() {
         },
     )
     .unwrap();
-    assert_eq!(report.recognized_pages, 2, "report: {report:?}");
+    assert_eq!(report.recognized_pages, 3, "report: {report:?}");
     let written = MemoryHost::new(vec![host.output().unwrap()], 1);
-    let extracted = OcrPdfSession::open(&written)
-        .unwrap()
-        .probe_page_texts(&[1, 2])
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let extracted = session.probe_page_texts(&[1, 2, 3]).unwrap();
+    let saved = session
+        .probe_painted_text_boxes(None, &[2, 3], &HashMap::new())
         .unwrap();
-    for page in 1..=2 {
+    assert_eq!(saved.boxes[&2].len(), 60);
+    assert!(saved.boxes[&3].ends_with(&saved.boxes[&2]));
+    for page in 1..=3 {
         let bytes = host.scratch_bytes(&format!("page-{page}.json")).unwrap();
         let checkpoint: OcrCheckpoint = serde_json::from_slice(&bytes).unwrap();
-        let digits: String = checkpoint.words.iter().map(|w| w.text.as_str()).collect();
+        let words: String = checkpoint.words.iter().map(|w| w.text.as_str()).collect();
+        let heading = if page == 3 { "Theweeklyreturn" } else { "" };
         assert_eq!(
-            digits, "526018159083016613186091390996030824628194821993518190937865",
+            words,
+            format!("{heading}526018159083016613186091390996030824628194821993518190937865"),
             "page {page}"
         );
         // A guessed spanning cell can move the first digits past their neighbours.
         assert_eq!(
             extracted[&page].text.split_whitespace().collect::<String>(),
-            digits,
+            words,
             "saved page {page}"
         );
     }
