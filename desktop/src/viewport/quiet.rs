@@ -313,6 +313,9 @@ mod tests {
         use std::collections::HashMap;
         let (dir, view, cx) = editable_tab(name, cx);
         let mut generation = 1000;
+        let shard: usize = std::env::var("SIM_SHARD").unwrap().parse().unwrap();
+        let _ = shard;
+        let forms = [0u8];
         for (name, w, h, sf, zoom) in [
             ("3026x1840", 1513.0, 920.0, 2.0f32, 4.04),
             ("1200x800", 1200.0, 800.0, 1.0, 1.9),
@@ -320,51 +323,41 @@ mod tests {
             ("1920x1080", 1920.0, 1080.0, 1.0, 3.0),
             ("2400x1600", 1200.0, 800.0, 2.0, 1.9),
         ] {
-            for (book_name, pw, ph) in [("text", 612.0, 792.0), ("layered", 595.0, 842.0)] {
+            for (book_name, pw, ph, zoom, mode) in [
+                ("text", 612.0, 792.0, zoom, crate::layout::ViewMode::Single),
+                ("layered", 595.0, 842.0, zoom, crate::layout::ViewMode::Single),
+                ("narrow", 612.0, 792.0, 0.6 * f64::from(w) / 612.0, crate::layout::ViewMode::Single),
+                ("two pages", 612.0, 792.0, 0.48 * f64::from(w) / 612.0, crate::layout::ViewMode::Facing),
+            ] {
                 for (path, on, step_on, back, step_back, rates) in [
-                    (
-                        "3 on, 1 back",
-                        17,
-                        2.981 / 17.0,
-                        6,
-                        0.9935 / 6.0,
-                        [usize::MAX, 4, 2],
-                    ),
-                    (
-                        "3 on, 1.3 back",
-                        17,
-                        2.981 / 17.0,
-                        8,
-                        1.3 / 8.0,
-                        [usize::MAX, 4, 2],
-                    ),
+                    ("3 on, 1 back", 17, 2.981 / 17.0, 6, 0.9935 / 6.0, [usize::MAX, 4, 2]),
+                    ("3 on, 1.3 back", 17, 2.981 / 17.0, 8, 1.3 / 8.0, [usize::MAX, 4, 2]),
                     ("8 and 8, 10/s", 46, 0.174, 46, 0.174, [4, 2, 1]),
                     ("8 and 8, 5/s", 92, 0.087, 92, 0.087, [4, 2, 1]),
+                    // One tile a frame; for a while on the way out, 20, 44 or 76 steps in, many come.
+                    ("8 and 8, 5/s, once whole", 92, 0.087, 92, 0.087, [20, 44, 76]),
                 ] {
                     for rate in rates {
-                        for form in FORMS {
+                        for form in forms {
                             crate::tiles::FORM.set(form);
-                            let trace = memory == 32
-                                && name == "3026x1840"
+                            let trace = name == "3026x1840"
                                 && book_name == "text"
-                                && ((on == 17 && rate == 4) || (on == 46 && rate == 2));
-                            let area =
-                                gpui::Bounds::new(Default::default(), gpui::size(px(w), px(h)));
+                                && rate == 4
+                                && shard < 4
+                                && memory == 32
+                                && path == "3 on, 1 back";
+                            let area = gpui::Bounds::new(Default::default(), gpui::size(px(w), px(h)));
                             view.update(cx, |viewer, cx| {
                                 let doc = viewer.document.as_mut().unwrap();
                                 doc.tiles.close(&mut viewer.ledger);
                                 doc.tiles.frame_painted(&mut viewer.ledger);
                                 doc.tiles.frame_painted(&mut viewer.ledger);
-                                viewer.ledger =
-                                    crate::ledger::Pool::for_memory(Some(memory << 30)).join();
-                                let page = PageBox {
-                                    view_box: [0.0, 0.0, pw, ph],
-                                    rotation: 0,
-                                    user_unit: 1.0,
-                                };
+                                viewer.ledger = crate::ledger::Pool::for_memory(Some(memory << 30)).join();
+                                let page = PageBox { view_box: [0.0, 0.0, pw, ph], rotation: 0, user_unit: 1.0 };
                                 doc.pages = vec![page; 30];
                                 doc.pages_generation += 1;
                                 viewer.continuous = true;
+                                viewer.view_mode = mode;
                                 viewer.zoom = super::super::Zoom::Manual(zoom);
                                 viewer.clear_quiet();
                                 viewer.prepare(area, sf, false, cx);
@@ -374,20 +367,14 @@ mod tests {
                             });
                             let mut asked: HashMap<TileKey, u32> = HashMap::new();
                             // What the window holds: bytes, the last frame that showed it, asked to go.
-                            let mut glass: HashMap<gpui::ImageId, (u64, u64, bool)> =
-                                HashMap::new();
+                            let mut glass: HashMap<gpui::ImageId, (u64, u64, bool)> = HashMap::new();
                             let (mut number, mut uploads) = (0u64, 0u32);
-                            let (mut window_peak, mut gpu_peak, mut used_peak, mut uncounted) =
-                                (0u64, 0u64, 0u64, 0i64);
+                            let mut up = [0u32; 3];
+                            let (mut window_peak, mut gpu_peak, mut used_peak, mut uncounted) = (0u64, 0u64, 0u64, 0i64);
                             let mut start: Vec<TileKey> = Vec::new();
-                            let mut frame =
-                                |dy: f64,
-                                 rate: usize,
-                                 asked: &mut HashMap<TileKey, u32>,
-                                 start: &[TileKey],
-                                 cx: &mut VisualTestContext| {
-                                    cx.executor().advance_clock(Duration::from_micros(16_667));
-                                    view.update(cx, |viewer, cx| {
+                            let mut frame = |dy: f64, rate: usize, asked: &mut HashMap<TileKey, u32>, start: &[TileKey], cx: &mut VisualTestContext| {
+                                cx.executor().advance_clock(Duration::from_micros(16_667));
+                                view.update(cx, |viewer, cx| {
                                     if dy != 0.0 {
                                         viewer.scroll_by(0.0, dy);
                                     }
@@ -399,11 +386,14 @@ mod tests {
                                     let doc = viewer.document.as_mut().unwrap();
                                     let missing = planned.iter().filter(|key| doc.tiles.image(key).is_none()).count();
                                     number += 1;
+                                    let before = uploads;
                                     for (_, image, key) in &drawn.images {
                                         let Some(key) = key else { continue };
                                         doc.tiles.painted(key, &mut viewer.ledger);
                                         glass.entry(image.id).or_insert_with(|| { uploads += 1; (key.bytes(), 0, false) }).1 = number;
                                     }
+                                    let phase = if dy > 0.0 { 0 } else if dy < 0.0 { 1 } else { 2 };
+                                    up[phase] = up[phase].max(uploads - before);
                                     let held: u64 = glass.values().map(|(bytes, ..)| bytes).sum();
                                     window_peak = window_peak.max(held);
                                     gpu_peak = gpu_peak.max(viewer.ledger.gpu());
@@ -446,64 +436,117 @@ mod tests {
                                     }
                                     (missing, planned)
                                 })
-                                };
+                            };
                             if trace {
                                 println!("TRACE {path}|{rate}|form {form}");
                             }
                             for _ in 0..40 {
-                                let (missing, planned) =
-                                    frame(0.0, usize::MAX, &mut asked, &start, cx);
+                                let (missing, planned) = frame(0.0, usize::MAX, &mut asked, &start, cx);
                                 if !start.is_empty() && missing > 0 {
-                                    println!(
-                                        "STILL {memory} GB|{name}|{book_name}|{path}|{rate}|{form}|missing {missing} of {}, the same view {}|gone {}",
-                                        planned.len(),
-                                        planned == start,
-                                        crate::tiles::RETIRED.take().join(" ")
-                                    );
+                                    println!("STILL {memory} GB|{name}|{book_name}|{path}|{rate}|{form}|missing {missing} of {}, the same view {}|gone {}", planned.len(), planned == start, crate::tiles::RETIRED.take().join(" "));
                                 }
                                 start = if missing == 0 { planned } else { start };
                             }
                             let cells = start.len();
                             asked.clear();
                             let mut out = 0;
-                            for _ in 0..on {
-                                out += u32::from(
-                                    frame(step_on * f64::from(h), rate, &mut asked, &start, cx).0
-                                        > 0,
-                                );
+                            let burst = path.ends_with("once whole").then_some(rate);
+                            let rate = if burst.is_some() { 1 } else { rate };
+                            let mut whole = 0;
+                            for step in 0..on {
+                                let rate = match burst {
+                                    Some(at) if (at..at + 12).contains(&step) => 16,
+                                    _ => rate,
+                                };
+                                let gone = frame(step_on * f64::from(h), rate, &mut asked, &start, cx).0;
+                                out += u32::from(gone > 0);
+                                whole += u32::from(gone == 0);
                             }
-                            let there = view.update(cx, |viewer, _| {
-                                viewer.document.as_ref().unwrap().tiles.present()
-                            });
+                            let there = view.update(cx, |viewer, _| viewer.document.as_ref().unwrap().tiles.present());
                             let mut needed = std::collections::HashSet::new();
                             let (mut way, mut end, mut home) = (0, 0, Vec::new());
-                            for _ in 0..back {
-                                (end, home) =
-                                    frame(-step_back * f64::from(h), rate, &mut asked, &start, cx);
+                            let (mut passed, mut kept) = (std::collections::HashSet::new(), 0);
+                            for step in 0..back {
+                                // Just before the start comes into sight again.
+                                if step + (1.2 / step_back) as usize == back {
+                                    let now = view.update(cx, |viewer, _| viewer.document.as_ref().unwrap().tiles.present());
+                                    kept = start.iter().filter(|key| now.contains(*key)).count();
+                                }
+                                (end, home) = frame(-step_back * f64::from(h), rate, &mut asked, &start, cx);
                                 needed.extend(home.iter().cloned());
+                                if f64::from(step as u32 + 1) * step_back <= 1.4 {
+                                    passed.extend(home.iter().cloned());
+                                }
                                 way += u32::from(end > 0);
                             }
                             let mut late = 0;
                             for _ in 0..60 {
                                 late += u32::from(frame(0.0, rate, &mut asked, &start, cx).0 > 0);
                             }
+                            println!("UP {memory} GB|{name}|{book_name}|{path}|{rate}|{burst:?}|{cells}|{}|{}|{}", up[0], up[1], up[2]);
                             println!(
-                                "SIM {memory} GB|{name}|{book_name}|{path}|{}|{form}|{cells}|{out}|{way}|{late}|{end}|{}|{uploads}|{}|{}|{}|{}|{}|{}",
-                                if rate > 400 {
-                                    "all".into()
-                                } else {
-                                    rate.to_string()
-                                },
+                                "SIM {memory} GB|{name}|{book_name}|{path}|{}|{form}|{cells}|{out}|{way}|{late}|{end}|{}|{uploads}|{}|{}|{}|{}|{}|{}|{whole}|{kept}|{}|{}",
+                                if let Some(at) = burst { format!("whole at {at}") } else if rate > 400 { "all".into() } else { rate.to_string() },
                                 asked.values().map(|n| n - 1).sum::<u32>(),
-                                window_peak >> 20,
-                                gpu_peak >> 20,
-                                used_peak >> 20,
-                                uncounted >> 20,
+                                window_peak >> 20, gpu_peak >> 20, used_peak >> 20, uncounted >> 20,
                                 needed.iter().filter(|key| !there.contains(*key)).count(),
                                 home.iter().filter(|key| !there.contains(*key)).count(),
+                                passed.len(),
+                                passed.iter().filter(|key| !there.contains(*key)).count(),
                             );
                         }
                     }
+                }
+            }
+        }
+        // Zoom steps of a page much smaller than the glass, and of one that fills it: what is kept?
+        for (w, h, sf) in [(1513.0, 920.0, 2.0f32), (1200.0, 800.0, 1.0), (1920.0, 1080.0, 1.0)] {
+            for (pages, from, to) in [(1, 0.25, 0.6), (30, 0.25, 0.6), (30, 1.0, 2.4)] {
+                for form in forms {
+                    crate::tiles::FORM.set(form);
+                    let area = gpui::Bounds::new(Default::default(), gpui::size(px(w), px(h)));
+                    let (mut most, mut rest) = (0u64, Vec::new());
+                    view.update(cx, |viewer, cx| {
+                        let doc = viewer.document.as_mut().unwrap();
+                        doc.tiles.close(&mut viewer.ledger);
+                        doc.tiles.frame_painted(&mut viewer.ledger);
+                        doc.tiles.frame_painted(&mut viewer.ledger);
+                        viewer.ledger = crate::ledger::Pool::for_memory(Some(memory << 30)).join();
+                        let page = PageBox { view_box: [0.0, 0.0, 612.0, 792.0], rotation: 0, user_unit: 1.0 };
+                        doc.pages = vec![page; pages];
+                        doc.pages_generation += 1;
+                        viewer.continuous = true;
+                        viewer.view_mode = crate::layout::ViewMode::Single;
+                        viewer.zoom = super::super::Zoom::Manual(from);
+                        viewer.clear_quiet();
+                        viewer.prepare(area, sf, false, cx);
+                        viewer.jump(if pages > 1 { 4 } else { 1 });
+                        viewer.clear_page_turn_hold();
+                        viewer.clear_quiet();
+                    });
+                    for step in 0..=8 {
+                        view.update(cx, |viewer, _| viewer.zoom = super::super::Zoom::Manual(from + (to - from) * f64::from(step) / 8.0));
+                        for _ in 0..12 {
+                            cx.executor().advance_clock(Duration::from_micros(16_667));
+                            view.update(cx, |viewer, cx| {
+                                let drawn = viewer.prepare(area, sf, false, cx);
+                                let doc = viewer.document.as_mut().unwrap();
+                                for key in drawn.images.iter().filter_map(|(.., key)| key.as_ref()) {
+                                    doc.tiles.painted(key, &mut viewer.ledger);
+                                }
+                                most = most.max(viewer.ledger.used());
+                                doc.tiles.frame_painted(&mut viewer.ledger);
+                                while let Some(key) = doc.tiles.next_request(generation, &viewer.ledger) {
+                                    doc.tiles.delivered(generation, true, &mut viewer.ledger);
+                                    let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                                    doc.tiles.uploaded(&key, image, &mut viewer.ledger);
+                                    generation += 1;
+                                }
+                            });
+                        }
+                        rest.push(view.update(cx, |viewer, _| viewer.ledger.used() >> 20));
+                    }
+                    println!("ZOOM {memory} GB|{w}x{h}x{sf}|{pages} pages|{from} to {to}|{form}|{}|{rest:?}", most >> 20);
                 }
             }
         }
@@ -511,21 +554,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sim_store_path_2(cx: &mut TestAppContext) {
-        sim_store_path(2, "sim-2", cx);
-    }
+    fn sim_store_path_2(cx: &mut TestAppContext) { sim_store_path(2, "sim-2", cx); }
     #[gpui::test]
-    fn sim_store_path_4(cx: &mut TestAppContext) {
-        sim_store_path(4, "sim-4", cx);
-    }
+    fn sim_store_path_4(cx: &mut TestAppContext) { sim_store_path(4, "sim-4", cx); }
     #[gpui::test]
-    fn sim_store_path_8(cx: &mut TestAppContext) {
-        sim_store_path(8, "sim-8", cx);
-    }
+    fn sim_store_path_8(cx: &mut TestAppContext) { sim_store_path(8, "sim-8", cx); }
     #[gpui::test]
-    fn sim_store_path_32(cx: &mut TestAppContext) {
-        sim_store_path(32, "sim-32", cx);
-    }
+    fn sim_store_path_32(cx: &mut TestAppContext) { sim_store_path(32, "sim-32", cx); }
 
     #[gpui::test]
     fn a_repaint_in_a_wheel_pause_leaves_the_reader_free_for_zoom(cx: &mut TestAppContext) {
