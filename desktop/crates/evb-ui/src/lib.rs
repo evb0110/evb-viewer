@@ -7,6 +7,7 @@ pub mod contrast;
 pub mod disclosure;
 pub mod drag;
 pub mod field;
+pub mod fold;
 pub mod handle;
 pub mod icon_button;
 pub mod look;
@@ -34,6 +35,7 @@ pub mod tokens;
 pub mod tooltip;
 
 pub use drag::RowDrag;
+pub use fold::fold;
 pub use look::Look;
 pub use overlay::{OverlayHandle, OverlayKind, PopupScope, WindowOverlays};
 pub use panel::RowMark;

@@ -4772,6 +4772,13 @@ mod tests {
                 v.scan_follow_pages(&Ok(Some(del_last)), 2, cx);
                 assert_eq!(v.scan.page, 2);
                 assert_eq!(v.scan.selected.iter().copied().collect::<Vec<_>>(), vec![2]);
+
+                // Undo of a split puts a reader of the second half on the whole page.
+                (v.scan.page, v.scan.selected) = (2, crate::ui::Selection::single(Some(2)));
+                let undo = PageMap::split(2, &[0]).unwrap().invert();
+                v.scan_follow_pages(&Ok(Some(undo)), 2, cx);
+                assert_eq!(v.scan.page, 1);
+                assert_eq!(v.scan.selected.iter().copied().collect::<Vec<_>>(), vec![1]);
             });
         });
         let _ = std::fs::remove_dir_all(dir);

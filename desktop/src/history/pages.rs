@@ -23,6 +23,9 @@ pub struct PageMap {
     /// Zero-based result pages whose geometry changed in place (rotation, crop): the same page, drawn anew.
     /// Of a page split in two, both halves.
     touched: Vec<u32>,
+    /// A page before and a result page that share content without being the same page, in order: a page
+    /// cut in two and its added half, or that half and the page it is part of again.
+    shared: Vec<(u32, u32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +65,7 @@ impl PageMap {
             previous: count,
             pages: (0..count).map(Slot::From).collect(),
             touched: Vec::new(),
+            shared: Vec::new(),
         }
     }
 
@@ -86,6 +90,7 @@ impl PageMap {
                 .map(Slot::From)
                 .collect(),
             touched: Vec::new(),
+            shared: Vec::new(),
         })
     }
 
@@ -103,6 +108,7 @@ impl PageMap {
             previous: count,
             pages: order.iter().copied().map(Slot::From).collect(),
             touched: Vec::new(),
+            shared: Vec::new(),
         })
     }
 
@@ -140,6 +146,7 @@ impl PageMap {
             previous: count,
             pages,
             touched: Vec::new(),
+            shared: Vec::new(),
         })
     }
 
@@ -154,6 +161,7 @@ impl PageMap {
             if split.binary_search(&page).is_ok() {
                 map.pages.push(Slot::Inserted);
                 map.touched.extend([at, at + 1]);
+                map.shared.push((page, at + 1));
             }
         }
         Ok(map)
@@ -197,21 +205,16 @@ impl PageMap {
         &self.pages
     }
 
-    /// Where the one-based `pages` are now: of a page split in two, both halves.
+    /// Where the one-based `pages` are now: of a page split in two, both halves, and of either half
+    /// the page they are again.
     pub fn follow(&self, pages: &BTreeSet<u32>) -> BTreeSet<u32> {
-        let mut now = BTreeSet::new();
-        for (index, slot) in (0..).zip(&self.pages) {
-            let follows = match slot {
-                Slot::From(old) => pages.contains(&(old + 1)),
-                // An added page drawn anew is the other half of the one before it.
-                Slot::Inserted => {
-                    now.contains(&index) && self.redrawn(index - 1) && self.redrawn(index)
-                }
-            };
-            if follows {
-                now.insert(index + 1);
-            }
-        }
+        let mut now: BTreeSet<u32> = (1..)
+            .zip(&self.pages)
+            .filter(|(_, slot)| matches!(slot, Slot::From(old) if pages.contains(&(old + 1))))
+            .map(|(page, _)| page)
+            .collect();
+        let shared = self.shared.iter();
+        now.extend(shared.filter_map(|(old, new)| pages.contains(&(old + 1)).then_some(new + 1)));
         now
     }
 
@@ -223,11 +226,24 @@ impl PageMap {
             .map(|index| index as u32)
     }
 
-    /// Where a reader on `page` goes: the page itself, else the first surviving page after it, else the
-    /// last page (Electron's `mapHistoryPage` clamps a removed page the same way).
+    /// The zero-based page that shows what `page` showed: itself, else the first that has part of it.
+    pub fn shown_on(&self, page: u32) -> Option<u32> {
+        self.map(page)
+            .or_else(|| self.sharing(page).next().map(|(_, new)| *new))
+    }
+
+    /// The pairs of `shared` for zero-based `page` of the document before.
+    fn sharing(&self, page: u32) -> impl Iterator<Item = &(u32, u32)> {
+        let from = self.shared.partition_point(|(old, _)| *old < page);
+        let pairs = self.shared[from..].iter();
+        pairs.take_while(move |(old, _)| *old == page)
+    }
+
+    /// Where a reader on `page` goes: the page that shows it, else the first surviving page after it,
+    /// else the last page (Electron's `mapHistoryPage` clamps a removed page the same way).
     pub fn locate(&self, page: u32) -> u32 {
-        (page..self.previous)
-            .find_map(|candidate| self.map(candidate))
+        self.shown_on(page)
+            .or_else(|| (page..self.previous).find_map(|candidate| self.map(candidate)))
             .or_else(|| (0..page).rev().find_map(|candidate| self.map(candidate)))
             .unwrap_or(0)
             .min(self.next_count().saturating_sub(1))
@@ -262,18 +278,23 @@ impl PageMap {
                 Slot::From(source) => Some(source),
                 Slot::Inserted => None,
             })
+            .chain(self.shared.iter().map(|(old, _)| *old))
             .collect();
         touched.sort_unstable();
+        touched.dedup();
+        let mut shared: Vec<_> = self.shared.iter().map(|(old, new)| (*new, *old)).collect();
+        shared.sort_unstable();
         Self {
             previous: self.next_count(),
             pages,
             touched,
+            shared,
         }
     }
 
     /// `self` then `next`, as one map.
     pub fn then(&self, next: &Self) -> Self {
-        let pages = next
+        let pages: Vec<_> = next
             .pages
             .iter()
             .map(|slot| match slot {
@@ -285,18 +306,40 @@ impl PageMap {
                 Slot::Inserted => Slot::Inserted,
             })
             .collect();
+        // Looked up for every page of a long book, so not one by one through `map`.
+        let mut places = vec![None; next.previous as usize];
+        for (new, slot) in (0..).zip(&next.pages) {
+            if let Slot::From(page) = slot {
+                places[*page as usize] = Some(new);
+            }
+        }
+        let place = |page: u32| places.get(page as usize).copied().flatten();
         let mut touched: Vec<u32> = self
             .touched
             .iter()
-            .filter_map(|&page| next.map(page))
+            .filter_map(|&page| place(page))
             .chain(next.touched.iter().copied())
             .collect();
         touched.sort_unstable();
         touched.dedup();
+        let mut shared = Vec::new();
+        for (old, between) in &self.shared {
+            shared.extend(place(*between).map(|new| (*old, new)));
+            shared.extend(next.sharing(*between).map(|(_, new)| (*old, *new)));
+        }
+        for (between, new) in &next.shared {
+            if let Some(Slot::From(old)) = self.pages.get(*between as usize) {
+                shared.push((*old, *new));
+            }
+        }
+        shared.retain(|(old, new)| pages[*new as usize] != Slot::From(*old));
+        shared.sort_unstable();
+        shared.dedup();
         Self {
             previous: self.previous,
             pages,
             touched,
+            shared,
         }
     }
 }
@@ -409,5 +452,84 @@ mod tests {
             .then(&PageMap::delete(3, &[2]).unwrap());
         assert_eq!(sources(&map.invert()), [Some(1), None, Some(0)]);
         assert_eq!(map.invert().not_as_before(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn halves_and_their_page_follow_each_other_through_undo_and_later_changes() {
+        // Pages 3 and 5 of 6 are cut: 1 2 3a 3b 4 5a 5b 6.
+        let split = PageMap::split(6, &[2, 4]).unwrap();
+        let undo = split.invert();
+        let places = |map: &PageMap| {
+            (0..map.previous_count())
+                .map(|page| map.locate(page))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(places(&undo), [0, 1, 2, 2, 3, 4, 4, 5]);
+        assert_eq!(undo.invert(), split);
+        assert_eq!(undo.map(3), None, "a half is not the whole page");
+        let follow = |map: &PageMap, pages: &[u32]| {
+            let pages = map.follow(&pages.iter().copied().collect());
+            pages.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(follow(&split, &[3, 4]), [3, 4, 5]);
+        assert_eq!(follow(&undo, &[4, 8]), [3, 6]);
+        // A page apart from its half, in front of it or after an added one, is still found.
+        let moved = PageMap::move_pages(8, &[3], 0).unwrap();
+        assert_eq!(follow(&split.then(&moved), &[3]), [1, 4]);
+        let added = PageMap::insert(6, 2, 1).unwrap();
+        assert_eq!(places(&undo.then(&added)), [0, 1, 3, 3, 4, 5, 5, 6]);
+        let before = PageMap::insert(6, 0, 1).unwrap().invert();
+        assert_eq!(follow(&before.then(&split), &[4, 7]), [3, 4, 8]);
+        // A turned page with a turned blank page behind it is not a cut page.
+        let blank = PageMap::insert(2, 1, 1).unwrap();
+        let turned = blank.then(&PageMap::touch(3, &[0, 1]).unwrap());
+        assert_eq!(follow(&turned, &[1]), [1]);
+    }
+
+    #[test]
+    fn changes_as_one_map_follow_pages_as_they_do_one_by_one() {
+        // Page 2 of 3 is cut: 1 2a 2b 3. Then a change of those four.
+        let split = PageMap::split(3, &[1]).unwrap();
+        let first_gone = PageMap::delete(4, &[1]).unwrap();
+        let first_gone_rest_moved = first_gone.then(&PageMap::move_pages(3, &[1], 0).unwrap());
+        for (next, left) in [
+            (&first_gone, 2),
+            (&PageMap::delete(4, &[2]).unwrap(), 2),
+            (&first_gone_rest_moved, 1),
+        ] {
+            let both = split.then(next);
+            assert_eq!(both.follow(&BTreeSet::from([2])), BTreeSet::from([left]));
+        }
+        assert_eq!(
+            split.then(&first_gone).map(1),
+            None,
+            "a half is not the page"
+        );
+        assert_eq!(split.then(&first_gone).locate(1), 1);
+        let again = [&[1][..], &[2], &[1, 2]].map(|cut| PageMap::split(4, cut).unwrap());
+        for next in [&first_gone, &first_gone_rest_moved, &split.invert()]
+            .into_iter()
+            .chain(&again)
+        {
+            for (one, two) in [
+                (split.clone(), next.clone()),
+                (next.invert(), split.invert()),
+                (split.invert(), split.clone()),
+            ] {
+                let both = one.then(&two);
+                for page in 1..=one.previous_count() {
+                    let page = BTreeSet::from([page]);
+                    assert_eq!(
+                        both.follow(&page),
+                        two.follow(&one.follow(&page)),
+                        "{both:?}"
+                    );
+                }
+                assert_eq!(
+                    both.invert().shared,
+                    two.invert().then(&one.invert()).shared
+                );
+            }
+        }
     }
 }
