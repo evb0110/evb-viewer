@@ -706,12 +706,22 @@ impl Viewer {
     }
 
     /// Stable's Clear: it drops the page selection and the form's choices, and writes no labels.
-    pub(in crate::viewport) fn clear_sidebar_numbering(&mut self, cx: &mut Context<Self>) {
+    /// The form as it opens: nothing the reader entered stays in it, so a restart loses nothing.
+    pub(in crate::viewport) fn clear_sidebar_numbering(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.rail.selection.clear();
         self.rested = false;
         if let Some(state) = self.tab.sidebar.as_mut().and_then(|s| s.numbering.as_mut()) {
             state.typed = None;
             state.printed_as = None;
+            state.style = 0;
+            (state.style_select).update(cx, |select, cx| select.set_selected(Some(0), cx));
+            state.last_prefix_text.clear();
+            (state.prefix).update(cx, |field, cx| field.set_text("", window, cx));
+            (state.start).update(cx, |field, cx| field.set_value(Some(1.), Some(window), cx));
             state.edited = false;
         }
         cx.notify();
@@ -938,8 +948,8 @@ impl Viewer {
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                viewer.clear_sidebar_numbering(cx);
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.clear_sidebar_numbering(window, cx);
                             }))
                             .child(clear_label),
                     ),
@@ -1108,7 +1118,7 @@ mod tests {
         assert_eq!(target(cx), (Some((6, 6)), "6".to_owned()));
         assert!(!unapplied(cx), "other pages in an open form");
 
-        // Clear drops the selection, returns to every page and writes no labels.
+        // Clear empties the form, drops the selection, returns to every page and writes no labels.
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx)));
         settle(cx);
         let numbered = labels(cx);
@@ -1121,8 +1131,16 @@ mod tests {
         });
         settle(cx);
         assert!(unapplied(cx));
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.clear_sidebar_numbering(cx)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.clear_sidebar_numbering(window, cx))
+        });
         settle(cx);
+        cx.update(|_, cx| {
+            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+            let state = sidebar.numbering.as_ref().unwrap();
+            assert_eq!(state.prefix.read(cx).text(), "");
+            assert_eq!((state.style, state.start.read(cx).value()), (0, Some(1.)));
+        });
         assert_eq!(labels(cx), numbered);
         assert!(!unapplied(cx), "the reader gave them up");
         assert_eq!(target(cx), (Some((1, 8)), String::new()));
