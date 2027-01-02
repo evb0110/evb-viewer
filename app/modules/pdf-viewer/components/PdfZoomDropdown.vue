@@ -364,9 +364,15 @@ function handleToggleEqualizePageWidths() {
 }
 
 function applyCustomZoom() {
+    const currentDisplayValue = formatZoomValue(normalizedEffectiveZoom.value);
+    if (customZoomValue.value.trim() === currentDisplayValue) {
+        close();
+        return;
+    }
+
     const parsed = Number.parseFloat(customZoomValue.value);
     if (!Number.isFinite(parsed)) {
-        customZoomValue.value = formatZoomValue(normalizedEffectiveZoom.value);
+        customZoomValue.value = currentDisplayValue;
         void nextTick(() => {
             customInputRef.value?.select();
         });

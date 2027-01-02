@@ -392,7 +392,9 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
     assert!(animated.windows(4).any(|chunk| chunk == b"fdAT"));
 
     let pages = boxes(&doc);
-    let prepared = super::prepare_image(&animated).unwrap();
+    let path = doc.source.with_extension("apng");
+    fs::write(&path, animated).unwrap();
+    let prepared = super::read_image(&path).unwrap();
     let draft = PilotEdit::image_draft_from_prepared(0, pages[0], prepared, None);
     doc.edits.accept_image(draft).unwrap();
     let saved = doc.edits.save(None, &doc.revision, &pages);
