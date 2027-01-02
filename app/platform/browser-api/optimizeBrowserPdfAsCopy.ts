@@ -27,7 +27,7 @@ import { createRequestId, type TRequestId } from '@contracts/shared';
 import { isAbortError } from '@contracts/isAbortError';
 import { createPdfConformanceProfile, getPdfOptimizeRefusalReason } from '@pdf-core/pdfConformanceHelpers';
 import { optimizeProgress, optimizeValidation } from '@pdf-core/pdfOptimization';
-import { normalizePdfPageRotation, type TPdfPageQuarterRotation } from '@pdf-core/popplerPageGeometry';
+import { normalizePdfPageRotation, type TPdfPageQuarterRotation } from '@pdf-core/pdfPageRotation';
 import { runBrowserEngine } from './runBrowserEngine';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { createBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';

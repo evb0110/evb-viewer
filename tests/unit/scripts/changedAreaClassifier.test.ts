@@ -343,7 +343,6 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
 const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'unit_wasm', 'build_wasm'];
 const BROWSER_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration'];
 const PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement', 'browser_integration'];
-const DESKTOP_PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement'];
 const NATIVE_AND_ARTIFACT_JOBS = [...PRODUCT_JOBS, 'scan_cleanup_oracles'];
 const ARTIFACT_JOBS = [...NATIVE_AND_ARTIFACT_JOBS];
 const NATIVE_RUNTIME_JOBS = NATIVE_AND_ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
@@ -465,21 +464,12 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it('runs lint and unit for the lint plugin and desktop gates for the desktop WASM manifest', () => {
+    it('runs lint and unit for the lint plugin and widens on unknown files', () => {
         const lintPlugin = 'oxlint-plugin-invariants.mjs';
-        const desktopManifest = 'scripts/desktopWasmManifest.mjs';
         const options = COMPLETE_PR;
         expect(classifyChangedFiles([lintPlugin], options)).toMatchObject({ selected: BASE_JOBS, browser_specs: [] });
         expect(selectLocalPrelandChecks([lintPlugin]).unit_projects).toEqual(['unit-scripts', 'unit-policy']);
-        expect(classifyChangedFiles([desktopManifest], options)).toMatchObject({
-            selected: DESKTOP_PRODUCT_JOBS,
-            browser_specs: [],
-        });
-        expect(selectLocalPrelandChecks([desktopManifest]).unit_projects).toEqual(['unit-scripts', 'integration-wasm']);
-        expect(selectLocalPrelandChecks([desktopManifest]).commands).toContain(
-            'node scripts/ensure-wasm-artifacts.mjs && node scripts/build-scan-primitives-simd-oracle.mjs && pnpm exec vitest run --project unit-scripts --project integration-wasm',
-        );
-        expect(classifyChangedFiles([lintPlugin, desktopManifest, 'unknown/new-file.txt'], options).selected).toEqual(ALL_JOBS);
+        expect(classifyChangedFiles([lintPlugin, 'unknown/new-file.txt'], options).selected).toEqual(ALL_JOBS);
     });
 
     it('selects browser integration for app changes', () => {
@@ -2452,7 +2442,7 @@ describe('changed-area classifier', () => {
         });
 
         it('builds fixture-codec before dependent unit and browser suites in local preland plans', () => {
-            const tiffPlan = selectLocalPrelandChecks(['tests/unit/contracts/tiffEncoding.test.ts']);
+            const tiffPlan = selectLocalPrelandChecks(['tests/unit/pdf-core/rasterImageMetadata.test.ts']);
             const buildIndex = tiffPlan.commands.indexOf('pnpm run build:fixture-codec');
             const unitIndex = tiffPlan.commands.findIndex((cmd) => cmd.includes('--project unit-core'));
             expect(buildIndex).toBeGreaterThan(-1);

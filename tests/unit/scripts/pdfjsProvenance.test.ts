@@ -7,23 +7,9 @@ import { basename, join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-const { isPdfjsPackagePath } = await import(pathToFileURL(resolve(process.cwd(), 'scripts/lib/pdfjs-package-path.mjs')).href);
 const { absoluteSourceMapPath, inspectArchive, parseArchiveListing, parseManifest, verify } = await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/verify-pdfjs-provenance.mjs')).href
 );
-
-describe('PDF.js package path classification', () => {
-    it.each([
-        'node_modules/pdfjs-dist/build/pdf.mjs',
-        'C:\\repo\\node_modules\\.pnpm\\pdfjs-dist@6.3.311\\node_modules\\pdfjs-dist\\build\\pdf.mjs',
-    ])('recognizes %s', (filePath) => {
-        expect(isPdfjsPackagePath(filePath)).toBe(true);
-    });
-
-    it.each(['node_modules/pdfjs-dist-codex-preview/build/pdf.mjs'])('does not recognize %s', (filePath) => {
-        expect(isPdfjsPackagePath(filePath)).toBe(false);
-    });
-});
 
 describe('PDF.js provenance attack fixtures', () => {
     type TFixturePreparation = (root: string) => Promise<unknown> | unknown;

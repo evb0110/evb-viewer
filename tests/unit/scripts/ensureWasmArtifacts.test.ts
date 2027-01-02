@@ -5,7 +5,6 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactCacheMissError } from '@scripts/lib/local-artifact-cache.mjs';
 import { stageWasmArtifact } from '@scripts/build-wasm-tool.mjs';
-import { readDesktopWasmPins } from '@scripts/desktopWasmManifest.mjs';
 import type { IWasmArtifact } from '@scripts/wasm-artifacts.mjs';
 import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS } from '@scripts/wasm-artifacts.mjs';
 import {
@@ -296,16 +295,15 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleTransferReceipt);
 
         // Case 1: restoring stale artifacts from the local cache invalidates the stale transfer receipt.
-        expect(readDesktopWasmPins(tempWorktree)['pdf-search']).toBe('0'.repeat(64));
-        expect(readDesktopWasmPins(tempWorktree).djvu).toBe('0'.repeat(64));
+        expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(true);
         await ensureWasmArtifacts({
             env: localEnv,
             restoreOnly: true,
             root: tempWorktree,
         });
         expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(false);
-        expect(readDesktopWasmPins(tempWorktree)['pdf-search']).toBe(expectedSha256ById.get('pdf-search'));
-        expect(readDesktopWasmPins(tempWorktree).djvu).toBe(expectedSha256ById.get('djvu'));
+        expect(readWasmStageRecords(tempWorktree)['pdf-search']?.sha256).toBe(expectedSha256ById.get('pdf-search'));
+        expect(readWasmStageRecords(tempWorktree).djvu?.sha256).toBe(expectedSha256ById.get('djvu'));
         expect(
             createHash('sha256')
                 .update(readFileSync(path.join(tempWorktree, 'public/wasm/evb-pdf-search.wasm')))
@@ -315,7 +313,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         // Already-current files must also pass restore-only with an empty cache.
         rmSync(localCacheDir, { recursive: true });
         writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleTransferReceipt);
-        expect(readDesktopWasmPins(tempWorktree)['pdf-search']).toBe('0'.repeat(64));
+        expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(true);
 
         await ensureWasmArtifacts({
             env: localEnv,
@@ -323,8 +321,8 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
             root: tempWorktree,
         });
         expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(false);
-        expect(readDesktopWasmPins(tempWorktree)['pdf-search']).toBe(expectedSha256ById.get('pdf-search'));
-        expect(readDesktopWasmPins(tempWorktree).djvu).toBe(expectedSha256ById.get('djvu'));
+        expect(readWasmStageRecords(tempWorktree)['pdf-search']?.sha256).toBe(expectedSha256ById.get('pdf-search'));
+        expect(readWasmStageRecords(tempWorktree).djvu?.sha256).toBe(expectedSha256ById.get('djvu'));
 
         // Even a matching stage record cannot make an incompatible binary current.
         const records = readWasmStageRecords(tempWorktree);
