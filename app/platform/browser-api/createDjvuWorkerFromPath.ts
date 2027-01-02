@@ -371,49 +371,38 @@ export async function searchDjvuWorkerText(worker: TBrowserDjvuWorker, options: 
     let progressResultsStartIndex = 0;
     const resultOffset = options.resultOffset ?? 0;
     let matchIndex = 0;
-    let pagesScanned = 0;
     let pagesWritten = 0;
-    let incompleteText = false;
+    let readablePages = 0;
+    let lastReadError: unknown;
     const missingTextPageSample: number[] = [];
+    let pageNumber = 0;
 
-    for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+    for (pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
         options.signal.throwIfAborted();
-        let pageText: IDjvuPageTextRaw | null = null;
-        try {
-            pageText = await worker.getPageText(pageNumber, { includeZones: true });
-        } catch (error) {
-            options.signal.throwIfAborted();
-            if (isAbortError(error)) {
-                throw error;
-            }
+        let pageText: IDjvuPageTextRaw | undefined;
+        let readError: unknown;
+        for (const includeZones of [true, false]) {
             try {
-                pageText = await worker.getPageText(pageNumber, { includeZones: false });
-            } catch (fallbackError) {
+                pageText = await worker.getPageText(pageNumber, { includeZones });
+                break;
+            } catch (error) {
                 options.signal.throwIfAborted();
-                if (isAbortError(fallbackError)) {
-                    throw fallbackError;
+                if (isAbortError(error)) {
+                    throw error;
                 }
-                incompleteText = true;
-                if (missingTextPageSample.length < 80) {
-                    missingTextPageSample.push(pageNumber);
-                }
+                readError = error;
             }
         }
-        options.signal.throwIfAborted();
-        pagesScanned = pageNumber;
-        if (pageText === null) {
-            options.onProgress?.({
-                requestId: options.requestId,
-                processed: pageNumber,
-                total: pageCount,
-                results: [],
-                resultsStartIndex: progressResultsStartIndex,
-                truncated,
-                status: 'running',
-            });
-            await yieldToBrowser();
-            continue;
+        if (pageText === undefined) {
+            lastReadError = readError;
+            if (missingTextPageSample.length < 80) {
+                missingTextPageSample.push(pageNumber);
+            }
+            pageText = { text: '', pageWidth: 0, pageHeight: 0, zones: [] };
+        } else {
+            readablePages += 1;
         }
+        options.signal.throwIfAborted();
         const searchable = buildBrowserDjvuSearchPage(pageText);
         if (searchable.text.length > 0) {
             pagesWritten += 1;
@@ -520,23 +509,22 @@ export async function searchDjvuWorkerText(worker: TBrowserDjvuWorker, options: 
         await yieldToBrowser();
     }
 
+    if (pageCount > 0 && readablePages === 0 && lastReadError !== undefined) {
+        throw lastReadError;
+    }
     results.sort((first, second) => first.matchIndex - second.matchIndex);
-    return {
-        results,
-        truncated,
-        ...(incompleteText
+    const coverage =
+        missingTextPageSample.length > 0
             ? {
-                  coverage: {
-                      pageCount,
-                      pagesScanned,
-                      pagesWritten,
-                      truncated: false,
-                      incompleteText: true as const,
-                      missingTextPageSample,
-                  },
+                  pageCount,
+                  pagesScanned: Math.min(pageNumber, pageCount),
+                  pagesWritten,
+                  truncated: false,
+                  incompleteText: true as const,
+                  missingTextPageSample,
               }
-            : {}),
-    };
+            : undefined;
+    return { results, truncated, ...(coverage ? { coverage } : {}) };
 }
 
 const workerSources = new WeakMap<

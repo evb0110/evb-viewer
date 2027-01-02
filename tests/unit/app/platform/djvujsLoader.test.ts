@@ -758,6 +758,28 @@ describe('DjVu document components (DjVu WASM worker source)', () => {
                 signal: abortController.signal,
             }),
         ).rejects.toMatchObject({ name: 'AbortError' });
+
+        // If no page could be read (e.g. dead worker), rethrow the last error instead of returning quiet zero results.
+        const deadWorker = {
+            getPageText: vi.fn(async (pageNumber: number) => {
+                throw new Error(`worker died on page ${pageNumber}`);
+            }),
+            getPageInfo: vi.fn(),
+            terminate: vi.fn(),
+        } as unknown as IDjvuWorker;
+        setDjvuWorkerPageSizes(deadWorker, [
+            { width: 200, height: 200, dpi: 150 },
+            { width: 200, height: 200, dpi: 150 },
+        ]);
+        await expect(
+            searchDjvuWorkerText(deadWorker, {
+                query: 'MARKER',
+                matchOptions: { matchCase: false, wholeWord: false, useRegex: false },
+                pageCount: 2,
+                requestId: createRequestId('browser-djvu-dead-worker'),
+                signal: new AbortController().signal,
+            }),
+        ).rejects.toThrow('worker died on page 2');
     });
 
     it('persists DIRM-referenced siblings in IndexedDB, excludes unrelated files, resolves duplicates/dictionaries, and hydrates lazily after release', async () => {
