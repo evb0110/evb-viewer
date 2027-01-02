@@ -12,9 +12,11 @@ use anyhow::{Result, anyhow};
 /// Two lost devices within this time are a failing driver, not one reset.
 const LOSS_WINDOW: Duration = Duration::from_secs(5 * 60);
 
+type AdapterNotify = Box<dyn Fn(Option<&str>) + Send + Sync>;
+
 static SOFTWARE: AtomicBool = AtomicBool::new(false);
 static ON_FAILURE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
-static ON_ADAPTER: OnceLock<Box<dyn Fn(Option<&str>) + Send + Sync>> = OnceLock::new();
+static ON_ADAPTER: OnceLock<AdapterNotify> = OnceLock::new();
 static DRILL: AtomicU8 = AtomicU8::new(0);
 
 /// Uses Windows' own software adapter for every device made from now on.
