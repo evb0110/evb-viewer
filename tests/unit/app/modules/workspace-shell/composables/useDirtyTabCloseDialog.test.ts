@@ -30,11 +30,19 @@ function createDirtyTab(id: string, fileName: string, documentInstanceId: string
     });
 }
 
-function createHarness(initialTabs: IWorkspaceDocumentController[]) {
+function createHarness(
+    initialTabs: IWorkspaceDocumentController[],
+    getDirtyCloseKind?: Parameters<typeof useDirtyTabCloseDialog>[0]['getDirtyCloseKind'],
+) {
     const sessions = shallowRef(new Map(initialTabs.map((session) => [[...session.views.value.keys()][0]!, session])));
     const scope = effectScope();
     scopes.push(scope);
-    const dialog = scope.run(() => useDirtyTabCloseDialog({ getSession: (tabId) => sessions.value.get(tabId) ?? null }))!;
+    const dialog = scope.run(() =>
+        useDirtyTabCloseDialog({
+            getSession: (tabId) => sessions.value.get(tabId) ?? null,
+            ...(getDirtyCloseKind ? { getDirtyCloseKind } : {}),
+        }),
+    )!;
     return {
         dialog,
         removeTab(tabId: string) {
@@ -100,5 +108,30 @@ describe('useDirtyTabCloseDialog', () => {
         expect(dialog.dirtyTabCloseDialogOpen.value).toBe(false);
         await expect(confirmation).resolves.toBe('cancel');
         expect(other.snapshot.value.dirty).toBe(true);
+    });
+
+    it('omits Save for review-only tabs and asks even for whiteboards with review drafts', async () => {
+        const whiteboardName = 'Whiteboard 2026-12-20 21.15.pdf';
+        const { dialog } = createHarness(
+            [
+                createDirtyTab('review-only', 'scan.pdf', 'generation-1'),
+                createDirtyTab('whiteboard', whiteboardName, 'generation-2', '/data/Whiteboards'),
+            ],
+            () => ({ canSave: false, hasReviewDrafts: true }),
+        );
+
+        const reviewClose = dialog.requestDirtyTabCloseConfirmation('review-only');
+        expect(dialog.dirtyTabCloseDialogOpen.value).toBe(true);
+        expect(dialog.dirtyTabCloseCanSave.value).toBe(false);
+        expect(dialog.dirtyTabCloseHasReviewDrafts.value).toBe(true);
+        dialog.resolveDirtyTabCloseDialog('discard');
+        await expect(reviewClose).resolves.toBe('discard');
+
+        const whiteboardClose = dialog.requestDirtyTabCloseConfirmation('whiteboard');
+        expect(dialog.dirtyTabCloseDialogOpen.value).toBe(true);
+        expect(dialog.dirtyTabCloseCanSave.value).toBe(false);
+        expect(dialog.dirtyTabCloseHasReviewDrafts.value).toBe(true);
+        dialog.resolveDirtyTabCloseDialog('cancel');
+        await expect(whiteboardClose).resolves.toBe('cancel');
     });
 });
