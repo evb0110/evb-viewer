@@ -275,7 +275,7 @@ impl MoreToolsDialog {
 fn tool_shown_in_toolbar(tool: &Tool, toolbar: &super::view::ToolbarState) -> bool {
     match tool.item.value {
         Choice::Command { action, .. } => toolbar.shows(action),
-        Choice::SplitView => !toolbar.has_document || toolbar.layout.edges,
+        Choice::SplitView => !toolbar.has_document || toolbar.edges,
         _ => false,
     }
 }
@@ -550,6 +550,7 @@ impl Viewer {
                 page_command(Action::RotatePagesClockwise),
                 page_command(Action::RotatePagesCounterclockwise),
                 check(reader(Command::Crop), "toolbar.crop"),
+                plain(Action::EqualizePageSizes, "menu.equalizePageSizes"),
                 plain(Action::SplitPages, "menu.splitPages"),
                 plain(Action::CombinePages, "menu.combineTwoPages"),
                 plain(Action::NumberPages, "pageNumbering.numberPages"),
@@ -1822,7 +1823,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-wide", cx);
-        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        // Wide enough for Pages to sit on the bar even with the test monospace font.
+        cx.simulate_resize(gpui::size(px(1600.), px(900.)));
         cx.refresh().unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1835,6 +1837,7 @@ mod tests {
         cx.run_until_parked();
 
         // Must open an ordinary anchored menu, NOT a dimmed modal dialog.
+        let wide_pages_on_bar = cx.debug_bounds("toolbar-pages").is_some();
         cx.read(|cx| {
             let viewer = view.read(cx);
             assert_eq!(viewer.controls.dialog_kind(), None);
@@ -1848,7 +1851,6 @@ mod tests {
                     "Combine Files to PDF…",
                     "Export PDF…",
                     "File >",
-                    "Pages >",
                     "View >",
                 ],
                 "wide PDF menu must be short, ordered, and free of toolbar duplicates"
@@ -1954,11 +1956,21 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         let history = ["undo", "redo"].map(|id| (id, cx.debug_bounds(id).is_some()));
+        let narrow_pages_on_bar = cx.debug_bounds("toolbar-pages").is_some();
         cx.update(|window, cx| {
             let viewer = view.read(cx);
             assert!(viewer.menu_opened_by("menu", cx));
             let (menu, _) = viewer.controls.menu.as_ref().unwrap();
             let labels = menu.read(cx).active_row_labels(cx);
+            assert_eq!(
+                (
+                    wide_pages_on_bar,
+                    narrow_pages_on_bar,
+                    labels.iter().any(|l| l == "Pages >"),
+                ),
+                (true, false, true),
+                "Pages must sit on the toolbar at 1600 px and move to overflow at 760 px: {labels:?}"
+            );
             assert!(
                 !labels.iter().any(|l| l == "Annotate >"),
                 "Annotate stays on the toolbar at 760 px: {labels:?}"
