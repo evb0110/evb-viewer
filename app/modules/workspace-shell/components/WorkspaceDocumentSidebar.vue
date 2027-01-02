@@ -96,6 +96,7 @@
             })
         "
         @update:active-tab="sidebarTabs.select"
+        @page-context-menu="handlePageContextMenu"
     />
 </template>
 

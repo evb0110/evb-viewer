@@ -13,6 +13,7 @@
                 type="button"
                 class="pdf-context-menu__action"
                 role="menuitem"
+                :disabled="disabled"
                 @click="editBookmark(bookmark.id)"
             >
                 {{ t('bookmarks.editBookmark') }}
@@ -21,6 +22,7 @@
                 type="button"
                 class="pdf-context-menu__action"
                 role="menuitem"
+                :disabled="disabled"
                 @click="addSiblingAbove(bookmark.id)"
             >
                 {{ t('bookmarks.addSiblingAbove') }}
@@ -29,6 +31,7 @@
                 type="button"
                 class="pdf-context-menu__action"
                 role="menuitem"
+                :disabled="disabled"
                 @click="addSiblingBelow(bookmark.id)"
             >
                 {{ t('bookmarks.addSiblingBelow') }}
@@ -37,6 +40,7 @@
                 type="button"
                 class="pdf-context-menu__action"
                 role="menuitem"
+                :disabled="disabled"
                 @click="addChild(bookmark.id)"
             >
                 {{ t('bookmarks.addChild') }}
@@ -45,18 +49,19 @@
 
             <div class="bookmarks-context-menu-style-block">
                 <div
-                    v-if="styleSummary.targetCount > 1"
+                    v-if="resolvedStyleSummary.targetCount > 1"
                     class="bookmarks-context-menu-style-scope"
                 >
-                    {{ t('bookmarks.styleSelectedBookmarks', { count: styleSummary.targetCount }) }}
+                    {{ t('bookmarks.styleSelectedBookmarks', { count: resolvedStyleSummary.targetCount }) }}
                 </div>
                 <div class="bookmarks-context-menu-style-row">
                     <button
                         type="button"
                         class="bookmarks-style-toggle"
-                        :class="styleToggleClass(styleSummary.bold)"
-                        :aria-pressed="styleTogglePressed(styleSummary.bold)"
-                        :aria-label="styleSummary.bold === 'on' ? t('bookmarks.disableBold') : t('bookmarks.enableBold')"
+                        :class="styleToggleClass(resolvedStyleSummary.bold)"
+                        :disabled="disabled"
+                        :aria-pressed="styleTogglePressed(resolvedStyleSummary.bold)"
+                        :aria-label="resolvedStyleSummary.bold === 'on' ? t('bookmarks.disableBold') : t('bookmarks.enableBold')"
                         @click="toggleBold(bookmark.id)"
                     >
                         <AppIcon
@@ -67,9 +72,10 @@
                     <button
                         type="button"
                         class="bookmarks-style-toggle"
-                        :class="styleToggleClass(styleSummary.italic)"
-                        :aria-pressed="styleTogglePressed(styleSummary.italic)"
-                        :aria-label="styleSummary.italic === 'on' ? t('bookmarks.disableItalic') : t('bookmarks.enableItalic')"
+                        :class="styleToggleClass(resolvedStyleSummary.italic)"
+                        :disabled="disabled"
+                        :aria-pressed="styleTogglePressed(resolvedStyleSummary.italic)"
+                        :aria-label="resolvedStyleSummary.italic === 'on' ? t('bookmarks.disableItalic') : t('bookmarks.enableItalic')"
                         @click="toggleItalic(bookmark.id)"
                     >
                         <AppIcon
@@ -82,8 +88,9 @@
                     <button
                         type="button"
                         class="bookmarks-color-swatch bookmarks-color-swatch--default"
-                        :class="{ 'is-active': !styleSummary.colorMixed && !styleSummary.color }"
-                        :aria-pressed="!styleSummary.colorMixed && !styleSummary.color"
+                        :class="{ 'is-active': !resolvedStyleSummary.colorMixed && !resolvedStyleSummary.color }"
+                        :disabled="disabled"
+                        :aria-pressed="!resolvedStyleSummary.colorMixed && !resolvedStyleSummary.color"
                         :aria-label="t('bookmarks.defaultColor')"
                         @click="setColor(bookmark.id, null)"
                     />
@@ -92,8 +99,9 @@
                         :key="preset"
                         type="button"
                         class="bookmarks-color-swatch"
-                        :class="{ 'is-active': !styleSummary.colorMixed && styleSummary.color === preset }"
-                        :aria-pressed="!styleSummary.colorMixed && styleSummary.color === preset"
+                        :class="{ 'is-active': !resolvedStyleSummary.colorMixed && resolvedStyleSummary.color === preset }"
+                        :disabled="disabled"
+                        :aria-pressed="!resolvedStyleSummary.colorMixed && resolvedStyleSummary.color === preset"
                         :style="{ background: preset }"
                         :aria-label="t('bookmarks.setColor', { color: preset })"
                         @click="setColor(bookmark.id, preset)"
@@ -106,9 +114,10 @@
                 type="button"
                 class="pdf-context-menu__action pdf-context-menu__action--danger"
                 role="menuitem"
+                :disabled="disabled"
                 @click="removeBookmark(bookmark.id)"
             >
-                {{ removeLabel }}
+                {{ resolvedRemoveLabel }}
             </button>
         </template>
     </PdfContextMenuBase>
@@ -116,19 +125,28 @@
 
 <script setup lang="ts">
 import PdfContextMenuBase from '@app/modules/pdf-viewer/components/PdfContextMenuBase.vue';
-import type { IBookmarkItem, IBookmarkStyleSummary, TBookmarkStyleFlagState } from '@app/types/pdfOutline';
+import type { IBookmarkStyleSummary, TBookmarkStyleFlagState } from '@app/types/pdfOutline';
 import { BOOKMARK_COLOR_PRESETS } from '@app/constants/pdfColors';
 
 interface IProps {
     visible: boolean;
     x: number;
     y: number;
-    bookmark: IBookmarkItem | null;
-    styleSummary: IBookmarkStyleSummary;
-    removeLabel: string;
+    bookmark: { id: string } | null;
+    styleSummary?: IBookmarkStyleSummary;
+    removeLabel?: string;
+    disabled?: boolean;
 }
 
-const { x, y } = defineProps<IProps>();
+const DEFAULT_STYLE_SUMMARY: IBookmarkStyleSummary = {
+    targetCount: 1,
+    bold: 'off',
+    italic: 'off',
+    color: null,
+    colorMixed: false,
+};
+
+const { disabled = false, removeLabel = undefined, styleSummary = undefined, x, y } = defineProps<IProps>();
 
 const emit = defineEmits<{
     edit: [id: string];
@@ -147,6 +165,8 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useTypedI18n();
+const resolvedStyleSummary = computed(() => styleSummary ?? DEFAULT_STYLE_SUMMARY);
+const resolvedRemoveLabel = computed(() => removeLabel ?? t('bookmarks.removeBookmark'));
 
 const colorPresets = BOOKMARK_COLOR_PRESETS;
 
@@ -289,6 +309,12 @@ function removeBookmark(id: string) {
     box-shadow:
         0 0 0 1px var(--app-sidebar-bg),
         0 0 0 3px var(--app-text);
+}
+
+.bookmarks-style-toggle:disabled,
+.bookmarks-color-swatch:disabled {
+    opacity: var(--app-opacity-disabled);
+    cursor: default;
 }
 
 .bookmarks-color-swatch:focus-visible {

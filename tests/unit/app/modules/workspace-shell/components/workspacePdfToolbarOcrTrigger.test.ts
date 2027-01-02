@@ -34,6 +34,9 @@ function mountToolbar() {
     const ocr = ref(true);
     const onOpenOcr = vi.fn();
     const onExportDocx = vi.fn();
+    const onRepairSave = vi.fn();
+    const onOptimizePdf = vi.fn();
+    const onInsertPages = vi.fn();
     app = createApp({
         render: () =>
             h(ToolbarOverflowMenu, {
@@ -53,6 +56,9 @@ function mountToolbar() {
                 },
                 onOpenOcr,
                 onExportDocx,
+                onRepairSave,
+                onOptimizePdf,
+                onInsertPages,
             }),
     });
     app.component(
@@ -79,10 +85,16 @@ function mountToolbar() {
         defineComponent({
             inheritAttrs: false,
             props: { open: Boolean },
+            emits: ['update:open'],
             setup:
-                (props, { slots }) =>
+                (props, { slots, emit }) =>
                 () =>
-                    props.open ? h('div', slots.body?.()) : null,
+                    props.open
+                        ? h('div', [
+                              h('button', { 'data-modal-close': '', onClick: () => emit('update:open', false) }, 'Close'),
+                              ...(slots.body?.() ?? []),
+                          ])
+                        : null,
         }),
     );
     app.component(
@@ -101,7 +113,7 @@ function mountToolbar() {
     app.mount(host);
     const item = (label: string) =>
         [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find((button) => button.textContent?.trim() === label);
-    return { row, host, onOpenOcr, onExportDocx, info, ocr, item };
+    return { row, host, onOpenOcr, onExportDocx, onRepairSave, onOptimizePdf, onInsertPages, info, ocr, item };
 }
 
 describe('reader task menus', () => {
@@ -144,5 +156,43 @@ describe('reader task menus', () => {
         expect(item('menu.exportDocx')).toBeUndefined();
         item('toolbar.cancelDocxExport')!.click();
         expect(onExportDocx).toHaveBeenCalledOnce();
+    });
+
+    it('keeps Repair, Optimize, Pages and Annotate visible and disabled when unavailable', async () => {
+        const { host, info, item, onRepairSave, onOptimizePdf, onInsertPages } = mountToolbar();
+        info.value.isDjvuMode = true;
+        info.value.viewerCapabilities = {
+            ...info.value.viewerCapabilities,
+            repairSave: false,
+            optimizePdf: false,
+            pdfMutationActions: false,
+        };
+        host.querySelector<HTMLButtonElement>('button[aria-label="toolbar.moreTools"]')!.click();
+        await nextTick();
+        expect(item('mobile.annotate')).toBeDefined();
+        expect(item('sidebar.pages')).toBeDefined();
+
+        item('menu.file')!.click();
+        await nextTick();
+        const repair = item('menu.repairAndSave');
+        const optimize = item('menu.optimizePdfForInteraction');
+        expect(repair?.disabled).toBe(true);
+        expect(repair?.getAttribute('aria-disabled')).toBe('true');
+        expect(optimize?.disabled).toBe(true);
+        expect(optimize?.getAttribute('aria-disabled')).toBe('true');
+        repair?.click();
+        optimize?.click();
+        expect(onRepairSave).not.toHaveBeenCalled();
+        expect(onOptimizePdf).not.toHaveBeenCalled();
+
+        host.querySelector<HTMLButtonElement>('[data-modal-close]')!.click();
+        await nextTick();
+        item('sidebar.pages')!.click();
+        await nextTick();
+        const insert = item('menu.insertPages');
+        expect(insert?.disabled).toBe(true);
+        expect(insert?.getAttribute('aria-disabled')).toBe('true');
+        insert?.click();
+        expect(onInsertPages).not.toHaveBeenCalled();
     });
 });

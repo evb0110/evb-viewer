@@ -106,6 +106,7 @@
 
 .pdf-context-menu-base--panel .pdf-context-menu__action:disabled {
     opacity: var(--app-opacity-disabled);
+    cursor: default;
 }
 
 .pdf-context-menu-base--grid .pdf-context-menu__action--danger:focus {

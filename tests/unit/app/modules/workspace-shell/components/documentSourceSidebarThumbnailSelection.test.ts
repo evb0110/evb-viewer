@@ -71,6 +71,34 @@ function stub(marker: string) {
     };
 }
 
+vi.mock('@app/modules/pdf-viewer/public/component-exports/pdfSidebar', () => ({
+    PdfOutlineContextMenu: defineComponent({
+        props: {
+            visible: { type: Boolean, default: false },
+            disabled: { type: Boolean, default: false },
+            bookmark: { type: Object as PropType<{ id: string } | null>, default: null },
+        },
+        setup: (props) => () =>
+            h('div', {
+                'data-outline-context-menu-stub': '',
+                'data-visible': String(props.visible),
+                'data-disabled': String(props.disabled),
+                'data-bookmark-id': props.bookmark?.id ?? '',
+            }),
+    }),
+    PdfSidebarPageNumbering: defineComponent({
+        props: {
+            isDjvuMode: { type: Boolean, default: false },
+            totalPages: { type: Number, default: 0 },
+        },
+        setup: (props) => () =>
+            h('div', {
+                'data-page-numbering-stub': '',
+                'data-djvu': String(props.isDjvuMode),
+                'data-total-pages': String(props.totalPages),
+            }),
+    }),
+}));
 vi.mock('@app/components/document-viewer/DocumentBookmarkToolbar.vue', () => stub('data-bookmark-toolbar-stub'));
 // The real tree virtualizes against a measured container, which a jsdom-style
 // environment reports as zero-height; the rows it would render are stood in
@@ -84,19 +112,28 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', async () => 
                     type: Array as PropType<IDocumentBookmarkTreeItem[]>,
                     required: true,
                 },
+                contextMenu: {
+                    type: Boolean,
+                    default: false,
+                },
             },
-            emits: ['activate'],
+            emits: ['activate', 'open-actions'],
             setup:
                 (props, { emit }) =>
                 () =>
                     vue.h(
                         'div',
+                        { 'data-context-menu': String(props.contextMenu) },
                         props.items.map((item) =>
                             vue.h(
                                 'button',
                                 {
                                     'data-bookmark-row': item.id,
                                     onClick: (event: MouseEvent) => emit('activate', item.id, event),
+                                    onContextmenu: (event: MouseEvent) => {
+                                        event.preventDefault();
+                                        emit('open-actions', { id: item.id, x: 12, y: 24 });
+                                    },
                                 },
                                 item.title,
                             ),
@@ -203,6 +240,7 @@ interface INavigation {
 async function mountSidebar(tab: TDocumentSidebarTab) {
     const activeTab = shallowRef<TDocumentSidebarTab>(tab);
     const navigations: INavigation[] = [];
+    const pageContextMenus: Array<{ clickedPage: number; pages: number[] }> = [];
     const mountedHost = await mountDocumentSidebarHost(
         () =>
             h(DocumentSourceSidebar, {
@@ -219,6 +257,7 @@ async function mountSidebar(tab: TDocumentSidebarTab) {
                         event,
                         pageNumber,
                     }),
+                'onPage-context-menu': (payload: { clickedPage: number; pages: number[] }) => pageContextMenus.push(payload),
             }),
         (app) => {
             app.component(
@@ -238,6 +277,7 @@ async function mountSidebar(tab: TDocumentSidebarTab) {
     return {
         host: mountedHost.host,
         navigations,
+        pageContextMenus,
         unmount: mountedHost.unmount,
     };
 }
@@ -280,5 +320,28 @@ describe('DocumentSourceSidebar thumbnail selection', () => {
                 pageNumber: 2,
             },
         ]);
+    });
+
+    it('keeps Number Pages disabled in the DjVu pages footer and opens page and bookmark menus', async () => {
+        const pagesSidebar = await mountSidebar('thumbnails');
+        const numbering = pagesSidebar.host.querySelector<HTMLElement>('[data-page-numbering-stub]');
+        expect(numbering?.dataset.djvu).toBe('true');
+        expect(numbering?.dataset.totalPages).toBe('4');
+
+        const thumb = pagesSidebar.host.querySelector<HTMLElement>('[data-thumbnail-page="2"]')!;
+        const contextEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 25, clientY: 35 });
+        thumb.dispatchEvent(contextEvent);
+        expect(contextEvent.defaultPrevented).toBe(true);
+        expect(pagesSidebar.pageContextMenus).toEqual([expect.objectContaining({ clickedPage: 2, pages: [2] })]);
+
+        const bookmarksSidebar = await mountSidebar('bookmarks');
+        const row = bookmarksSidebar.host.querySelector<HTMLElement>('[data-bookmark-row]')!;
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        await nextTick();
+
+        const menu = bookmarksSidebar.host.querySelector<HTMLElement>('[data-outline-context-menu-stub]');
+        expect(menu?.dataset.visible).toBe('true');
+        expect(menu?.dataset.disabled).toBe('true');
+        expect(menu?.dataset.bookmarkId).toBe(row.dataset.bookmarkRow);
     });
 });

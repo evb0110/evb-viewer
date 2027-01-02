@@ -388,31 +388,20 @@ function fileItems(): ICommand[] {
         ),
         command(t('menu.exportImages'), 'i-ph-image', () => emit('export-images'), { disabled: rasterExportDisabled }),
         command(t('menu.exportMultiPageTiff'), 'i-ph-images', () => emit('export-tiff'), { disabled: rasterExportDisabled }),
+        command(t('menu.repairAndSave'), 'i-ph-magic-wand', () => emit('repair-save'), {
+            disabled: locked.value || !info.viewerCapabilities.repairSave || !info.canRepairSave,
+        }),
+        command(t('menu.optimizePdfForInteraction'), 'i-ph-gauge', () => emit('optimize-pdf'), {
+            disabled: locked.value || !info.viewerCapabilities.optimizePdf || !info.canOptimizePdf,
+        }),
+        createMenuEventItem('onMenuCloseTab', t('tabs.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }),
     ];
-    if (info.viewerCapabilities.repairSave) {
-        items.push(
-            command(t('menu.repairAndSave'), 'i-ph-magic-wand', () => emit('repair-save'), {
-                disabled: locked.value || !info.canRepairSave,
-            }),
-        );
-    }
-    if (info.viewerCapabilities.optimizePdf) {
-        items.push(
-            command(t('menu.optimizePdfForInteraction'), 'i-ph-gauge', () => emit('optimize-pdf'), {
-                disabled: locked.value || !info.canOptimizePdf,
-            }),
-        );
-    }
-    items.push(createMenuEventItem('onMenuCloseTab', t('tabs.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }));
     return items;
 }
 
 function pageItems(): ICommand[] {
-    if (!info.viewerCapabilities.pdfMutationActions) {
-        return [];
-    }
     const count = info.selectedPageCount ?? 0;
-    const disabled = locked.value || info.isPageOperationInProgress === true;
+    const disabled = !mutablePdf.value || info.isPageOperationInProgress === true;
     const requiresSelection = disabled || count === 0;
     return [
         command(t('menu.insertPages'), 'i-ph-file-plus', () => emit('insert-pages'), { disabled }),
@@ -566,7 +555,7 @@ const root = computed(() => {
     const annotate = links.find((item) => item.submenuId === 'annotate');
     const primary = [
         sidebarItem.value,
-        ...(annotate && info.viewerCapabilities.pdfMutationActions
+        ...(annotate
             ? [
                   isCompactViewport.value
                       ? command(t('mobile.annotate'), 'i-ph-pen-nib', () => emit('open-annotate'), { disabled: !mutablePdf.value })

@@ -29,6 +29,7 @@
                     :is-expanded="row.isExpanded"
                     :is-active="row.isActive"
                     :edit-mode="editMode"
+                    :context-menu="contextMenu"
                     :is-selected="row.isSelected"
                     :is-editing="row.isEditing"
                     :is-dragging="row.isDragging"
@@ -73,6 +74,7 @@ const {
     expandedIds,
     activePathIds,
     editMode = false,
+    contextMenu = false,
     editingId,
     selectedIds,
     draggingIds,
@@ -84,6 +86,7 @@ const {
     expandedIds: ReadonlySet<string>;
     activePathIds: ReadonlySet<string>;
     editMode?: boolean;
+    contextMenu?: boolean;
     editingId?: string | null;
     selectedIds?: ReadonlySet<string>;
     draggingIds?: ReadonlySet<string>;
