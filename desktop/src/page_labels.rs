@@ -460,6 +460,28 @@ impl PageLabels {
         (!label.is_empty()).then(|| label.to_owned())
     }
 
+    /// The printed label of `page` when it differs from the PDF page number.
+    pub fn distinct_label(&self, page: usize) -> Option<String> {
+        self.label(page).filter(|label| *label != page.to_string())
+    }
+
+    /// The printed label of `page` and its `" (ordinal)"` suffix when they differ,
+    /// or the PDF ordinal with an empty suffix.
+    pub fn printed_parts(&self, page: usize) -> (String, String) {
+        match self.distinct_label(page) {
+            Some(label) => (label, format!(" ({page})")),
+            None => (page.to_string(), String::new()),
+        }
+    }
+
+    /// The printed label of `page` with its PDF number, e.g. `"1 (13)"`,
+    /// or the PDF number alone where they are the same.
+    pub fn printed_page(&self, page: usize) -> String {
+        let (mut primary, suffix) = self.printed_parts(page);
+        primary.push_str(&suffix);
+        primary
+    }
+
     /// A shortened label names a page only when exactly one page shows it.
     fn find_presented(&self, input: &str, folded: bool) -> Option<usize> {
         let fold = |text: &str| {

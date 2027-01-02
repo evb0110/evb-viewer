@@ -77,10 +77,7 @@ impl Viewer {
             return None;
         }
         let digits = match self.entry_target(digits) {
-            Some(page) => {
-                let (label, ordinal) = self.page_indicator(page);
-                format!("{label}{ordinal}")
-            }
+            Some(page) => self.page_labels().printed_page(page),
             None => digits.clone(),
         };
         let active = &cx.global::<Settings>().active;
