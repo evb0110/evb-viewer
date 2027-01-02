@@ -338,18 +338,21 @@ pub(super) struct SettingsPage {
 impl SettingsPage {
     /// Filtering makes the page shorter. While the filter is in view the page still reaches as far
     /// as it is scrolled, or it would slide back and take the field away from under the typing.
-    fn filter_keeps_place(&self, padding: Pixels, cx: &App) -> Option<gpui::Div> {
-        let search = self.search.read(cx);
-        let filter = if search.text(cx).is_empty() {
-            self.assistant.read(cx).model_filter.read(cx)
-        } else {
-            search
-        };
+    fn filter_keeps_place(&self, padding: Pixels, window: &Window, cx: &App) -> Option<gpui::Div> {
         let port = self.scroll.bounds();
-        let in_view = !filter.text(cx).is_empty()
-            && (filter.field().read(cx).bounds())
-                .is_some_and(|field| port.contains(&field.center()));
-        in_view.then(|| {
+        let in_view = |filter: &ui::SearchField| {
+            !filter.text(cx).is_empty()
+                && (filter.field().read(cx).bounds())
+                    .is_some_and(|field| port.contains(&field.center()))
+        };
+        let search = self.search.read(cx);
+        let assistant = self.assistant.read(cx);
+        // The search takes away what stands above the models, and the models too.
+        let models_stay = !search.field().focus_handle(cx).is_focused(window)
+            && settings_assistant::matches_assistant_query(search.text(cx), cx)
+            && assistant.detail.is_some();
+        let keeps = in_view(search) || models_stay && in_view(assistant.model_filter.read(cx));
+        keeps.then(|| {
             let reach = port.size.height - self.scroll.offset().y - padding;
             div().absolute().top_0().left_0().w(px(1.)).h(reach)
         })
@@ -1178,7 +1181,7 @@ impl Viewer {
                 .items_start()
                 .justify_center()
                 .child(shell.h_auto().flex_none())
-                .children(page.filter_keeps_place(px(0.), cx))
+                .children(page.filter_keeps_place(px(0.), window, cx))
                 .map(|body| ui::scroll_area(body, &page.scroll))
                 .into_any_element()
         } else if page_scrolls || active == StartRailSection::Combine {
@@ -2563,7 +2566,7 @@ impl Viewer {
                     main.child(bands)
                 } else {
                     let padding = window.pixel_snap(ui::focus_ring_bleed(scale));
-                    let bands = bands.children(page.filter_keeps_place(padding, cx));
+                    let bands = bands.children(page.filter_keeps_place(padding, window, cx));
                     main.child(ui::scroll_area(bands, &page.scroll))
                 }
             })
