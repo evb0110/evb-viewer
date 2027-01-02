@@ -561,10 +561,7 @@ export function requireGreenBreakpoint(sha, runCommand = run) {
 }
 
 // The breakpoint jobs with macOS Clippy, package dry-run and all desktop tests.
-const MAC_EVIDENCE_JOB_NAMES = [
-    'Desktop Native & Package Dry-Run (macOS)',
-    ...[1, 2, 3].map((part) => `Desktop Native Tests (macOS, part-${part})`),
-];
+const MAC_EVIDENCE_JOB_NAMES = ['Desktop Native (macOS, 1-2/5)', 'Desktop Native (macOS, 3-5/5)'];
 /** @param {ReturnType<typeof parseWorkflowJobs>} jobs */
 const hasMacEvidence = (jobs) =>
     MAC_EVIDENCE_JOB_NAMES.every((name) => jobs.some((job) => job.name === name && job.conclusion === 'success'));

@@ -270,10 +270,10 @@ describe('release policy', () => {
         const { check_mac: check } = workflow.jobs;
         const nightlyCheckName = /'(Start, [^']+)'/u.exec(check.name)?.[1];
         expect(readFileSync('scripts/release/cut-next.mjs', 'utf8')).toContain(`MAC_CHECK_JOB_NAME = '${nightlyCheckName}'`);
-        const start = check.steps.find((step) => step.run?.includes('nightlyCheck.ts'));
+        const start = check.steps.find((step) => step.run?.includes('nightlyCheck.mjs'));
         expect(start?.if).toBe("${{ inputs.native_nightly && inputs.platforms == 'mac' }}");
         expect(check.permissions).toEqual({ contents: 'read' });
-        expect(JSON.stringify(check)).not.toMatch(/secrets\.|continue-on-error/u);
+        expect(JSON.stringify(check)).not.toMatch(/secrets\.|continue-on-error|setup-release-env|pnpm|--import tsx/u);
         const include = cast<{ include: string }>(native.strategy?.matrix).include;
         expect(include).toContain("fromJSON(needs.gate.outputs.desktop == 'native' &&");
         const choices = [...include.matchAll(/'(\[.*?\])'/gsu)].map((match) => JSON.parse(match[1] ?? ''));

@@ -293,8 +293,8 @@ A Mac-only build (`platforms=mac`) publishes on evidence from its exact commit:
 
 - The `main` push CI Linux gate (`gates_ok`, including `Desktop Engine Tests (Linux)`
   when desktop or engine sources changed) is green.
-- The breakpoint's `Desktop Native & Package Dry-Run (macOS)` job and its three
-  `Desktop Native Tests (macOS, part-N)` jobs are green.
+- The breakpoint's `Desktop Native (macOS, 1-2/5)` and
+  `Desktop Native (macOS, 3-5/5)` jobs are green.
 - `Start, open and save in the signed Nightly` is green in `release.yml`. If it
   fails by chance, rerun it with `gh run rerun <run-id> --failed`.
 - Neither Native PDF Save Integration nor Windows Atomic PDF Replacement is red.

@@ -19,7 +19,8 @@ import { preinst } from './deb/preinst.mjs';
 import { prerm } from './deb/prerm.mjs';
 import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { checkShippedNames, nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
-import { assembleMacParts, macPartDigest } from './mac-release-parts.mjs';
+import { assembleMacParts, macPartDigest, signedMacPlan, verifyMacPrograms } from './mac-release-parts.mjs';
+import { createMinimalPdf, readCheckpoint } from '../../scripts/release/rehearsal/nightlyCheck.mjs';
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
 
 const shipping = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8'));
@@ -114,6 +115,93 @@ test('Mac signing accepts exactly the two selected parts from this attempt and c
     assert.throws(() => assemble(), /Mismatched/u);
     rmSync(engine);
     assert.throws(() => assemble(), /Unexpected/u);
+});
+
+test('signed Mac verification runs without node_modules and checks both programs strictly', (t) => {
+    const plan = signedMacPlan(env, 'darwin', 'arm64');
+    assert.equal(plan.executable, 'EVB Viewer');
+    assert.equal(plan.helper, 'evb-update-helper');
+    assert.throws(() => signedMacPlan({ ...env, EVB_RELEASE_DRY_RUN: 'true' }, 'darwin', 'arm64'), /Nightly/u);
+    assert.throws(() => signedMacPlan({ ...env, EVB_MACOS_DEVELOPER_TEAM_ID: 'bad' }, 'darwin', 'arm64'), /Developer ID/u);
+    const stableEnv = {
+        ...env,
+        EVB_RELEASE_CHANNEL: 'stable',
+        EVB_RELEASE_IDENTITY: 'stable',
+        EVB_RELEASE_VERSION: '0.2.8',
+        EVB_RELEASE_DRY_RUN: 'true',
+    };
+    assert.equal(signedMacPlan(stableEnv, 'darwin', 'arm64').version, '0.2.8');
+
+    if (process.platform === 'win32') {
+        return;
+    }
+    const dir = scratch(t);
+    const writeFake = (name, info, versionText) => {
+        const script = path.join(dir, name);
+        writeFileSync(
+            script,
+            `#!/bin/sh\nif [ "$1" = "--version" ]; then printf '%s\\n' '${versionText}'; else printf '%s\\n' '${JSON.stringify(info)}'; fi\n`,
+            { mode: 0o755 },
+        );
+    };
+    const baseInfo = { ...plan.expected, fixture: false, debug: false };
+    writeFake('EVB Viewer', { ...baseInfo, binary: 'evb-viewer-next' }, version);
+    writeFake('evb-update-helper', { ...baseInfo, binary: 'evb-update-helper' }, version);
+    verifyMacPrograms(plan, dir, plan.executable);
+    writeFake('EVB Viewer', { ...baseInfo, binary: 'evb-viewer-next', extra: 1 }, version);
+    assert.throws(() => verifyMacPrograms(plan, dir, plan.executable), /unexpected build info keys/u);
+    writeFake('EVB Viewer', { ...baseInfo, binary: 'evb-viewer-next' }, '0.0.0');
+    assert.throws(() => verifyMacPrograms(plan, dir, plan.executable), /Wrong Mac viewer version/u);
+});
+
+test('nightlyCheck.mjs builds a valid PDF and reads durable checkpoints without node_modules', async (t) => {
+    const dir = scratch(t);
+    const pdfPath = path.join(dir, 'nightly check.pdf');
+    const bytes = createMinimalPdf('Nightly check');
+    writeFileSync(pdfPath, bytes);
+    assert.match(bytes.toString('utf8'), /^%PDF-1\.4\n/u);
+    assert.match(bytes.toString('utf8'), /\(Nightly check\) Tj/u);
+    assert.match(bytes.toString('utf8'), /startxref\n\d+\n%%EOF\n$/u);
+
+    const docDir = path.join(dir, 'document-store', 'documents', 'doc-1');
+    mkdirSync(docDir, { recursive: true });
+    writeFileSync(
+        path.join(docDir, 'manifest.json'),
+        JSON.stringify({ version: 1, ext: 'pdf', next: 2, history: [], destination: pdfPath, drafts: 'drafts-1.json' }),
+    );
+    writeFileSync(
+        path.join(docDir, 'drafts-1.json'),
+        JSON.stringify({
+            annotationRecovery: {
+                artifactId: 'document-drafts',
+                workingByteRevision: 'rev-1',
+                payload: {
+                    version: 3,
+                    drafts: [{ annotationId: 'n1', kind: 'note', text: '2' }],
+                    entities: [{ identity: { id: 'n1' }, kind: 'note', contents: '2' }],
+                },
+            },
+        }),
+    );
+    const open = await readCheckpoint(dir, pdfPath, { draft: '2' });
+    assert.equal(open?.annotation, 'n1');
+    assert.equal(open?.kind, 'note');
+    writeFileSync(
+        path.join(docDir, 'drafts-1.json'),
+        JSON.stringify({
+            annotationRecovery: {
+                artifactId: 'document-drafts',
+                workingByteRevision: 'rev-2',
+                payload: {
+                    version: 3,
+                    drafts: [],
+                    entities: [{ identity: { id: 'n1' }, kind: 'note', contents: '2' }],
+                },
+            },
+        }),
+    );
+    const committed = await readCheckpoint(dir, pdfPath, { annotation: 'n1', kind: 'note', text: '2' });
+    assert.equal(committed?.annotation, 'n1');
 });
 
 test('the package notices know every file the desktop sources embed', () => {

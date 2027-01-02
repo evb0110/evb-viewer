@@ -168,9 +168,9 @@ interface IJobFixture {
     conclusion: string | null;
 }
 
-const macJob = 'Desktop Native & Package Dry-Run (macOS)';
-const macParts = [1, 2, 3].map((part) => `Desktop Native Tests (macOS, part-${part})`);
-const greenMac = [macJob, ...macParts].map((name, i): IJobFixture => ({ id: 20 + i, name, status: 'completed', conclusion: 'success' }));
+const macParts = ['1-2/5', '3-5/5'].map((part) => `Desktop Native (macOS, ${part})`);
+const [macJob] = macParts;
+const greenMac = macParts.map((name, i): IJobFixture => ({ id: 20 + i, name, status: 'completed', conclusion: 'success' }));
 const greenCheck: IJobFixture = {
     name: 'Start, open and save in the signed Nightly (macos-15, mac, arm64)',
     status: 'completed',
@@ -502,7 +502,7 @@ describe('EVB Viewer native Nightly', () => {
         ['an unchecked signed app', { buildJobs: [{ ...greenCheck, conclusion: 'skipped' }] }, /no green job 'Start, open and save/u],
         ['a red macOS job', { breakpointJobs: [job(1, macJob)] }, /No green .*macOS/u],
         ['an unfinished macOS job', { breakpointJobs: [job(1, macJob, null)] }, /No green .*macOS/u],
-        ['no green third macOS test part', { breakpointJobs: greenMac.slice(0, 3) }, /No green .*macOS/u],
+        ['no green second macOS test part', { breakpointJobs: greenMac.slice(0, 1) }, /No green .*macOS/u],
         ['a missing push CI run', { ciRuns: [] }, /No green push CI job 'gates_ok'/u],
         ['a red push CI gate', { ciJobs: [job(6, 'gates_ok')] }, /No green push CI job 'gates_ok'/u],
         ['a red save lane', { ciJobs: [job(6, 'gates_ok', 'success'), job(3, 'Native PDF Save Integration')] }, /Native PDF Save/u],

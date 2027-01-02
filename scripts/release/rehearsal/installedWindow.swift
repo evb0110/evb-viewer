@@ -2,10 +2,41 @@
 // In particular, do not send shortcuts to whatever window happens to be frontmost.
 import AppKit
 import ApplicationServices
+import PDFKit
 
 func fail(_ reason: String) -> Never {
   FileHandle.standardError.write(Data(("Installed reader: " + reason + "\n").utf8))
   exit(1)
+}
+
+if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "pdf-notes" {
+  let url = URL(fileURLWithPath: CommandLine.arguments[2])
+  guard let doc = PDFDocument(url: url), doc.pageCount > 0 else { fail("unreadable pdf") }
+  var notes = [[String: String]]()
+  for index in 0..<doc.pageCount {
+    guard let page = doc.page(at: index) else { continue }
+    for annotation in page.annotations {
+      let subtype = (annotation.value(forAnnotationKey: .subtype) as? String ?? annotation.type ?? "")
+        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+      let kind: String
+      if subtype == "FreeText" {
+        kind = "text-box"
+      } else if subtype == "Text" {
+        kind = "note"
+      } else {
+        continue
+      }
+      guard let name = annotation.value(forAnnotationKey: .name) as? String,
+        let contents = (annotation.value(forAnnotationKey: .contents) as? String) ?? annotation.contents
+      else { fail("annotation missing NM or Contents") }
+      notes.append(["annotation": name, "kind": kind, "text": contents])
+    }
+  }
+  guard let data = try? JSONSerialization.data(withJSONObject: notes, options: [.sortedKeys]),
+    let text = String(data: data, encoding: .utf8)
+  else { fail("json encoding") }
+  print(text)
+  exit(0)
 }
 
 let env = ProcessInfo.processInfo.environment

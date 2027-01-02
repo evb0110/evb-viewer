@@ -265,7 +265,6 @@ export const CI_LANES = [
             { file: 'ci.yml', jobId: 'desktop_native' },
             { file: 'ci.yml', jobId: 'desktop_native_parts' },
             { file: 'platform-breakpoint.yml', jobId: 'macos_desktop_native' },
-            { file: 'platform-breakpoint.yml', jobId: 'macos_desktop_tests' },
         ],
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
         inputs: DESKTOP_NATIVE_INPUTS,

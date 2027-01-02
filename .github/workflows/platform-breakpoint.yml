@@ -129,18 +129,42 @@ jobs:
           node desktop/scripts/package.mjs --check-only --viewer-only --allow-debug --bin "$stage_bin" --out "$stage_out"
 
   macos_desktop_native:
-    name: Desktop Native & Package Dry-Run (macOS)
+    name: Desktop Native (macOS, ${{ matrix.tests }})
     needs: select
     if: ${{ contains(fromJSON(needs.select.outputs.jobs), 'macos_desktop_native') }}
     runs-on: macos-15
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [1-2/5, 3-5/5]
     env:
       TARGET: aarch64-apple-darwin
       CARGO_PROFILE_DEV_DEBUG: '0'
 
     steps:
       - *bp_checkout
-      - *bp_setup_ci_env
+
+      - &bp_node_check
+        name: Check preinstalled Node for desktop scripts
+        id: node_check
+        working-directory: .
+        run: |
+          if command -v node >/dev/null 2>&1 && node -e 'import("node:module").then((m) => process.exit(typeof m.registerHooks === "function" && Boolean(process.features?.typescript) ? 0 : 1))' 2>/dev/null; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "Using preinstalled Node $(node -v)"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - &bp_install_node
+        name: Install Node for the native locale export
+        if: ${{ steps.node_check.outputs.ready != 'true' }}
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
       - *bp_toolchain
 
       - name: Restore desktop Cargo dependency cache
@@ -157,47 +181,61 @@ jobs:
         working-directory: desktop
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
-      - &bp_clippy
-        name: Clippy
+      - name: Clippy
+        if: ${{ matrix.tests == '1-2/5' }}
         working-directory: desktop
         run: cargo clippy --no-deps --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
 
       # A Mac Nightly run leaves out desktop/tests/, whose only Mac tests make Cargo compile the
       # whole app a second time. The full run needs that app for its package dry-run anyway.
-      - name: Build the test programs and plan their parts
+      - name: Compile, and run the other test programs
         working-directory: desktop
         env:
-          PARTS: '3'
+          EVB_TESTS: ${{ matrix.tests }}
         run: |
-          cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples --message-format=json > "$RUNNER_TEMP/examples.jsonl"
-          build_tests() {
-            cargo test --no-run --locked --offline --target "$TARGET" --message-format=json "$@"
-          }
-          if [ "${{ inputs.platform }}" = "mac" ]; then
+          set -euo pipefail
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="node $GITHUB_WORKSPACE/scripts/ci/desktop-test-shards.mjs cargo-runner"
+          cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
+          if [ "${{ matrix.tests }}" != "1-2/5" ]; then
+            cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-fail-fast
+          elif [ "${{ inputs.platform }}" = "mac" ]; then
             # Workspace-wide --lib overrides test = false on the proc macro, whose harness needs Cargo to start.
-            build_tests -p evb-desktop --lib --bins
-            build_tests --workspace --exclude evb-desktop
+            cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins --no-fail-fast
+            cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop --no-fail-fast
           else
-            build_tests --workspace
-          fi > "$RUNNER_TEMP/tests.jsonl"
-          node ../scripts/ci/desktop-test-shards.mjs plan . "$RUNNER_TEMP/desktop-parts" "$RUNNER_TEMP/examples.jsonl" "$RUNNER_TEMP/tests.jsonl"
+            cargo test --locked --offline --target "$TARGET" --workspace --no-fail-fast
+          fi
 
-      - name: Upload the test programs and their plan
+      - name: Run the app's test part
+        working-directory: desktop
+        env:
+          EVB_TESTS: ${{ matrix.tests }}
+        run: node ../scripts/ci/desktop-test-shards.mjs part "$RUNNER_TEMP/part.json"
+
+      - name: Upload macOS test accounting
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: desktop-parts-aarch64-apple-darwin
-          path: ${{ runner.temp }}/desktop-parts
-          compression-level: 1
+          name: desktop-part-aarch64-apple-darwin-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/part.json
           if-no-files-found: error
           retention-days: 1
 
       - name: D09 dependency tree report
+        if: ${{ matrix.tests == '1-2/5' }}
         working-directory: desktop
         run: node scripts/build-report.mjs --target "$TARGET" --tree-only
 
+      - name: Setup Node and packaging dependencies
+        if: ${{ matrix.tests == '1-2/5' && inputs.platform != 'mac' }}
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+
       # release.yml packages, signs and starts the commit of a Mac Nightly.
       - name: Build viewer binary and run unsigned package.mjs check dry-run
-        if: ${{ inputs.platform != 'mac' }}
+        if: ${{ matrix.tests == '1-2/5' && inputs.platform != 'mac' }}
         run: |
           (cd desktop && cargo build --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next)
           stage_bin="$(mktemp -d)"
@@ -207,7 +245,7 @@ jobs:
           node desktop/scripts/package.mjs --check-only --viewer-only --allow-debug --bin "$stage_bin" --out "$stage_out"
 
       - name: Save desktop Cargo dependency cache on main
-        if: ${{ github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
+        if: ${{ matrix.tests == '1-2/5' && github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
         uses: ./.github/actions/save-desktop-cargo-cache
         with:
           cache-key: ${{ steps.desktop_cache.outputs.cache-key }}
@@ -216,18 +254,6 @@ jobs:
           save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
           target: aarch64-apple-darwin
           profile: debug
-
-  macos_desktop_tests:
-    name: Desktop Native Tests (macOS, ${{ matrix.part }})
-    needs: macos_desktop_native
-    runs-on: macos-15
-    timeout-minutes: 20
-    strategy: { fail-fast: false, matrix: { part: [part-1, part-2, part-3] } }
-    steps:
-      - *bp_checkout
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with: { name: desktop-parts-aarch64-apple-darwin, path: '${{ runner.temp }}/parts' }
-      - run: node scripts/ci/desktop-test-shards.mjs run "${{ matrix.part }}" "$RUNNER_TEMP/parts/plan" desktop "$RUNNER_TEMP/parts/program/desktop-tests" "$RUNNER_TEMP/receipt.json" "$RUNNER_TEMP/parts/extras"
 
   windows_desktop_native:
     name: Desktop Native (Windows)
@@ -264,23 +290,8 @@ jobs:
             /scripts/ci/desktop-cargo-cache.mjs
           sparse-checkout-cone-mode: false
 
-      - name: Check preinstalled Node for desktop scripts
-        id: node_check
-        working-directory: .
-        run: |
-          if command -v node >/dev/null 2>&1 && node -e 'import("node:module").then((m) => process.exit(typeof m.registerHooks === "function" && Boolean(process.features?.typescript) ? 0 : 1))' 2>/dev/null; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "Using preinstalled Node $(node -v)"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install Node for the native locale export
-        if: ${{ steps.node_check.outputs.ready != 'true' }}
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
+      - *bp_node_check
+      - *bp_install_node
 
       - &bp_windows_runner
         name: Setup Windows runner
@@ -299,7 +310,8 @@ jobs:
 
       - *bp_fetch
 
-      - *bp_clippy
+      - name: Clippy
+        run: cargo clippy --no-deps --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
 
       - name: Tests
         run: cargo test --locked --offline --target "$TARGET" --workspace --no-fail-fast
@@ -399,7 +411,6 @@ jobs:
       - select
       - linux_package_dry_run
       - macos_desktop_native
-      - macos_desktop_tests
       - windows_desktop_native
       - windows_desktop_exe
     runs-on: ubuntu-26.04
@@ -442,3 +453,23 @@ jobs:
           echo "Platform breakpoint failed:"
           printf '%s\n' "$failed_summary"
           exit 1
+
+      - name: Checkout scripts
+        if: ${{ needs.macos_desktop_native.result == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: scripts
+
+      - name: Download macOS test accounting
+        if: ${{ needs.macos_desktop_native.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: desktop-part-aarch64-apple-darwin-*
+          path: ${{ runner.temp }}/desktop-parts
+
+      - name: Verify macOS desktop test accounting
+        if: ${{ needs.macos_desktop_native.result == 'success' }}
+        shell: bash
+        run: node scripts/ci/desktop-test-shards.mjs verify-parts "$RUNNER_TEMP"/desktop-parts/desktop-part-aarch64-apple-darwin-*/part.json
