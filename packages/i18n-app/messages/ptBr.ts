@@ -2609,6 +2609,7 @@ export default {
         waitsForDraft: 'Reinicia quando a mensagem ao Assistant for enviada ou apagada.',
         waitsForFullscreen: 'Reinicia quando você sair da tela inteira.',
         waitsForCombine: 'Reinicia quando a lista para combinar estiver vazia.',
+        waitsForOptimize: 'Reinicia quando a cópia otimizada for salva ou descartada.',
         waitsForPause: 'Reinicia após uma breve pausa.',
         restartNow: 'Reiniciar agora',
         readyTitle: 'Atualização pronta para instalar',

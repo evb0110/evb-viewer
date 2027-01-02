@@ -2626,6 +2626,7 @@ export default {
         waitsForDraft: 'Redémarrage dès que le message à l’Assistant sera envoyé ou effacé.',
         waitsForFullscreen: 'Redémarrage dès que vous quitterez le plein écran.',
         waitsForCombine: 'Redémarrage dès que la liste à combiner sera vide.',
+        waitsForOptimize: 'Redémarrage dès que la copie optimisée sera enregistrée ou supprimée.',
         waitsForPause: 'Redémarrage après une courte pause.',
         restartNow: 'Redémarrer maintenant',
         readyTitle: 'Mise à jour prête à installer',
