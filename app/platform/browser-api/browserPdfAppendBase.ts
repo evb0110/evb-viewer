@@ -3,6 +3,13 @@ import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS } from '@contracts/browserPageOp
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { isAbortError } from '@contracts/isAbortError';
 import { PDF_APPEND_ADMISSION_SCHEMA } from '@contracts/pdfAppendAdmission';
+import {
+    clearBrowserWorkingCopyUnsigned,
+    getBrowserProtectedSignedOriginal,
+    isBrowserWorkingCopyKnownUnsigned,
+    markBrowserWorkingCopyUnsigned,
+} from '@app/platform/browser/browserSignedOriginalProtection';
+import { onBrowserWorkingCopyClose } from '@app/platform/browser-api/browserWorkingCopyClose';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { isBrowserEngineUnavailableError } from '@app/utils/browserOpenErrors';
@@ -125,4 +132,62 @@ export async function probeBrowserPdfSignedOrInconclusive(
         }
         return true;
     }
+}
+
+const SIGNATURE_ONLY_RESULT_SCHEMA = v.object({
+    isSigned: v.boolean(),
+});
+
+const CERTIFICATION_OUTSIDE_FIELD_TREE_MESSAGE = /Certification signature outside the field tree/u;
+
+onBrowserWorkingCopyClose((ref) => {
+    clearBrowserWorkingCopyUnsigned(ref);
+});
+
+/**
+ * Fast range-only form/certification signature probe (`conformance`, `afterPage: 8`)
+ * for pre-rewrite protection of a clean signed PDF.
+ * Returns `true` when a signature or `/Perms /DocMDP` certification is present,
+ * `false` when the catalog and field tree are cleanly unsigned, and `null` when
+ * inconclusive (e.g. corrupt xref, >4096 fields, or engine unavailable) so ordinary
+ * damaged or very large PDFs are not forced into Save As.
+ */
+export async function probeBrowserPdfFormSignature(source: Blob, options: { signal?: AbortSignal } = {}): Promise<boolean | null> {
+    options.signal?.throwIfAborted();
+    if (source.size === 0) {
+        return null;
+    }
+    try {
+        const { report } = await runBrowserPdfOperation(
+            { operation: 'conformance', afterPage: 8 },
+            [source],
+            options.signal ? { signal: options.signal } : undefined,
+        );
+        return v.parse(SIGNATURE_ONLY_RESULT_SCHEMA, report.data, { abortEarly: true }).isSigned;
+    } catch (error) {
+        if (options.signal?.aborted || isAbortError(error)) {
+            throw error;
+        }
+        if (CERTIFICATION_OUTSIDE_FIELD_TREE_MESSAGE.test(getErrorMessage(error))) {
+            return true;
+        }
+        return null;
+    }
+}
+
+/**
+ * Checks once per working copy whether a full rewrite is about to replace a signed
+ * original, caching cleanly unsigned working copies so subsequent page edits do no
+ * extra engine work. Inconclusive results return `false` without marking unsigned.
+ */
+export async function probeBrowserSignedOriginalBeforeRewrite(workingPath: string, source: Blob, signal?: AbortSignal): Promise<boolean> {
+    if (getBrowserProtectedSignedOriginal(workingPath) !== null || isBrowserWorkingCopyKnownUnsigned(workingPath)) {
+        return false;
+    }
+    const signed = await probeBrowserPdfFormSignature(source, signal ? { signal } : undefined);
+    if (signed === false) {
+        markBrowserWorkingCopyUnsigned(workingPath);
+        return false;
+    }
+    return signed === true;
 }

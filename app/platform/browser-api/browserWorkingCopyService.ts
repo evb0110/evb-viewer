@@ -10,6 +10,8 @@ import {
     isSupportedBrowserOpenFileName,
 } from '@app/platform/browser-api/browserFileName';
 import { emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions } from '@app/platform/browser-api/documentsMenuCapability';
+import { registerBrowserProtectedSignedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
+import { probeBrowserSignedOriginalBeforeRewrite } from '@app/platform/browser-api/browserPdfAppendBase';
 import { decryptBrowserWorkingCopy } from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
@@ -34,6 +36,7 @@ export async function repairBrowserWorkingCopy(workingPath: string, signal?: Abo
     if (blob.size === 0 || blob.size > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
         return false;
     }
+    const signedOriginalBeforeRewrite = await probeBrowserSignedOriginalBeforeRewrite(workingPath, blob, signal);
     const output = await repairBrowserPdfBytes(blob, signal);
     if (output === null) {
         return false;
@@ -44,6 +47,9 @@ export async function repairBrowserWorkingCopy(workingPath: string, signal?: Abo
         expectedInstance: instance,
         ...(byteRevision === undefined ? {} : { expectedByteRevision: byteRevision }),
     });
+    if (signedOriginalBeforeRewrite) {
+        await registerBrowserProtectedSignedOriginal(workingPath);
+    }
     return true;
 }
 

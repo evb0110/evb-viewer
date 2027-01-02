@@ -95,7 +95,14 @@ describe('createDocumentConformance', () => {
     });
 
     it.each<[string, TPdfSaveMode, boolean, typeof unsignedProfile | null]>([
-        ['signed', 'rewrite', true, signedProfile],
+        [
+            'clean signed (notes stay incremental)',
+            'incremental',
+            false,
+            { ...unsignedProfile, isSigned: true, canIncrementalSave: true, saveRestrictions: ['signed_original_requires_save_as'] },
+        ],
+        ['signed rewrite', 'rewrite', true, signedProfile],
+        ['protected signed after rewrite even on incremental note', 'incremental', true, signedProfile],
         ['inconclusive', 'incremental', true, null],
     ])('requires Save As for %s analysis in %s mode = %s', async (_analysis, mode, forceSaveAs, profile) => {
         const { conformance, path } = createHarness();

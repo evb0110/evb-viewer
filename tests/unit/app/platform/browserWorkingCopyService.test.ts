@@ -538,7 +538,10 @@ describe('browser working-copy decryption', () => {
 
         const rewriteStarted = Promise.withResolvers<undefined>();
         const rewriteResult = Promise.withResolvers<{ output: Blob }>();
-        engineRun.mockReset().mockImplementationOnce(async () => {
+        engineRun.mockReset().mockImplementation(async (job: { kind?: string; options?: { operation?: string } }) => {
+            if (job?.kind === 'pdf-operation' && job.options?.operation === 'conformance') {
+                return { output: null, report: { pageCount: 0, bytes: 0, appended: false, data: { isSigned: false } } };
+            }
             rewriteStarted.resolve(undefined);
             return rewriteResult.promise;
         });
@@ -1093,6 +1096,65 @@ describe('browser working-copy decryption', () => {
         const controller = new AbortController();
         controller.abort(new DOMException('canceled', 'AbortError'));
         await expect(probeBrowserPdfSignedOrInconclusive(rawBytes, { signal: controller.signal })).rejects.toMatchObject({
+            name: 'AbortError',
+        });
+    });
+
+    it('probeBrowserPdfFormSignature and probeBrowserSignedOriginalBeforeRewrite avoid false Save As on inconclusive PDFs', async () => {
+        const { probeBrowserPdfFormSignature, probeBrowserSignedOriginalBeforeRewrite } =
+            await import('@app/platform/browser-api/browserPdfAppendBase');
+        const { SerializableError } = await import('@contracts/serializableError');
+        const { isBrowserWorkingCopyKnownUnsigned, resetInMemoryBrowserProtectedSignedOriginalsForTests } =
+            await import('@app/platform/browser/browserSignedOriginalProtection');
+        resetInMemoryBrowserProtectedSignedOriginalsForTests();
+        onTestFinished(() => resetInMemoryBrowserProtectedSignedOriginalsForTests());
+
+        const source = new Blob([new TextEncoder().encode('%PDF-1.7\n%%EOF\n')], { type: 'application/pdf' });
+        const docRef = 'browser://documents/working/form-probe-doc';
+
+        // 1. Definite signed form field -> true via range-only afterPage: 8.
+        engineRun.mockReset().mockResolvedValue({
+            output: null,
+            report: { pageCount: 0, bytes: 0, appended: false, data: { isSigned: true } },
+        });
+        await expect(probeBrowserPdfFormSignature(source)).resolves.toBe(true);
+        expect(engineRun).toHaveBeenCalledWith(
+            { kind: 'pdf-operation', options: { operation: 'conformance', afterPage: 8 } },
+            [source],
+            undefined,
+        );
+
+        // 2. Certification signature outside /AcroForm /Fields (/Perms /DocMDP) -> true.
+        engineRun.mockReset().mockRejectedValue(new Error('Certification signature outside the field tree'));
+        await expect(probeBrowserPdfFormSignature(source)).resolves.toBe(true);
+
+        // 3. Inconclusive (corrupt xref, >4096 fields, timeout) -> null, never protects or caches unsigned.
+        for (const error of [
+            new SerializableError({ code: 'corrupt-xref', message: 'corrupt xref' }),
+            new Error('Too many form fields'),
+            new SerializableError({ code: 'timeout', message: 'timed out' }),
+        ]) {
+            engineRun.mockReset().mockRejectedValue(error);
+            await expect(probeBrowserPdfFormSignature(source)).resolves.toBeNull();
+            await expect(probeBrowserSignedOriginalBeforeRewrite(docRef, source)).resolves.toBe(false);
+            expect(isBrowserWorkingCopyKnownUnsigned(docRef)).toBe(false);
+        }
+
+        // 4. Clean unsigned -> false, cached so a second rewrite check makes 0 engine calls.
+        engineRun.mockReset().mockResolvedValue({
+            output: null,
+            report: { pageCount: 0, bytes: 0, appended: false, data: { isSigned: false } },
+        });
+        await expect(probeBrowserSignedOriginalBeforeRewrite(docRef, source)).resolves.toBe(false);
+        expect(engineRun).toHaveBeenCalledTimes(1);
+        expect(isBrowserWorkingCopyKnownUnsigned(docRef)).toBe(true);
+        await expect(probeBrowserSignedOriginalBeforeRewrite(docRef, source)).resolves.toBe(false);
+        expect(engineRun).toHaveBeenCalledTimes(1);
+
+        // 5. AbortError is propagated, never swallowed.
+        const controller = new AbortController();
+        controller.abort(new DOMException('canceled', 'AbortError'));
+        await expect(probeBrowserPdfFormSignature(source, { signal: controller.signal })).rejects.toMatchObject({
             name: 'AbortError',
         });
     });

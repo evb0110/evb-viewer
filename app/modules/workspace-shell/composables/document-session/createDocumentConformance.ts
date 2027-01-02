@@ -268,7 +268,7 @@ export function createDocumentConformance(
         if (!profile || state.requiresSaveAsOnFirstSave.value) {
             return true;
         }
-        return profile.isSigned && (mode === 'rewrite' || mode === 'save_as_rewrite');
+        return profile.isSigned && (mode === 'rewrite' || mode === 'save_as_rewrite' || !profile.canIncrementalSave);
     }
 
     return {

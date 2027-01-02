@@ -6,6 +6,7 @@ import { createPdfConformanceFixture } from '@tests/helpers/createPdfConformance
 import type { IBrowserPdfConformanceFacts } from '@contracts/browserPageOpsWorker';
 
 const browserDocumentStoreMock = vi.hoisted(() => ({
+    ensureEntry: vi.fn(async () => null),
     requireEntry: vi.fn(async () => ({ fileName: 'User $& file.pdf' })),
     read: vi.fn(),
     readableBlob: vi.fn(),
@@ -308,5 +309,44 @@ describe('browserPdfValidation', () => {
         expect(engineRun).toHaveBeenCalledTimes(4);
         expect(engineRun.mock.calls[2]![1][0]).toBe(staleBlob);
         expect(engineRun.mock.calls[3]![1][0]).toBe(freshBlob);
+    });
+
+    it('preserves signed-original Save As restrictions after rewrite and caches clean unsigned copies', async () => {
+        const {
+            isBrowserWorkingCopyKnownUnsigned,
+            registerBrowserProtectedSignedOriginal,
+            resetInMemoryBrowserProtectedSignedOriginalsForTests,
+        } = await import('@app/platform/browser/browserSignedOriginalProtection');
+        resetInMemoryBrowserProtectedSignedOriginalsForTests();
+        onTestFinished(() => resetInMemoryBrowserProtectedSignedOriginalsForTests());
+
+        storeDocument(new TextEncoder().encode('%PDF-1.7\n%%EOF\n'));
+        const { analyzeBrowserPdfConformance } = await import('@app/platform/browser-api/browserPdfValidation');
+
+        // Clean unsigned PDF is cached unsigned for later page edits.
+        engineRun.mockResolvedValueOnce(conformanceResult({ isSigned: false }));
+        await expect(analyzeBrowserPdfConformance('browser://documents/unsigned')).resolves.toMatchObject({
+            isSigned: false,
+            canIncrementalSave: true,
+        });
+        expect(isBrowserWorkingCopyKnownUnsigned('browser://documents/unsigned')).toBe(true);
+
+        // Clean signed PDF stays incrementally savable (notes keep signature) and is NOT cached unsigned.
+        engineRun.mockResolvedValueOnce(conformanceResult({ isSigned: true }));
+        await expect(analyzeBrowserPdfConformance('browser://documents/clean-signed')).resolves.toMatchObject({
+            isSigned: true,
+            canIncrementalSave: true,
+            saveRestrictions: ['signed_original_requires_save_as'],
+        });
+        expect(isBrowserWorkingCopyKnownUnsigned('browser://documents/clean-signed')).toBe(false);
+
+        // Protected rewritten signed PDF keeps isSigned: true and canIncrementalSave: false even after the signature page was deleted.
+        await registerBrowserProtectedSignedOriginal('browser://documents/rewritten-signed');
+        engineRun.mockResolvedValueOnce(conformanceResult({ isSigned: false }));
+        await expect(analyzeBrowserPdfConformance('browser://documents/rewritten-signed')).resolves.toMatchObject({
+            isSigned: true,
+            canIncrementalSave: false,
+            saveRestrictions: ['signed_original_requires_save_as', 'incremental_save_not_supported'],
+        });
     });
 });

@@ -331,6 +331,35 @@ describe('useWorkspaceFailureSurface', () => {
             }),
         );
     });
+
+    it.each([
+        ['save-as raw detail', 'unexpected-error' as const, 'Cannot overwrite the signed original PDF; choose a different file location.'],
+        ['structured save', 'persist-rejected' as const, undefined],
+    ])('uses the existing signed-original refusal copy and offers Save As (%s)', (_label, reason, detail) => {
+        const message = 'Cannot overwrite the signed original PDF; choose a different file location.';
+        const surface = useWorkspaceFailureSurface();
+        const saveAs = vi.fn();
+        surface.reportSaveFailure(
+            `signed-overwrite-${reason}`,
+            reason,
+            detail,
+            undefined,
+            {
+                channel: 'save',
+                operation: 'persist',
+                phase: 'preflight',
+                reason: 'unknown',
+                message,
+            },
+            saveAs,
+        );
+
+        expect(surface.saveFailurePresentation.value?.description).toBe('errors.save.signedOriginal');
+        const toast = toastAddMock.mock.calls[0]?.[0];
+        expect(toast.actions.map((action: { label: string }) => action.label)).toEqual(['toolbar.saveAs', 'errors.runtime.copy']);
+        toast.actions[0].onClick();
+        expect(saveAs).toHaveBeenCalledOnce();
+    });
 });
 
 describe('useWorkspaceFailureSurface describing a failed open', () => {

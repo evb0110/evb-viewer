@@ -20,6 +20,7 @@ interface IPersistedBrowserProtectedSignedOriginal {
 }
 
 const browserProtectedSignedOriginals = new Map<string, IBrowserProtectedSignedOriginal>();
+const knownUnsignedWorkingCopies = new Set<string>();
 
 function signedOriginalRecordPath(directoryId: string): string | null {
     return STORE_ID_PATTERN.test(directoryId) ? `${SIGNED_ORIGINALS_DIR}/${directoryId}.json` : null;
@@ -85,8 +86,23 @@ export function getBrowserProtectedSignedOriginal(workingPath: string): IBrowser
     return browserProtectedSignedOriginals.get(workingPath) ?? null;
 }
 
+export function isBrowserWorkingCopyKnownUnsigned(workingPath: string): boolean {
+    return knownUnsignedWorkingCopies.has(workingPath);
+}
+
+export function markBrowserWorkingCopyUnsigned(workingPath: string): void {
+    if (!browserProtectedSignedOriginals.has(workingPath)) {
+        knownUnsignedWorkingCopies.add(workingPath);
+    }
+}
+
+export function clearBrowserWorkingCopyUnsigned(workingPath: string): void {
+    knownUnsignedWorkingCopies.delete(workingPath);
+}
+
 export function resetInMemoryBrowserProtectedSignedOriginalsForTests(): void {
     browserProtectedSignedOriginals.clear();
+    knownUnsignedWorkingCopies.clear();
 }
 
 export async function registerBrowserProtectedSignedOriginal(
@@ -101,6 +117,7 @@ export async function registerBrowserProtectedSignedOriginal(
     const sourceRef = entry?.sourceRef ?? options?.fallbackSourceRef ?? null;
     const handleKey = handleKeyOf(entry?.doc?.state().destination ?? null);
     const handle = await resolveProtectedHandle(entry, handleKey, sourceRef);
+    knownUnsignedWorkingCopies.delete(workingPath);
     browserProtectedSignedOriginals.set(workingPath, {
         sourceRef,
         handleKey,

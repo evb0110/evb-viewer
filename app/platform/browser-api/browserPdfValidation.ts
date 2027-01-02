@@ -7,8 +7,9 @@ import type { IPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs
 import { isAbortError } from '@contracts/isAbortError';
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS } from '@contracts/browserPageOpsWorker';
+import { getBrowserProtectedSignedOriginal, markBrowserWorkingCopyUnsigned } from '@app/platform/browser/browserSignedOriginalProtection';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
-import { createPdfConformanceProfile } from '@pdf-core/pdfConformanceHelpers';
+import { buildPdfSaveRestrictions, createPdfConformanceProfile } from '@pdf-core/pdfConformanceHelpers';
 import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
 import { isStaleFileBlobError, openBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
 import { runBrowserPdfOperation } from './browserPdfOperation';
@@ -51,6 +52,17 @@ export async function analyzeBrowserPdfConformance(
     const revision = await openBrowserPdfRevision(path);
     const facts = await revision.withBlob((source) => readPdfStructuralFacts(source));
     await revision.assertCurrent();
+    if (getBrowserProtectedSignedOriginal(path) !== null) {
+        const profile = createPdfConformanceProfile({ ...facts, isSigned: true });
+        const protectedProfile = { ...profile, canIncrementalSave: false };
+        return {
+            ...protectedProfile,
+            saveRestrictions: buildPdfSaveRestrictions(protectedProfile),
+        };
+    }
+    if (!facts.isSigned) {
+        markBrowserWorkingCopyUnsigned(path);
+    }
     return createPdfConformanceProfile(facts);
 }
 

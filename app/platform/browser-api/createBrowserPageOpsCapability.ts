@@ -31,6 +31,8 @@ import {
     getBrowserEngineErrorCode,
     runBrowserPdfOperation,
 } from '@app/platform/browser-api/browserPdfOperation';
+import { registerBrowserProtectedSignedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
+import { probeBrowserSignedOriginalBeforeRewrite } from '@app/platform/browser-api/browserPdfAppendBase';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
 import type { IPickedBrowserFile } from '@app/platform/browser-api/browserFilePickerAdapter';
@@ -404,16 +406,25 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
     ) {
         assertBrowserPageOpsSource(operation.workingCopyPath, 'Rewriting pages');
         let written: { pageCount: number; losses?: readonly TPageOpsLossKey[] } = { pageCount: 0 };
+        let signedOriginalBeforeRewrite = false;
         await browserDocumentStore.rewrite(
             operation.workingCopyPath,
             mutationOptions?.expectedDocumentRevisionToken,
             async (source, output) => {
+                signedOriginalBeforeRewrite = await probeBrowserSignedOriginalBeforeRewrite(
+                    operation.workingCopyPath,
+                    source,
+                    operation.controller.signal,
+                );
                 const result = await runPageStructure(edit, [source, ...extraSources], output, operation.controller.signal);
                 beginPageOperationCommit(operation);
                 written = { pageCount: result.pageCount, ...(result.losses ? { losses: result.losses } : {}) };
                 return result.data;
             },
         );
+        if (signedOriginalBeforeRewrite) {
+            await registerBrowserProtectedSignedOriginal(operation.workingCopyPath);
+        }
         await options.clearSearchCaches();
         return written;
     }

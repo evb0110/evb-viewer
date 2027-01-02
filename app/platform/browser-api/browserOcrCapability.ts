@@ -27,6 +27,7 @@ import { createEpochMs } from '@contracts/timestamps';
 import { normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions, OcrPayloadValidationError } from '@contracts/ocrRequestValidation';
 import { hasCachedOcrModel } from '@app/platform/browser-api/browserOcrModels';
 import type { TBrowserOcrStagedOutput } from '@app/platform/browser-api/browserOcrJob';
+import { registerBrowserProtectedSignedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
 import { onBrowserWorkingCopyClose } from '@app/platform/browser-api/browserWorkingCopyClose';
 import { canUseBrowserOcr, findBrowserOcrUnsupportedReason } from '@app/utils/browserOcrSupport';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
@@ -338,8 +339,17 @@ async function applyStagedOutput(
             });
             break;
         case 'document': {
+            const currentSource = await browserDocumentStore.readableBlob(workingCopyPath).catch(() => null);
+            const signedOriginalBeforeRewrite = currentSource
+                ? await (
+                      await import('@app/platform/browser-api/browserPdfAppendBase')
+                  ).probeBrowserSignedOriginalBeforeRewrite(workingCopyPath, currentSource)
+                : false;
             const output = await browserDocumentStore.readableBlob(stage.stagedRef);
             await browserDocumentStore.write(workingCopyPath, output, { expectedDocumentRevisionToken });
+            if (signedOriginalBeforeRewrite) {
+                await registerBrowserProtectedSignedOriginal(workingCopyPath);
+            }
             markSearchablePdf(workingCopyPath, true);
             break;
         }
