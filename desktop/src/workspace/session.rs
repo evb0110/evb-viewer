@@ -1380,11 +1380,11 @@ pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static
     }
     let (mut unsaved, mut dialog, mut place) = (unsaved(cx), about_window(cx).is_some(), false);
     let (mut full, mut numbering) = (false, false);
+    let front = attention::app_in_front(cx);
     for window in workspaces(cx) {
         let _ = window.update(cx, |workspace, window, cx| {
             dialog |= workspace.has_dialog(window, cx)
                 || crate::ui::WindowOverlays::menu_open(window, cx);
-            let front = attention::is_front_window(window, cx);
             full |= crate::shell::fullscreen(window);
             place |= front
                 && (crate::field::typed_within(PAUSE, window, cx)
@@ -1419,10 +1419,7 @@ pub(super) fn restarting_for_update(cx: &App) -> bool {
 
 /// Whether the reader works in another app, so that a restart must not come to the front.
 pub(crate) fn in_background(cx: &mut App) -> bool {
-    workspaces(cx).into_iter().all(|w| {
-        w.update(cx, |_, window, cx| !attention::is_front_window(window, cx))
-            .unwrap_or(false)
-    })
+    !attention::app_in_front(cx)
 }
 
 /// A restart may not skip a failed claim, a non-workspace window or a busy tab.
