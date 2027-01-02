@@ -117,6 +117,16 @@ fn wheel_zoom_grace(delta: gpui::ScrollDelta) -> Duration {
 }
 
 const LINE: f32 = 20.0;
+
+/// A move goes on in its direction until the view is a line back. Turned round by every
+/// pixel, the rows ahead would be asked for and given up again and again.
+fn follow(direction: &mut i8, way_back: &mut f64, by: f64) {
+    *way_back = (*way_back - by * f64::from(*direction)).max(0.0);
+    if by.abs() > 0.5 && (*direction == 0 || *way_back >= f64::from(LINE)) {
+        (*direction, *way_back) = (if by > 0.0 { 1 } else { -1 }, 0.0);
+    }
+}
+
 /// A zoom-to-area drag smaller than this in either direction is a click.
 const AREA_MIN: f64 = 4.0;
 const ARROW_STEP: f64 = 40.0;
@@ -1000,6 +1010,8 @@ pub struct Viewer {
     jump_landing: Option<usize>,
     /// Last non-zero scroll direction `(x, y)` (`-1`, `0`, `+1`) for read-ahead (V-R04).
     scroll_dir: (i8, i8),
+    /// How far the view went back against `scroll_dir`. Less than a line is a trembling finger.
+    way_back: (f64, f64),
     /// The page the indicator shows; in single mode the page shown.
     page: usize,
     /// Cached per-document metrics and `Arc<Geometry>` (V-R12, L06).
@@ -1341,6 +1353,7 @@ impl Viewer {
             last_scroll: Scroll::default(),
             jump_landing: None,
             scroll_dir: (0, 0),
+            way_back: (0.0, 0.0),
             page: 1,
             layout_cache: std::cell::RefCell::new(layout::LayoutCache::default()),
             geometry: None,
@@ -4338,12 +4351,8 @@ impl Viewer {
             let dx = self.scroll.left - self.last_scroll.left;
             let dy = self.scroll.top - self.last_scroll.top;
             if dx.abs() > 0.5 || dy.abs() > 0.5 {
-                if dx.abs() > 0.5 {
-                    self.scroll_dir.0 = if dx > 0.0 { 1 } else { -1 };
-                }
-                if dy.abs() > 0.5 {
-                    self.scroll_dir.1 = if dy > 0.0 { 1 } else { -1 };
-                }
+                follow(&mut self.scroll_dir.0, &mut self.way_back.0, dx);
+                follow(&mut self.scroll_dir.1, &mut self.way_back.1, dy);
                 self.last_scroll = self.scroll;
             }
         }
@@ -10073,6 +10082,60 @@ mod tests {
                 viewer.ahead.is_empty(),
                 "constrained tier must not prefetch in paged mode"
             );
+        });
+    }
+
+    /// A still view trembles under the finger: each row ahead is asked for once. A real way back,
+    /// in one step or in many, turns the rows ahead round in the same frame.
+    #[gpui::test]
+    fn a_trembling_view_asks_for_each_row_once_and_a_way_back_turns_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            set_pages(viewer, vec![sheet(462.0, 650.0); 40]);
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.continuous = true;
+            viewer.zoom = Zoom::FitHeight;
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(1035.)));
+            viewer.jump(10);
+            viewer.prepare(bounds, 2.0, false, cx);
+            let mut go = |viewer: &mut Viewer, by: f64| {
+                viewer.scroll_delta(0.0, by, None);
+                viewer.prepare(bounds, 2.0, false, cx);
+                let pages = || viewer.ahead.iter().map(|key| key.page);
+                (pages().min().unwrap(), pages().max().unwrap())
+            };
+            go(viewer, 100.0);
+            let mut asked = std::collections::HashMap::<TileKey, u32>::new();
+            let mut under_way = std::collections::VecDeque::new();
+            for frame in 0..60 {
+                go(viewer, if frame % 2 == 0 { -1.0 } else { 1.0 });
+                let doc = viewer.document.as_mut().unwrap();
+                // Each answer takes three frames.
+                while let Some((_, request)) = under_way.pop_front_if(|(at, _)| *at + 3 < frame) {
+                    if let tiles::Delivery::Ready(key) =
+                        doc.tiles.delivered(request, true, &mut viewer.ledger)
+                    {
+                        let picture = flat_picture(1, 1, image::Rgba([220, 220, 220, 255]));
+                        doc.tiles.uploaded(&key, picture, &mut viewer.ledger);
+                    }
+                }
+                let request = 1000 + frame;
+                if let Some(key) = doc.tiles.next_request(request, &viewer.ledger) {
+                    *asked.entry(key).or_default() += 1;
+                    under_way.push_back((frame, request));
+                }
+                doc.tiles.frame_painted(&mut viewer.ledger);
+            }
+            assert!(asked.len() > 4, "rows were asked for: {}", asked.len());
+            let again = asked.values().filter(|times| **times > 1).count();
+            assert_eq!(again, 0, "asked for again, of {}", asked.len());
+
+            // A notch of the wheel is a line or more, an arrow key two.
+            assert!(go(viewer, -ARROW_STEP).0 < 10, "a way back turns at once");
+            assert!(go(viewer, ARROW_STEP).1 > 10, "and so does the way on");
+            let turned = (1..=40).find(|_| go(viewer, -1.0).0 < 10);
+            assert_eq!(turned, Some(20), "a slow way back turns after a line");
         });
     }
 
