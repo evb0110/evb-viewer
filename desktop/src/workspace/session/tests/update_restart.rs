@@ -2762,3 +2762,53 @@ fn back_survives_the_restart_unless_the_file_changed(cx: &mut gpui::TestAppConte
         std::fs::remove_dir_all(profile.root).unwrap();
     }
 }
+
+/// A quit and an update bring the windows back in the order the reader used them, also those that
+/// nobody changed since.
+#[gpui::test]
+fn the_window_used_last_is_in_front_after_a_start(cx: &mut gpui::TestAppContext) {
+    let name = |window: WorkspaceHandle, cx: &App| {
+        let window = window.read(cx).unwrap();
+        let viewer = window.active_viewer().unwrap().read(cx);
+        viewer.shared().unwrap().read(cx).name().to_owned()
+    };
+    for update in [false, true] {
+        let profile = Profile::new("windows-in-the-order-of-use");
+        let writes = cx.update(|cx| {
+            let (options, writes) = profile.ready_app(cx);
+            for file in ["a.pdf", "b.pdf", "c.pdf"] {
+                let (_, seed) = profile.changed(file, cx);
+                window::open(options.clone(), vec![seed], None, cx);
+            }
+            writes
+        });
+        settle(&writes, &profile.checkpoints, cx);
+        for file in ["c.pdf", "a.pdf", "b.pdf"] {
+            let used = cx.read(|cx| by_last_use(cx).into_iter().find(|w| name(*w, cx) == file));
+            used.unwrap()
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+            settle(&writes, &profile.checkpoints, cx);
+        }
+        let quit = (!update).then(|| cx.update(preserve));
+        let ready = update.then(|| ask_restart(cx));
+        settle(&writes, &profile.checkpoints, cx);
+        drop(quit);
+        assert!(ready.is_none_or(|ready| ready.get() == Some(true)));
+
+        let old = cx.read(workspaces);
+        let _open = profile.reopen(cx);
+        cx.read(|cx| {
+            let mut windows = by_last_use(cx);
+            windows.retain(|window| !old.contains(window));
+            let names: Vec<_> = windows.iter().map(|window| name(*window, cx)).collect();
+            assert_eq!(names, ["c.pdf", "a.pdf", "b.pdf"], "update: {update}");
+        });
+        for window in cx.read(workspaces) {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Session>().front.is_empty()));
+        std::fs::remove_dir_all(&profile.root).unwrap();
+    }
+}

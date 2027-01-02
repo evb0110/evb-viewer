@@ -274,9 +274,6 @@ impl Installer for Windows {
             "channel": match request.channel { Channel::Stable => "stable", Channel::Nightly => "nightly" },
             "cohort": request.cohort,
         });
-        if let Some(background) = attempt.ticket.automatic {
-            manifest["automatic"] = background.into();
-        }
         if let Some(on) = request.handoff_nightly() {
             manifest["native_nightly"] = on.into();
         }
@@ -306,29 +303,41 @@ impl Installer for Windows {
         let mut pending = Pending {
             stage,
             handoff,
+            manifest,
+            automatic: attempt.ticket.automatic,
             launcher,
             image: Some(image),
             started: false,
         };
-        let _ = fs::remove_file(&pending.handoff);
-        let mut file = File::create_new(&pending.handoff).map_err(|e| e.to_string())?;
-        file.write_all(manifest.to_string().as_bytes())
-            .and_then(|()| evb_updater::sync_file(&file))
-            .map_err(|e| e.to_string())?;
-        Ok(Box::new(move || pending.start()))
+        pending.write()?;
+        Ok(Box::new(move |background| pending.start(background)))
     }
 }
 
 struct Pending {
     stage: VerifiedStage,
     handoff: PathBuf,
+    manifest: serde_json::Value,
+    automatic: bool,
     launcher: PathBuf,
     image: Option<File>,
     started: bool,
 }
 
 impl Pending {
-    fn start(&mut self) -> Result<(), Blocked> {
+    fn write(&self) -> Result<(), String> {
+        let _ = fs::remove_file(&self.handoff);
+        let mut file = File::create_new(&self.handoff).map_err(|e| e.to_string())?;
+        file.write_all(self.manifest.to_string().as_bytes())
+            .and_then(|()| evb_updater::sync_file(&file))
+            .map_err(|e| e.to_string())
+    }
+
+    fn start(&mut self, background: bool) -> Result<(), Blocked> {
+        if self.automatic {
+            self.manifest["automatic"] = background.into();
+            self.write()?;
+        }
         // The launcher waits for this process to exit, then rechecks under
         // its own lock. Keep our verified bytes locked through process creation.
         let dir = self.stage.artifact_path().parent().ok_or("invalid stage")?;

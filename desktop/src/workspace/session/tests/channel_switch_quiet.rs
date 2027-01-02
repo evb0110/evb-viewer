@@ -384,7 +384,11 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
             assert!(quiet(2.9, cx).is_empty(), "the reader is still at it");
             assert!(notice(cx).is_none());
             assert_eq!(quiet(3., cx), [Command::Install], "{origin:?}");
-            assert_eq!(cx.read(test_support::background), Some(background));
+            assert_eq!(cx.update(test_support::background), Some(background));
+            view.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            let back = cx.update(test_support::background);
+            assert_eq!(back, Some(false), "the reader came back before the handoff");
         }
     }
     view.update(|window, _| window.activate_window());
@@ -407,8 +411,11 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     working(false, cx);
     assert_eq!(quiet(3., cx), [Command::Install]);
 
-    // Full screen may be a presentation. Behind another app or another window it is none.
+    // Full screen may be a presentation, which goes on behind another window or app.
     view.update(|window, _| window.toggle_fullscreen());
+    ready("0.2.6", Origin::Auto, cx);
+    says("updates.waitsForFullscreen", cx);
+    assert!(quiet(900., cx).is_empty());
     cx.update(|cx| {
         let options = cx.global::<Session>().options.clone();
         window::open(options, vec![Seed::blank()], None, cx);
@@ -423,23 +430,16 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
         .update(cx, |_, window, _| window.activate_window())
         .unwrap();
     cx.run_until_parked();
-    ready("0.2.6", Origin::Auto, cx);
-    assert_eq!(quiet(3., cx), [Command::Install]);
+    assert!(quiet(900., cx).is_empty());
     other
         .update(cx, |_, window, _| window.remove_window())
         .unwrap();
-    view.update(|window, _| window.activate_window());
-    cx.run_until_parked();
-    ready("0.2.6", Origin::Auto, cx);
-    says("updates.waitsForFullscreen", cx);
-    assert!(quiet(900., cx).is_empty());
     view.deactivate_window();
-    assert!(quiet(2.9, cx).is_empty());
+    cx.run_until_parked();
+    assert!(quiet(900., cx).is_empty());
+    view.update(|window, _| window.toggle_fullscreen());
     assert_eq!(quiet(3., cx), [Command::Install]);
-    view.update(|window, _| {
-        window.activate_window();
-        window.toggle_fullscreen();
-    });
+    view.update(|window, _| window.activate_window());
 
     // Later keeps the notice away, not the restart.
     shared.update(cx, |doc, _| doc.protected = true);
