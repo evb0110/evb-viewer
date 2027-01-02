@@ -3879,7 +3879,8 @@ pub async fn start(
                     cx,
                 )
             });
-            let _ = done.await;
+            // Without a window there is no Start page either.
+            empty_start &= done.await.is_ok();
         }
         _ => {}
     }

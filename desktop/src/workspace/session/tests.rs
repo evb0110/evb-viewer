@@ -609,6 +609,43 @@ fn partial_restore_warns_and_keeps_the_unmapped_window(cx: &mut gpui::TestAppCon
     });
 }
 
+/// What `start` answers here confirms a new version. The window that says "Opening" meanwhile is no
+/// Start page.
+#[gpui::test]
+fn a_start_page_without_its_window_is_no_usable_start(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    for fails in [true, false] {
+        let app = cx.new_app();
+        let options = app.update(|cx| {
+            let options = test_session(cx);
+            window::show_if_slow(None, None, Duration::ZERO, Default::default(), cx);
+            options
+        });
+        app.executor().advance_clock(Duration::from_millis(1));
+        app.run_until_parked();
+        assert_eq!(
+            app.read(|cx| (cx.windows().len(), workspaces(cx).len())),
+            (1, 0)
+        );
+        // Only the first window fails. The one that says so afterwards is no Start page of this start.
+        let mut failing = fails;
+        hooks::on("open-workspace-window", move || {
+            if std::mem::take(&mut failing) {
+                return Err(std::io::Error::other("no window"));
+            }
+            Ok(())
+        });
+        let (answer, mut answered) = oneshot::channel();
+        app.spawn(async move |mut cx| {
+            let _ = answer.send(start(options, None, &mut cx).await);
+        })
+        .detach();
+        app.run_until_parked();
+        hooks::clear();
+        assert_eq!(answered.try_recv().unwrap(), Some(!fails));
+    }
+}
+
 /// Starts again after a session whose one file has gone since. The rest must outlive the test.
 fn start_without_its_file(
     cx: &mut gpui::TestAppContext,
