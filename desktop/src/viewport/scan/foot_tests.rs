@@ -1124,6 +1124,9 @@ fn picture_tools_borrow_the_original_until_closed(cx: &mut TestAppContext) {
         click(cx, tool);
         assert!(shown(cx, "scan-original"));
     }
+    click(cx, "scan-fix-done");
+    click(cx, "scan-compare");
+    assert!(cx.read(|cx| view.read(cx).scan.preview_view_mode) == PreviewViewMode::Cleaned);
     let _ = std::fs::remove_dir_all(dir);
 }
 
