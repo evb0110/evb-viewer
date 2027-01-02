@@ -1272,6 +1272,16 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         isAnySaving: computed(() => deps.status.isSaving.value || deps.status.isSavingAs.value),
         handleSave: saveIfDirty,
         saveForExternalRead: saveIfDirty,
+        confirmUnencryptedSave: async () => {
+            const { sessionKey, originalPath, workingCopyPath, revisionToken } = deps.document;
+            const target = {
+                expectedDocumentSessionKey: sessionKey.value,
+                expectedOriginalPath: originalPath.value,
+                expectedWorkingPath: workingCopyPath.value,
+                expectedRevisionToken: revisionToken.value,
+            };
+            return (await unencryptedSaveNoticeGate(deps, { target }, acknowledgedUnencryptedSaveSessions)) === null;
+        },
         getNativeSaveTransactionOptions: nativeSaveTransactionOptions,
         createPageMutationWriterSave: (options: Omit<Parameters<typeof createPageMutationWriterSave>[0], 'save'>) =>
             createPageMutationWriterSave({

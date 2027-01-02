@@ -643,4 +643,70 @@ describe('browser document lifecycle UI', () => {
             await context.close();
         }
     });
+
+    it('asks before extracting pages from an encrypted PDF, writes nothing on cancel, and extracts on confirm', async () => {
+        const encryptedBytes = Buffer.from(
+            readFileSync(resolve('tests/fixtures/electron/password-protected.pdf.b64'), 'utf8').trim(),
+            'base64',
+        );
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const page = await context.newPage();
+        const problems = collectConsoleProblems(page);
+        let downloadCount = 0;
+        page.on('download', () => {
+            downloadCount += 1;
+        });
+        try {
+            await openPdfFromChooser(page, {
+                name: 'encrypted-extract.pdf',
+                mimeType: 'application/pdf',
+                buffer: encryptedBytes,
+            });
+            const passwordInput = page.locator('[role="dialog"] input[type="password"]');
+            await passwordInput.waitFor({ state: 'visible', timeout: 30_000 });
+            await passwordInput.fill('frame-secret');
+            await passwordInput.press('Enter');
+            await settleActiveOpen(page);
+            await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
+
+            const thumb1 = page.locator('.workspace-host[data-workspace-active="true"] [data-thumbnail-page="1"]');
+            if (!(await thumb1.isVisible())) {
+                await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            }
+            const pagesTab = page.getByRole('tab', { name: 'Pages', exact: true });
+            if (await pagesTab.isVisible()) {
+                await pagesTab.click();
+            }
+            await thumb1.waitFor({ state: 'visible', timeout: 15_000 });
+
+            const tabs = page.locator('[data-tab-list] [role="tab"]');
+            expect(await tabs.count()).toBe(1);
+
+            await thumb1.click({ button: 'right' });
+            await page.getByRole('menuitem', { name: 'Extract to New PDF', exact: true }).click();
+
+            const cancelButton = page.locator('[data-testid="unencrypted-save-cancel"]');
+            const continueButton = page.locator('[data-testid="unencrypted-save-continue"]');
+            await cancelButton.waitFor({ state: 'visible', timeout: 15_000 });
+            expect(downloadCount).toBe(0);
+            expect(await tabs.count()).toBe(1);
+
+            await cancelButton.click();
+            await cancelButton.waitFor({ state: 'hidden', timeout: 15_000 });
+            expect(downloadCount).toBe(0);
+            expect(await tabs.count()).toBe(1);
+
+            await thumb1.click({ button: 'right' });
+            await page.getByRole('menuitem', { name: 'Extract to New PDF', exact: true }).click();
+            await continueButton.waitFor({ state: 'visible', timeout: 15_000 });
+            const [download] = await Promise.all([page.waitForEvent('download'), continueButton.click()]);
+            const extractedBytes = await readDownloadBytes(download);
+            const extracted = await PDFDocument.load(extractedBytes);
+            expect(extracted.getPageCount()).toBe(1);
+            await expect.poll(() => tabs.count()).toBe(2);
+            expect(problems).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
 });
