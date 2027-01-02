@@ -468,6 +468,8 @@ pub struct Tiles<I> {
     damaged: HashMap<u32, Vec<TileKey>>,
     /// Keys pinned by the viewer's active held frame, kept with real CPU + GPU leases.
     held: std::collections::HashSet<TileKey>,
+    /// The last whole view at rest, where a motion began: what was passed goes before it.
+    rested: std::collections::HashSet<TileKey>,
     replan: bool,
     /// Paged read-ahead waited for retired GPU leases to finish draining.
     ahead_deferred: bool,
@@ -505,6 +507,7 @@ impl<I> Default for Tiles<I> {
             refusals: HashMap::new(),
             damaged: HashMap::new(),
             held: Default::default(),
+            rested: Default::default(),
             replan: false,
             ahead_deferred: false,
             held_deferred: false,
@@ -667,6 +670,14 @@ impl<I> Tiles<I> {
             return HeldCoexistence::WaitForRelease;
         }
         HeldCoexistence::CannotCoexist
+    }
+
+    /// Nothing moves. Once `view` is whole, it takes the place of the one before it.
+    pub fn rest_at(&mut self, view: &[TileKey]) {
+        let known = view.len() == self.rested.len() && view.iter().all(|k| self.rested.contains(k));
+        if !known && self.all_ready(view) {
+            self.rested = view.iter().cloned().collect();
+        }
     }
 
     /// None keeps continuous scrolling on leading-edge admission.
@@ -1465,14 +1476,17 @@ impl<I> Tiles<I> {
                 .filter(|(_, entry)| !entry.wanted)
                 .map(|(key, entry)| (false, true, false, entry.painted, true, key.clone())),
         );
-        // The page just left goes last and page 1 before it: a reader returns to them.
+        // The view where a motion began goes last, before it the page just left and page 1:
+        // a reader returns to them.
         let just_left = retained
             .iter()
             .filter(|(_, _, wanted, _, _, key)| !wanted && !self.is_thumbnail(key))
             .max_by_key(|(_, _, _, painted, ..)| *painted)
             .map(|(.., key)| key.page);
         retained.sort_by_key(|(stand_in, same_active_scale, wanted, painted, _, key)| {
-            let returned_to = if just_left == Some(key.page) {
+            let returned_to = if self.rested.contains(key) {
+                3
+            } else if just_left == Some(key.page) {
                 2
             } else {
                 u8::from(key.page == 1)
