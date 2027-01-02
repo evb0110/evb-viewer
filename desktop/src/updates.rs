@@ -81,6 +81,9 @@ pub struct StartupReport {
     pub legacy: Option<LegacyStartup>,
     pub candidate: CandidateStatus,
     pub previous_handoff: Option<PreviousHandoff>,
+    /// The newest version that the app has quit for and that is not in place. It is not
+    /// installed again by itself, whatever the reason was, because each try closes the app.
+    pub attempted: Option<ReleaseTag>,
     /// For the log: what became of a marker older than this version.
     pub outdated_marker: Option<String>,
 }
@@ -814,8 +817,16 @@ impl Updates {
             Ok(startup) => startup,
             Err(error) => return disabled(Disabled::Health(error.to_string()), unconfirmed),
         };
+        let mut attempted = (startup.legacy.as_ref())
+            .and_then(|legacy| ReleaseTag::parse_version(&legacy.marker.pending_version));
         let mut previous_handoff = None;
-        let handoff = recovery.map(|(Settled { previous, told, .. }, installer)| {
+        let handoff = recovery.map(|(settled, installer)| {
+            let Settled {
+                previous,
+                attempted: asked_for,
+                told,
+            } = settled;
+            attempted = attempted.take().max(asked_for);
             if told && let Err(error) = installer.acknowledge() {
                 log::warn!("the last update will be reported again: {error}");
             }
@@ -834,6 +845,7 @@ impl Updates {
             previous_handoff = previous;
             installer
         });
+        let attempted = attempted.filter(|version| *version > running);
         let (engine, state) = match (updater(), handoff) {
             (Err(reason), _) => (None, State::Disabled(Disabled::Unsupported(reason))),
             (_, Err(error)) => (None, State::Disabled(Disabled::Handoff(error))),
@@ -854,6 +866,7 @@ impl Updates {
             legacy: startup.legacy,
             candidate: startup.candidate,
             previous_handoff,
+            attempted,
             outdated_marker,
         };
         Launch::Run(Box::new(Self {
@@ -1537,25 +1550,33 @@ impl Updates {
     /// Does at the end of the wait what a start does with a result that is there.
     pub fn settle_handoff(&mut self, settled: Settled) -> Option<&StartupReport> {
         let health = self.health.as_mut()?;
-        let (installer, _) = self.unconfirmed.take()?;
+        let (installer, running) = self.unconfirmed.take()?;
         let report = &mut health.report;
+        let Settled {
+            previous,
+            attempted,
+            told,
+        } = settled;
         let mut applied = Ok(());
-        if (settled.previous.as_ref()).is_some_and(PreviousHandoff::withdraws)
-            && let Some(attempted) = settled.attempted
+        if (previous.as_ref()).is_some_and(PreviousHandoff::withdraws)
+            && let Some(attempted) = &attempted
         {
             applied = (health.store.withdraw_install(attempted.version()))
                 .map_err(|error| error.to_string());
             report.legacy = report.legacy.take().filter(|legacy| {
-                ReleaseTag::parse_version(&legacy.marker.pending_version) != Some(attempted)
+                ReleaseTag::parse_version(&legacy.marker.pending_version).as_ref()
+                    != Some(attempted)
             });
         }
-        if settled.told {
+        let attempted = attempted.filter(|version| *version > running);
+        report.attempted = report.attempted.take().max(attempted);
+        if told {
             applied = applied.and_then(|()| installer.acknowledge());
         }
         if let Err(error) = applied {
             log::warn!("the last update will be reported again: {error}");
         }
-        report.previous_handoff = settled.previous;
+        report.previous_handoff = previous;
         Some(report)
     }
 
