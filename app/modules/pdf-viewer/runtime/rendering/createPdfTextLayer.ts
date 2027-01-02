@@ -3,7 +3,7 @@ import type { IPdfMarkedContent, IPdfTextContent, IPdfTextItem, IPdfTextStyle, I
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import { buildOcrTextLayerBands, joinOcrWords, OCR_BAND_ASCENT } from '@app/modules/pdf-viewer/runtime/rendering/ocrTextLayerBands';
-import { isUniformGlyphlessOcrStyle } from '@pdf-core/pdfTextItems';
+import { findCoincidentLayerEndIndex, isUniformGlyphlessOcrStyle } from '@pdf-core/pdfTextItems';
 import {
     ensurePdfMetricsFont,
     measureMetricsFontTextWidth,
@@ -976,17 +976,18 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                 }
 
                 const items = textContentSource.items;
-                if (Array.isArray(items) && items.length > 0) {
-                    for (let start = 0; start < items.length; start += TEXT_LAYER_ITEM_BATCH_SIZE) {
+                const itemCount = Array.isArray(items) ? (findCoincidentLayerEndIndex(items) ?? items.length) : 0;
+                if (itemCount > 0) {
+                    for (let start = 0; start < itemCount; start += TEXT_LAYER_ITEM_BATCH_SIZE) {
                         if (cancelled) {
                             throw createCancellationError();
                         }
-                        const end = Math.min(start + TEXT_LAYER_ITEM_BATCH_SIZE, items.length);
+                        const end = Math.min(start + TEXT_LAYER_ITEM_BATCH_SIZE, itemCount);
                         appendItemRange(items, start, end);
                         if (cancelled) {
                             throw createCancellationError();
                         }
-                        if (end < items.length) {
+                        if (end < itemCount) {
                             await awaitWithAbort(Promise.resolve(yieldControl()), cancelController.signal);
                             if (cancelled) {
                                 throw createCancellationError();

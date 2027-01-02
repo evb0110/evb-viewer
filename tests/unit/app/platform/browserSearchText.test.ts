@@ -29,7 +29,7 @@ describe('extractBrowserSearchPageText', () => {
         expect(page.getTextContent).toHaveBeenCalledWith({
             includeMarkedContent: true,
             disableNormalization: true,
-            textBox: 'view',
+            textBox: 'visible',
             omitUnmappedText: true,
         });
         expect(cleanup).toHaveBeenCalledOnce();
@@ -110,9 +110,9 @@ describe('extractBrowserSearchPageText', () => {
             str,
             hasEOL: false,
             dir: 'ltr',
-            transform: [],
-            width: 0,
-            height: 0,
+            transform: [12, 0, 0, 12, 72, 700],
+            width: 240,
+            height: 12,
             fontName: 'f1',
         });
         const textContent: IPdfTextContent = {
@@ -123,6 +123,52 @@ describe('extractBrowserSearchPageText', () => {
         const page = { getTextContent: vi.fn(async () => textContent) };
 
         await expect(extractBrowserSearchPageText(page)).resolves.toBe(repeatedText);
+    });
+
+    it('counts an overprinted text layer once even without trailing line breaks', async () => {
+        const line = 'This layer is drawn twice at the same origin so that search sees it once. '.repeat(3).trimEnd();
+        const item = (): IPdfTextItem => ({
+            str: line,
+            hasEOL: false,
+            dir: 'ltr',
+            transform: [6, 0, 0, 6, 20, 700],
+            width: 571.56,
+            height: 6,
+            fontName: 'f1',
+        });
+        const page = {
+            view: [0, 0, 612, 792],
+            getTextContent: vi.fn(async (): Promise<IPdfTextContent> => ({
+                items: [item(), item()],
+                styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
+                lang: null,
+            })),
+        };
+        const data = await extractBrowserSearchPageData(page, { includeWordBoxes: true });
+        expect(data.text).toBe(line);
+        expect(data.words?.length).toBeGreaterThan(0);
+    });
+
+    it('keeps identical text printed twice at different positions on the page', async () => {
+        const paragraph = 'This paragraph is genuinely printed twice in different places on the page. '.repeat(3).trimEnd();
+        const makeAt = (y: number): IPdfTextItem => ({
+            str: paragraph,
+            hasEOL: true,
+            dir: 'ltr',
+            transform: [10, 0, 0, 10, 72, y],
+            width: 400,
+            height: 10,
+            fontName: 'f1',
+        });
+        const page = {
+            view: [0, 0, 612, 792],
+            getTextContent: vi.fn(async (): Promise<IPdfTextContent> => ({
+                items: [makeAt(700), makeAt(500)],
+                styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
+                lang: null,
+            })),
+        };
+        await expect(extractBrowserSearchPageText(page)).resolves.toBe(`${paragraph}\n${paragraph}\n`);
     });
 
     it.each(['שלום', 'abc עולם 123'])('indexes logical %s with rendered-text offsets and declines word boxes', async (logical) => {

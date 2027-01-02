@@ -378,6 +378,68 @@ describe('browser document lifecycle UI', () => {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
     });
+
+    it('omits default-off OCG layers and clipped overflow text from Find and the selectable text layer', async () => {
+        const content =
+            '/OC /Draft BDC BT /F 10 Tf 20 250 Td (Draft) Tj ET EMC ' +
+            'q 0 0 100 100 re W n BT /F 10 Tf 20 180 Td (Overflow) Tj ET Q ' +
+            'BT /F 10 Tf 3 Tr 20 50 Td (Printed) Tj ET';
+        const objects = [
+            '<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>',
+            '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F 4 0 R >> /Properties << /Draft 6 0 R >> >> /Contents 5 0 R >>',
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+            `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+            '<< /Type /OCG /Name (Draft) >>',
+        ];
+        let body = '%PDF-1.5\n';
+        const offsets = [0];
+        for (let i = 0; i < objects.length; i += 1) {
+            offsets.push(Buffer.byteLength(body, 'utf8'));
+            body += `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
+        }
+        const xrefOffset = Buffer.byteLength(body, 'utf8');
+        body += `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
+        for (let i = 1; i < offsets.length; i += 1) {
+            body += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+        }
+        body += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1_280, height: 900 } });
+        const consoleProblems = collectConsoleProblems(page);
+        try {
+            await openPdfFromChooser(page, {
+                name: 'visible-text.pdf',
+                mimeType: 'application/pdf',
+                buffer: Buffer.from(body, 'utf8'),
+            });
+            const sheet = page.locator('.page_container--rendered[data-page="1"]');
+            await sheet.locator('.text-layer span').first().waitFor({ timeout: 30_000 });
+            await expect.poll(() => sheet.locator('.text-layer').innerText()).toContain('Printed');
+            const layerText = await sheet.locator('.text-layer').innerText();
+            expect(layerText).not.toContain('Draft');
+            expect(layerText).not.toContain('Overflow');
+
+            await searchFor(page, 'Printed');
+            await expect
+                .poll(() => page.locator('.document-search-results-header-summary:visible').first().textContent())
+                .toMatch(/^1 result\b/u);
+
+            await searchFor(page, 'Draft');
+            await expect.poll(() => page.locator('.document-search-results:visible').first().textContent()).toMatch(/No results/u);
+
+            await searchFor(page, 'Printed');
+            await expect
+                .poll(() => page.locator('.document-search-results-header-summary:visible').first().textContent())
+                .toMatch(/^1 result\b/u);
+
+            await searchFor(page, 'Overflow');
+            await expect.poll(() => page.locator('.document-search-results:visible').first().textContent()).toMatch(/No results/u);
+            expect(consoleProblems).toEqual([]);
+        } finally {
+            await page.close();
+        }
+    });
 });
 
 // Browser OCR end to end: the pinned English model is served from the staged

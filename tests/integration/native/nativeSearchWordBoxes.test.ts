@@ -62,7 +62,7 @@ describe('word boxes from Rust native text items', () => {
     async function readPdfjsTextOnlyFixture(name: string, pageNumber = 1) {
         const { readFileSync } = await import('node:fs');
         const { resolve } = await import('node:path');
-        const { createPdfjsNodeDocumentOptions } = await import('@tests/helpers/pdfjsNodeOracleOptions');
+        const { asPdfjsOracleTextSource, createPdfjsNodeDocumentOptions } = await import('@tests/helpers/pdfjsNodeOracleOptions');
         const pdfjs = await loadTestOnlyPdfjs();
         const path = resolve('tests/fixtures/browser/search', `${name}.pdf`);
         const task = pdfjs.getDocument({
@@ -73,8 +73,7 @@ describe('word boxes from Rust native text items', () => {
             const page = await (await task.promise).getPage(pageNumber);
             const data = await extractBrowserSearchPageData(
                 {
-                    view: page.view,
-                    getTextContent: (opts) => page.getTextContent(opts),
+                    ...asPdfjsOracleTextSource(page),
                     cleanup: () => page.cleanup(),
                 },
                 { includeWordBoxes: true },

@@ -1093,6 +1093,96 @@ export function coalescePdfTextLayerItems<TItem extends TPdfTextLayerContentItem
     return output.length === rtlCoalesced.length ? rtlCoalesced : (output as TItem[]);
 }
 
+const sameLayerTransform = (a?: readonly number[] | undefined, b?: readonly number[] | undefined) =>
+    a?.length === 6 && b?.length === 6 && a.every((v, i) => Number.isFinite(v) && v === b[i]);
+
+interface ICoincidentLayerItem {
+    readonly str: string;
+    readonly dir?: string | undefined;
+    readonly width?: number | undefined;
+    readonly height?: number | undefined;
+    readonly transform?: readonly number[] | undefined;
+    readonly hasEOL?: boolean | undefined;
+}
+interface ICoincidentEntry<T extends ICoincidentLayerItem> {
+    item: T;
+    rawIndex: number;
+    lineAfter: boolean;
+}
+
+const sameCoincidentEntry = <T extends ICoincidentLayerItem>(a: ICoincidentEntry<T>, b: ICoincidentEntry<T>) =>
+    a.lineAfter === b.lineAfter &&
+    a.item.str === b.item.str &&
+    (a.item.dir ?? 'ltr') === (b.item.dir ?? 'ltr') &&
+    (a.item.width ?? 0) === (b.item.width ?? 0) &&
+    (a.item.height ?? 0) === (b.item.height ?? 0) &&
+    sameLayerTransform(a.item.transform, b.item.transform);
+
+/** Matches native `keep_one_layer`: returns the raw index where a coincident duplicate starts, or `null`. */
+export function findCoincidentLayerEndIndex<T extends ICoincidentLayerItem>(
+    items: ReadonlyArray<T | IPdfTextLayerMarkedContentItem>,
+    isAccepted?: (item: T) => boolean,
+): number | null {
+    let first: T | null = null;
+    let firstTransform: readonly number[] | null = null;
+    let firstIndex = -1;
+    let hasRepeat = false;
+    for (let i = 0; i < items.length; i += 1) {
+        const item = items[i]!;
+        if (!('str' in item)) {
+            continue;
+        }
+        if (!first) {
+            if (isAccepted && !isAccepted(item)) {
+                continue;
+            }
+            if (!sameLayerTransform(item.transform, item.transform)) {
+                return null;
+            }
+            first = item;
+            firstTransform = item.transform!;
+            firstIndex = i;
+        } else if (
+            item.transform !== undefined &&
+            item.transform[4] === firstTransform![4] &&
+            item.transform[5] === firstTransform![5] &&
+            item.str === first.str &&
+            (!isAccepted || isAccepted(item))
+        ) {
+            hasRepeat = true;
+            break;
+        }
+    }
+    if (!hasRepeat) {
+        return null;
+    }
+    const accepted: Array<ICoincidentEntry<T>> = [];
+    for (let i = firstIndex; i < items.length; i += 1) {
+        const item = items[i]!;
+        if (!('str' in item)) {
+            continue;
+        }
+        if (isAccepted && !isAccepted(item)) {
+            if (item.hasEOL && accepted.length > 0) {
+                accepted[accepted.length - 1]!.lineAfter = true;
+            }
+            continue;
+        }
+        accepted.push({ item, rawIndex: i, lineAfter: item.hasEOL === true });
+    }
+    for (let copies = Math.min(16, accepted.length); copies >= 2; copies -= 1) {
+        const n = accepted.length / copies;
+        if (
+            accepted.length % copies === 0 &&
+            accepted.slice(0, accepted.length - n).every((a, i) => sameCoincidentEntry(a, accepted[i + n]!)) &&
+            accepted.slice(0, n).reduce((s, e) => s + e.item.str.length + (e.lineAfter ? 1 : 0), 0) >= (copies === 2 ? 160 : 48)
+        ) {
+            return accepted[n]!.rawIndex;
+        }
+    }
+    return null;
+}
+
 export function coalescePdfTextLayerContent<TContent extends IPdfTextLayerContentLike>(content: TContent): TContent {
     const coalesced = coalescePdfTextLayerItems(content.items, content.styles);
     if (coalesced === content.items) {
