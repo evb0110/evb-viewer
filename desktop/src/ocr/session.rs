@@ -104,6 +104,14 @@ pub enum Origin {
     Uncertain,
 }
 
+/// How a new file revision relates to the pages of the one before it.
+#[derive(Clone, Copy)]
+pub enum PageOrder<'a> {
+    Same,
+    Moved(&'a PageMap),
+    Unknown,
+}
+
 type Choice = (PageRange, String);
 
 /// Dialogs hold the request alive. A linked editor or Start can retire it immediately.
@@ -163,16 +171,25 @@ impl Session {
         self.places = BTreeMap::from([(after, None)]);
     }
 
-    /// `revision` is current now. Its pages went where `map` says.
-    pub fn moved(&mut self, revision: u64, map: Option<&PageMap>) {
+    /// `revision` is current now, with its pages moved as `order` says.
+    pub fn moved(&mut self, revision: u64, order: PageOrder<'_>) {
         if self.before_ocr == Some(revision) {
             self.unseen = false;
         }
         if !self.places.contains_key(&revision)
-            && let (Some(step), Some(at)) = (map, self.places.get(&self.revision))
+            && let Some(at) = self.places.get(&self.revision)
         {
-            let next = at.as_ref().map_or_else(|| step.clone(), |m| m.then(step));
-            self.places.insert(revision, Some(next));
+            match order {
+                PageOrder::Same => {
+                    let next = at.clone();
+                    self.places.insert(revision, next);
+                }
+                PageOrder::Moved(step) => {
+                    let next = at.as_ref().map_or_else(|| step.clone(), |m| m.then(step));
+                    self.places.insert(revision, Some(next));
+                }
+                PageOrder::Unknown => {}
+            }
         }
         if self.choices.is_empty() {
             self.revision = revision;
@@ -183,7 +200,7 @@ impl Session {
             .insert(self.revision, (shown.clone(), own.clone()));
         if let Some(known) = self.choices.get(&revision) {
             (shown, own) = known.clone();
-        } else if let Some(map) = map {
+        } else if let PageOrder::Moved(map) = order {
             let follow = |(range, custom): &Choice| {
                 let pages = custom_pages(custom, map.previous_count())?;
                 let pages = map.follow(&pages.numbers().collect());
@@ -1056,7 +1073,7 @@ mod tests {
         );
 
         let delete_first = PageMap::delete(8, &[0]).unwrap();
-        session.moved(3, Some(&delete_first));
+        session.moved(3, PageOrder::Moved(&delete_first));
         check(
             &session,
             &[3, 5, 7],
@@ -1068,7 +1085,7 @@ mod tests {
         );
 
         // Undo restores the deleted page and earlier numbers; Redo drops and shifts them again.
-        session.moved(2, Some(&delete_first.invert()));
+        session.moved(2, PageOrder::Moved(&delete_first.invert()));
         check(
             &session,
             &[1, 4, 6, 8],
@@ -1078,7 +1095,7 @@ mod tests {
                 "Empty pages: \u{2068}1, 4, 8\u{2069}",
             ],
         );
-        session.moved(3, Some(&delete_first));
+        session.moved(3, PageOrder::Moved(&delete_first));
         check(
             &session,
             &[3, 5, 7],
@@ -1090,7 +1107,10 @@ mod tests {
         );
 
         // Move the last page (page 7, originally 8) to the front.
-        session.moved(4, Some(&PageMap::move_pages(7, &[6], 0).unwrap()));
+        session.moved(
+            4,
+            PageOrder::Moved(&PageMap::move_pages(7, &[6], 0).unwrap()),
+        );
         check(
             &session,
             &[1, 4, 6],
@@ -1102,7 +1122,7 @@ mod tests {
         );
 
         // Insert a page at the front, then split page 2 (an empty page) into pages 2 and 3.
-        session.moved(5, Some(&PageMap::insert(7, 0, 1).unwrap()));
+        session.moved(5, PageOrder::Moved(&PageMap::insert(7, 0, 1).unwrap()));
         check(
             &session,
             &[2, 5, 7],
@@ -1112,7 +1132,19 @@ mod tests {
                 "Empty pages: \u{2068}2, 5\u{2069}",
             ],
         );
-        session.moved(6, Some(&PageMap::split(8, &[1]).unwrap()));
+        session.moved(6, PageOrder::Moved(&PageMap::split(8, &[1]).unwrap()));
+        check(
+            &session,
+            &[2, 3, 6, 8],
+            &[4, 7],
+            &[
+                "No text found on page 8.",
+                "Empty pages: \u{2068}2\u{2013}3, 6\u{2069}",
+            ],
+        );
+
+        // A change that keeps the page order carries the current map over.
+        session.moved(8, PageOrder::Same);
         check(
             &session,
             &[2, 3, 6, 8],
@@ -1124,9 +1156,9 @@ mod tests {
         );
 
         // An unknown revision drops all links; returning to a known revision brings them back.
-        session.moved(7, None);
+        session.moved(7, PageOrder::Unknown);
         check(&session, &[], &[], &[]);
-        session.moved(3, None);
+        session.moved(3, PageOrder::Unknown);
         check(
             &session,
             &[3, 5, 7],
