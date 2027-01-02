@@ -13,7 +13,6 @@ const FALLBACK_PERIOD_SECS: f64 = 1.0 / 60.0;
 
 pub(super) struct Observations {
     last_frame: Option<Paint>,
-    paints: u32,
     last_motion: Option<(&'static str, Instant)>,
     motion: u32,
     last_sharp: f32,
@@ -25,7 +24,6 @@ impl Default for Observations {
     fn default() -> Self {
         Self {
             last_frame: None,
-            paints: 0,
             last_motion: None,
             motion: 0,
             last_sharp: 1.0,
@@ -221,13 +219,8 @@ fn summarize_motion(
 struct Paint {
     page: usize,
     generation: u64,
-    active: bool,
     picture: &'static str,
     opening: bool,
-    rested: bool,
-    quiet: bool,
-    zoom_pct: u32,
-    viewport: [u32; 2],
 }
 
 impl Viewer {
@@ -422,7 +415,6 @@ impl Viewer {
         &mut self,
         picture: &'static str,
         opening: bool,
-        missing: usize,
         sharp_share: f32,
         paint_secs: f64,
         zoom: f32,
@@ -493,34 +485,26 @@ impl Viewer {
         if self.rested && self.observations.motion > 0 {
             self.flush_motion();
         }
-        let viewport = [self.viewport.0 as u32, self.viewport.1 as u32];
+        let noteworthy = opening || matches!(picture, "refused" | "damaged" | "paint-error");
+        let was_noteworthy = self.observations.last_frame.is_some();
+        if !noteworthy && !was_noteworthy {
+            return;
+        }
         let state = Paint {
             page: self.page,
             generation: self.generation,
-            active,
             picture,
             opening,
-            rested: self.rested,
-            quiet: self.quiet.on,
-            zoom_pct,
-            viewport,
         };
-        // A stream of identical paints can reveal an idle redraw loop.
-        self.observations.paints += 1;
-        if self.observations.last_frame.as_ref() == Some(&state) && self.observations.paints < 120 {
+        if self.observations.last_frame.as_ref() == Some(&state) {
             return;
         }
-        let paints = std::mem::take(&mut self.observations.paints);
-        self.observations.last_frame = Some(state);
+        self.observations.last_frame = noteworthy.then_some(state);
+        let viewport = [self.viewport.0 as u32, self.viewport.1 as u32];
         app_log::interaction(|| Event::Frame {
             view: self.interaction_view(),
             picture,
             opening,
-            missing,
-            in_flight: self
-                .document
-                .as_ref()
-                .map_or(0, |doc| doc.tiles.in_flight_len()),
             since_input_ms: self.last_input.elapsed().as_millis() as u64,
             prepare_us: (self.last_prepare_ms * 1000.) as u64,
             zoom_pct,
@@ -530,7 +514,6 @@ impl Viewer {
             quiet: self.quiet.on,
             low_power: cx.power_mode() == gpui::PowerMode::LowPower,
             active,
-            paints,
             // Other platforms report nominal. On Windows the query also mutates frame scheduling.
             #[cfg(target_os = "macos")]
             hot: matches!(

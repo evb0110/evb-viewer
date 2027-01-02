@@ -2297,7 +2297,6 @@ impl PlatformWindow for MacWindow {
     }
 
     fn draw(&self, scene: &gpui::Scene) {
-        frames::sending();
         if let Some(view_link) = &self.2 {
             view_link.did_present();
         }
@@ -3587,7 +3586,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                         let waited = Some(frames::now() - stamped).filter(|s| (0. ..0.05).contains(s));
                         evb_pointer::SCROLL_WAITED
                             .set(Duration::from_secs_f64(waited.unwrap_or_default()));
-                        frames::wheel(stamped, || callback(event));
+                        callback(event);
                     }
                     None => {
                         callback(event);

@@ -57,13 +57,11 @@ pub unsafe fn watch(layer: *mut AnyObject) {
 }
 
 extern "C" fn next_drawable(this: &AnyObject, _: Sel) -> *mut AnyObject {
-    let started = frames::now();
     // SAFETY: Same signature. The autoreleased drawable goes on to the caller as it came.
     let drawable: *mut AnyObject =
         unsafe { msg_send![super(this, class!(CAMetalLayer)), nextDrawable] };
-    let waited = frames::now() - started;
     if !drawable.is_null()
-        && let Some(id) = frames::drawable(waited)
+        && let Some(id) = frames::drawable()
     {
         let handler = RcBlock::new(move |drawable: NonNull<AnyObject>| {
             // SAFETY: Metal passes the presented drawable. Its time is zero if it was dropped.

@@ -3848,10 +3848,6 @@ impl Viewer {
                 (self.wheel.glide).resume(now, [dx, dy], &mut self.scroll);
                 let (before, page) = (self.scroll, self.page);
                 self.scroll_delta(dx, dy, Some((now, notches)));
-                evb_pointer::frames::applied(
-                    [self.scroll.left - before.left, self.scroll.top - before.top],
-                    notches.is_some(),
-                );
                 // A notch and a turned page show at once.
                 if notches.is_none() && (self.continuous || page == self.page) {
                     (self.wheel.glide).hear(now, before, shown, &mut self.scroll);
@@ -4565,16 +4561,6 @@ impl Viewer {
         self.last_frame_counts = frame.counts;
         let placing = prepare_started.elapsed().as_secs_f64();
         self.last_prepare_ms = placing * 1000.0;
-        if moving {
-            evb_pointer::frames::view(evb_pointer::frames::View {
-                scroll: [self.scroll.left, self.scroll.top],
-                placing,
-                layout_plan: frame.counts.layout_plan_secs,
-                missing: frame.missing,
-                ready_rows: frame.counts.ready_rows,
-                painted_rows: frame.counts.painted_rows,
-            });
-        }
         frame
     }
 
@@ -5747,7 +5733,7 @@ impl Viewer {
                 .tiles
                 .prepare_base_paint(&frame_keys, &mut self.ledger);
         }
-        let count_rows = cfg!(test) || self.pilot.is_some() || evb_pointer::frames::on();
+        let count_rows = cfg!(test) || self.pilot.is_some();
         let summary_inputs: Vec<Option<(&TileKey, &[TileKey])>> = page_plans
             .iter()
             .map(|(_, probe, page_keys)| {
@@ -6045,11 +6031,9 @@ impl Viewer {
     ) -> Vec<Arc<RenderImage>> {
         let mut dropped = Vec::new();
         if let Some(document) = self.document.as_mut() {
-            let mut first = 0;
             for key in keys {
-                first += u32::from(document.tiles.painted(key, &mut self.ledger));
+                document.tiles.painted(key, &mut self.ledger);
             }
-            evb_pointer::frames::uploads(first);
             dropped.extend(document.tiles.frame_painted(&mut self.ledger));
             dropped.append(&mut document.dropped_stand_ins);
         }
@@ -6988,15 +6972,6 @@ impl Render for Viewer {
                             }
                         });
                         let paint_started = Instant::now();
-                        evb_pointer::frames::painting(|| evb_pointer::frames::Limits {
-                            low_power: cx.power_mode() == gpui::PowerMode::LowPower,
-                            hot: matches!(
-                                cx.thermal_state(),
-                                gpui::ThermalState::Serious | gpui::ThermalState::Critical
-                            ),
-                            active: window.is_window_active(),
-                            scale: window.scale_factor(),
-                        });
                         for page in &frame.pages {
                             paint_paper(window, *page, frame.zoom);
                         }
@@ -7036,7 +7011,6 @@ impl Render for Viewer {
                             entity.update(cx, |viewer, _| {
                                 viewer.last_frame_counts.painted_rows = actual;
                             });
-                            evb_pointer::frames::painted_rows(actual);
                         }
                         if let Some(area) = frame.area {
                             #[expect(
@@ -7185,7 +7159,6 @@ impl Render for Viewer {
                                         "paint-error"
                                     },
                                     showing_opening,
-                                    frame.missing,
                                     if failures.is_empty() && picture != "strip" {
                                         frame.sharp_share
                                     } else {

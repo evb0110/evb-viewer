@@ -74,78 +74,23 @@ fn a_clipboard_request_reaches_only_its_own_read() {
     }
 }
 
-/// One test, because the log is one for the whole process.
+/// One test, because collection is process-global.
 #[test]
-fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
-    use frames::{LIMIT, Record, Tick, View, applied, drawable, frame, now, shown, take, wheel};
-    let tick = Tick { at: 1., target: 2. };
-    let view = View {
-        scroll: [0., 40.],
-        placing: 0.002,
-        layout_plan: 0.001,
-        missing: 3,
-        ready_rows: 2,
-        painted_rows: 1,
-    };
-    let limits = frames::Limits {
-        low_power: false,
-        hot: false,
-        active: true,
-        scale: 2.,
-    };
-    let one = || {
-        wheel(now(), || applied([0., 7.], true));
-        frame(
-            || Some(tick),
-            || {
-                frames::view(view);
-                frames::painting(|| limits);
-                frames::painting(|| panic!("only the first paint supplies frame limits"));
-                frames::uploads(1);
-                frames::uploads(2);
-                frames::sending();
-                drawable(0.001)
-            },
-        )
-    };
-    assert_eq!(one(), None);
-    assert!(take().kept.is_empty(), "nothing without --log");
+fn frames_track_active_period_and_presentation_times_once_started() {
+    use frames::{Tick, current, drawable, fill_shown, frame, on, shown, want_shown};
+
+    assert!(!on());
+    frame(
+        || Some(Tick { at: 1., target: 2. }),
+        || {
+            assert!(current().is_none());
+            assert!(want_shown().is_none());
+            assert!(drawable().is_none());
+        },
+    );
 
     frames::start();
-    // A tick at rest, and a wheel event that moved no page, are no scroll.
-    wheel(now(), || ());
-    assert_eq!(frame(|| Some(tick), || drawable(0.)), None);
-    assert!(take().kept.is_empty());
-
-    let before = now();
-    let id = one().unwrap();
-    std::thread::spawn(move || shown(id, Some(3.)))
-        .join()
-        .unwrap();
-    let [Record::Wheel(event), Record::Frame(drawn), last] = take().kept[..] else {
-        panic!("one event, its frame and its display");
-    };
-    assert_eq!(event.applied, [0., 7.]);
-    assert!(event.stepped);
-    assert_eq!(drawn.limits, Some(limits));
-    assert!(before <= event.stamped && event.stamped <= event.arrived);
-    assert_eq!((drawn.id, drawn.tick), (id, Some(tick)));
-    assert_eq!((drawn.view, drawn.waited), (Some(view), Some(0.001)));
-    assert_eq!(drawn.uploads, 3);
-    let (painting, sending) = (drawn.painting.unwrap(), drawn.sending.unwrap());
-    let parts = [event.arrived, drawn.started, painting, sending, drawn.ended];
-    assert!(parts.is_sorted(), "{parts:?}");
-    assert_eq!(last, Record::Shown { id, at: Some(3.) });
-
-    // A refresh without an event is in it too.
-    frame(|| None, || ());
-    let [Record::Frame(empty)] = take().kept[..] else {
-        panic!("the empty refresh");
-    };
-    assert_eq!((empty.id, empty.view, empty.waited), (id + 1, None, None));
-    assert_eq!((empty.painting, empty.sending), (None, None));
-
-    // Motion frames report their id, period and presentation time without any wheel event.
+    assert!(on());
     let motion_id = frame(
         || {
             Some(Tick {
@@ -154,23 +99,41 @@ fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
             })
         },
         || {
-            let (cur, _, period) = frames::current().expect("active frame");
+            let (cur, _, period) = current().expect("active frame");
             assert!((period.unwrap() - 1.0 / 120.0).abs() < 1e-9);
-            assert_eq!(frames::want_shown(), Some(cur));
-            assert_eq!(drawable(0.), Some(cur));
+            assert_eq!(want_shown(), Some(cur));
+            assert_eq!(drawable(), Some(cur));
+            assert_eq!(drawable(), None);
             cur
         },
     );
-    shown(motion_id, Some(10.02));
-    let mut found = [(motion_id, None)];
-    frames::fill_shown(&mut found);
-    assert_eq!(found, [(motion_id, Some(Some(10.02)))]);
+    assert!(current().is_none());
 
-    for id in 0..LIMIT as u64 + 5 {
-        shown(id, None);
-    }
-    let full = take();
-    assert_eq!((full.kept.len(), full.dropped), (LIMIT, 5));
-    assert_eq!(full.kept.capacity(), LIMIT, "a frame never made it grow");
-    assert_eq!(take().dropped, 0);
+    // A frame that never asked for presentation time does not arm the drawable hook.
+    let unasked = frame(
+        || None,
+        || {
+            let (cur, _, period) = current().expect("second frame");
+            assert!(period.is_none());
+            assert_eq!(drawable(), None);
+            cur
+        },
+    );
+
+    std::thread::spawn(move || {
+        shown(motion_id, Some(10.02));
+        shown(unasked, None);
+    })
+    .join()
+    .unwrap();
+    // Both panes in a split view see the same presentation time.
+    let mut pane_a = [(motion_id, None), (unasked, None)];
+    let mut pane_b = [(motion_id, None)];
+    fill_shown(&mut pane_a);
+    fill_shown(&mut pane_b);
+    assert_eq!(
+        pane_a,
+        [(motion_id, Some(Some(10.02))), (unasked, Some(None))]
+    );
+    assert_eq!(pane_b, [(motion_id, Some(Some(10.02)))]);
 }

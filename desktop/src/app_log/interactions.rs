@@ -59,8 +59,6 @@ pub(crate) enum Event {
         opening: bool,
         rested: bool,
         quiet: bool,
-        missing: usize,
-        in_flight: usize,
         since_input_ms: u64,
         prepare_us: u64,
         zoom_pct: u32,
@@ -68,7 +66,6 @@ pub(crate) enum Event {
         viewport: [u32; 2],
         low_power: bool,
         active: bool,
-        paints: u32,
         #[cfg(target_os = "macos")]
         hot: bool,
     },
