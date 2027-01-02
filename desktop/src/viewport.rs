@@ -5347,6 +5347,7 @@ impl Viewer {
             && let Some(document) = self.document.as_mut()
             // The visible loop above has already enqueued every available
             // tile if there is room. Queue the next landing behind that tail.
+            && (turning || !document.tiles.base_pending())
             && ((turning && document.tiles.visible_in_flight_len() != 0)
                 || (document.tiles.wanted_in_flight() == 0 && document.tiles.visible_work_done()))
         {
