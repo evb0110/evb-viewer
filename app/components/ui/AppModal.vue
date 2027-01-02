@@ -186,18 +186,9 @@ const dismissGuards = computed(() => (dismissible ? {} : { interactOutside: prev
 
 const MODAL_FOCUSABLE_SELECTOR =
     'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
-const NON_TEXT_INPUT_TYPES = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
-
-function isTextEntryControl(element: HTMLElement): boolean {
-    return (
-        element.isContentEditable ||
-        element.tagName === 'TEXTAREA' ||
-        (element instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(element.type))
-    );
-}
 
 function findInitialFocusTarget(container: HTMLElement): HTMLElement | null {
-    for (const slot of ['[data-slot="body"]', '[data-slot="footer"]']) {
+    for (const slot of ['[data-slot="body"] form', '[data-slot="footer"]', '[data-slot="body"]']) {
         const root = container.querySelector(slot);
         if (!root) {
             continue;
@@ -219,7 +210,11 @@ function findInitialFocusTarget(container: HTMLElement): HTMLElement | null {
 }
 
 function handleOpenAutoFocus(event: Event) {
-    if (event.defaultPrevented || typeof content?.onOpenAutoFocus === 'function') {
+    if (
+        event.defaultPrevented ||
+        typeof content?.onOpenAutoFocus === 'function' ||
+        (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
+    ) {
         return;
     }
     const container =
@@ -232,32 +227,20 @@ function handleOpenAutoFocus(event: Event) {
     if (active instanceof HTMLElement && active !== container && container.contains(active) && !active.closest('.app-modal__close')) {
         return;
     }
-    const target = findInitialFocusTarget(container);
-    const isTouch =
-        typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-    (target && (!isTouch || !isTextEntryControl(target)) ? target : container).focus({ preventScroll: true });
+    (findInitialFocusTarget(container) ?? container).focus({ preventScroll: true });
 }
 
 function handleModalEnter(event: KeyboardEvent) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        return;
+    }
     const target = event.target instanceof HTMLElement ? event.target : null;
-    const form = target?.closest('form') ?? null;
+    const form = target?.matches('[role="radio"], [role="checkbox"]') ? target.closest('form') : null;
     if (!form) {
         return;
     }
-    if (event.isComposing) {
-        event.preventDefault();
-        return;
-    }
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !target?.matches('[role="radio"], [role="checkbox"]')) {
-        return;
-    }
     event.preventDefault();
-    const submitter = form.id
-        ? document.querySelector<HTMLButtonElement>(`button[type="submit"][form="${CSS.escape(form.id)}"]`)
-        : form.querySelector<HTMLButtonElement>('button[type="submit"]');
-    if (!submitter || !submitter.disabled) {
-        form.requestSubmit(submitter ?? undefined);
-    }
+    form.requestSubmit();
 }
 </script>
 

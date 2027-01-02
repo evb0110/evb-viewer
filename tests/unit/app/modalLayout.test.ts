@@ -260,43 +260,46 @@ async function mountRealModal(slots: { body?: () => unknown; footer?: () => unkn
     return { open };
 }
 
-it('focuses the first usable body control, skips destructive footer actions, and avoids text inputs on coarse pointers', async () => {
+it('focuses the first usable form control when a modal body has a form', async () => {
     await mountRealModal({
-        body: () => [
-            h('button', { type: 'button', role: 'radio', tabindex: '-1', id: 'unchecked' }, 'Unchecked'),
-            h('button', { type: 'button', role: 'radio', tabindex: '0', id: 'checked' }, 'Checked'),
-        ],
+        body: () =>
+            h('form', [
+                h('button', { type: 'button', role: 'radio', tabindex: '-1', id: 'unchecked' }, 'Unchecked'),
+                h('button', { type: 'button', role: 'radio', tabindex: '0', id: 'checked' }, 'Checked'),
+            ]),
         footer: () => h(AppButton, { label: 'Apply' }),
     });
     expect(document.activeElement?.id).toBe('checked');
 });
 
-it('skips destructive footer buttons when focusing a confirm dialog', async () => {
+it('starts in the footer and skips destructive buttons for a question without a form', async () => {
     await mountRealModal({
-        body: () => h('p', 'Save changes before closing?'),
+        body: () => [
+            h('p', 'Save without password protection?'),
+            h('button', { type: 'button', role: 'checkbox', id: 'dont-ask' }, 'Do not show again'),
+        ],
         footer: () => [
             h(AppButton, { color: 'error', label: 'Discard changes' }),
             h(AppButton, { color: 'neutral', variant: 'ghost', label: 'Cancel' }),
-            h(AppButton, { color: 'primary', label: 'Save' }),
+            h(AppButton, { color: 'primary', label: 'Continue' }),
         ],
     });
     expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
 });
 
-it('focuses the modal container instead of a text field on touch devices', async () => {
+it('leaves default focus untouched on coarse pointers', async () => {
     await mountRealModal(
         {
-            body: () => h('input', { type: 'text', id: 'margin' }),
+            body: () => h('form', [h('input', { type: 'text', id: 'margin' })]),
             footer: () => h(AppButton, { label: 'Apply' }),
         },
         { coarsePointer: true },
     );
-    expect(document.activeElement?.getAttribute('role')).toBe('dialog');
+    expect(document.activeElement?.id).not.toBe('margin');
 });
 
-it('submits a modal form on Enter from a radio only when enabled and not composing', async () => {
+it('submits a modal form on Enter from a radio', async () => {
     const submitted = vi.fn();
-    const disabled = ref(true);
     await mountRealModal({
         body: () =>
             h(
@@ -310,26 +313,9 @@ it('submits a modal form on Enter from a radio only when enabled and not composi
                 },
                 [h('button', { type: 'button', role: 'radio', tabindex: '0', id: 'scope' }, 'All')],
             ),
-        footer: () =>
-            h(
-                'button',
-                {
-                    type: 'submit',
-                    form: 'modal-enter-test',
-                    disabled: disabled.value,
-                },
-                'Go',
-            ),
+        footer: () => h('button', { type: 'submit', form: 'modal-enter-test' }, 'Go'),
     });
     const radio = document.getElementById('scope')!;
-    radio.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    expect(submitted).not.toHaveBeenCalled();
-
-    disabled.value = false;
-    await nextTick();
-    radio.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
-    expect(submitted).not.toHaveBeenCalled();
-
     radio.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     expect(submitted).toHaveBeenCalledOnce();
 });

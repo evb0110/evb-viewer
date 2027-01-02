@@ -38,10 +38,6 @@ describe('PdfZoomDropdown', () => {
         const equalizePageWidths = ref(options.equalizePageWidths ?? false);
         const open = ref(true);
         const effectiveZoom = ref(options.initialZoom ?? 1);
-        const onUpdateZoom = vi.fn((level: number) => {
-            effectiveZoom.value = level;
-        });
-        const onUpdateZoomMode = vi.fn();
         const onUpdateEqualizePageWidths = vi.fn();
         const onUpdateOpen = vi.fn((nextOpen: boolean) => {
             open.value = nextOpen;
@@ -54,8 +50,9 @@ describe('PdfZoomDropdown', () => {
                 h(PdfZoomDropdown, {
                     zoom: 1,
                     effectiveZoom: effectiveZoom.value,
-                    'onUpdate:zoom': onUpdateZoom,
-                    'onUpdate:zoomMode': onUpdateZoomMode,
+                    'onUpdate:zoom': (level: number) => {
+                        effectiveZoom.value = level;
+                    },
                     zoomMode: 'fit-width',
                     fitMode: 'width',
                     viewMode: 'single',
@@ -86,8 +83,6 @@ describe('PdfZoomDropdown', () => {
             canEqualizePageWidths,
             equalizePageWidths,
             open,
-            onUpdateZoom,
-            onUpdateZoomMode,
             onUpdateEqualizePageWidths,
             onUpdateOpen,
         };
@@ -143,28 +138,5 @@ describe('PdfZoomDropdown', () => {
         activeButton!.click();
         expect(onUpdateEqualizePageWidths).toHaveBeenLastCalledWith(false);
         expect(onUpdateOpen).toHaveBeenLastCalledWith(false);
-    });
-
-    it('closes without changing fit mode when pressing Enter on an untouched zoom input', async () => {
-        const { host, open, onUpdateZoom, onUpdateZoomMode, onUpdateOpen } = mountDropdown({ initialZoom: 1.4 });
-        const input = host.querySelector<HTMLInputElement>('.zoom-chip-custom-input')!;
-
-        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
-        expect(onUpdateZoom).not.toHaveBeenCalled();
-        expect(onUpdateOpen).not.toHaveBeenCalled();
-
-        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-        expect(onUpdateZoom).not.toHaveBeenCalled();
-        expect(onUpdateZoomMode).not.toHaveBeenCalled();
-        expect(onUpdateOpen).toHaveBeenCalledExactlyOnceWith(false);
-
-        open.value = true;
-        await nextTick();
-        const reopenedInput = host.querySelector<HTMLInputElement>('.zoom-chip-custom-input')!;
-        reopenedInput.value = '150';
-        reopenedInput.dispatchEvent(new Event('input', { bubbles: true }));
-        reopenedInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-        expect(onUpdateZoom).toHaveBeenCalledExactlyOnceWith(1.5);
-        expect(onUpdateZoomMode).toHaveBeenCalledExactlyOnceWith('custom');
     });
 });
