@@ -248,6 +248,8 @@ describe('useAppShellTabLifecycle', () => {
     it.each([
         { kind: 'raster-export' as const, label: 'Exporting images...' },
         { kind: 'docx-export' as const, label: 'Exporting DOCX...' },
+        { kind: 'ocr' as const, label: 'OCR' },
+        { kind: 'print-prep' as const, label: 'Preparing print...' },
     ])(
         'waits for an active $kind without holding the lease, offers Cancel in the toast, and closes once canceled',
         async ({ kind, label }) => {
