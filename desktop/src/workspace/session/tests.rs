@@ -17871,7 +17871,7 @@ fn an_unwritable_profile_reports_why_the_unprotected_warning_stays(cx: &mut gpui
         let expected = settings.active.strings.text("errors.settings.fileUnusable");
         assert_eq!(
             workspaces(cx)[0].read(cx).unwrap().notice_texts(),
-            ["queued-before-window".to_string(), expected]
+            ["queued-before-window", expected]
         );
     });
 }
