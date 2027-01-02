@@ -132,6 +132,9 @@ internal class PendingDownload(
 }
 
 internal class DownloadsPublication(private val store: DownloadsMediaStore) {
+    private fun publishedWitness(uri: String): String? =
+        runCatching { store.openPublishedInput(uri)?.use(::contentWitnessV2) }.getOrNull()
+
     fun begin(
         name: String,
         mime: String,
@@ -143,7 +146,7 @@ internal class DownloadsPublication(private val store: DownloadsMediaStore) {
         var replaceExpectedWitness: String? = null
         var targetName = name
         if (targetUri != null) {
-            val existingWitness = runCatching { store.openPublishedInput(targetUri)?.use(::contentWitnessV2) }.getOrNull()
+            val existingWitness = publishedWitness(targetUri)
             if (existingWitness == null && expectedWitness != null) {
                 return BeginDownloadsResult.Conflict
             }
@@ -166,18 +169,20 @@ internal class DownloadsPublication(private val store: DownloadsMediaStore) {
     fun finish(pending: PendingDownload): Pair<String, String> {
         pending.handle.finishWrite(pending.size)
         requireNotNull(store.openPendingInput(pending.uri)).use(pending.writer::verify)
+        val expected = pending.replaceExpectedWitness
         // Only a file that still reads as the one this Save started from may go. One that cannot be
         // read now stays, and the new copy is saved beside it.
         val replaceUri = pending.replaceUri?.takeIf { uri ->
-            val current = runCatching { store.openPublishedInput(uri)?.use(::contentWitnessV2) }.getOrNull()
-            check(current == null || current == pending.replaceExpectedWitness)
+            val current = publishedWitness(uri)
+            check(current == null || current == expected)
             current != null
         }
         // Publish the verified new row before deleting the old one so Downloads holds a
         // complete PDF at every moment, even if the process is killed between steps.
         store.publishPending(pending.uri)
         pending.published = true
-        if (replaceUri != null) {
+        // Recheck right before deleting: an external change during publish keeps both copies.
+        if (replaceUri != null && expected != null && publishedWitness(replaceUri) == expected) {
             pending.replaced = runCatching { store.delete(replaceUri) }.getOrDefault(false)
             if (pending.replaced) {
                 runCatching { store.rename(pending.uri, pending.targetName) }
@@ -187,7 +192,7 @@ internal class DownloadsPublication(private val store: DownloadsMediaStore) {
     }
 
     fun stat(uri: String): Pair<String, String?>? {
-        val witness = runCatching { store.openPublishedInput(uri)?.use(::contentWitnessV2) }.getOrNull() ?: return null
+        val witness = publishedWitness(uri) ?: return null
         return witness to store.displayName(uri)
     }
 }

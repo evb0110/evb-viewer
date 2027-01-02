@@ -961,14 +961,15 @@ impl Viewer {
         self.document.is_some() || self.tab.cold.is_some()
     }
 
-    /// Whether this tab must stay warm and cannot be released to cold (W22).
-    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
+    /// Whether this tab has active work or unsaved state that blocks reloading its file
+    /// (checked by `SharedDocument::reopen`, `retry_file`, and `release_cold`).
+    pub(crate) fn is_busy_for_reload(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
             || self.has_unapplied_numbering(cx)
             || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
-            || self.view_jobs().next().is_some()
+            || self.view_jobs().any(|(_, slot)| slot.is_running())
             || self.scan_open()
             || !self.accepts_input()
             || self.shared().is_some_and(|shared| {
@@ -978,12 +979,22 @@ impl Viewer {
             || crate::assistant::runtime::working(&self.tab.id, self, cx)
     }
 
-    /// Releases this inactive tab's engine session and tile cache under W22,
-    /// keeping its exact reading state (`page`, `zoom`, `anchor`, `rotation`,
-    /// `continuous`, `view_mode`, history, sidebar, selection) to resume when
-    /// shown again. Returns `true` if released.
+    /// Whether this tab must stay warm and cannot be put to sleep under W22 (asked by
+    /// `WorkspaceWindow` tab lifecycle before deciding to sleep a tab).
+    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
+        self.is_busy_for_reload(cx)
+            || self
+                .view_jobs()
+                .any(|(_, slot)| matches!(slot, super::controls::ViewSlot::OptimizeReady))
+    }
+
+    /// Releases this tab's engine session and tile cache while keeping its reading state
+    /// (`page`, `zoom`, `anchor`, `rotation`, `continuous`, `view_mode`, history, sidebar,
+    /// selection) to resume when shown or reloaded. Tab sleep checks `is_eviction_protected`
+    /// before calling this; here only `is_busy_for_reload` blocks so explicit reload can
+    /// replace a file with a finished Optimize copy. Returns `true` if released.
     pub fn release_cold(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.document.is_none() || self.tab.cold.is_some() || self.is_eviction_protected(cx) {
+        if self.document.is_none() || self.tab.cold.is_some() || self.is_busy_for_reload(cx) {
             return false;
         }
         let view = self.capture_view();
@@ -1136,7 +1147,7 @@ impl Viewer {
         self.silent_file().or_else(|| {
             let lost = self.tab.lost_work.as_ref()?;
             let path = std::path::Path::new(lost.source_ref.as_deref()?);
-            (self.options.file.as_deref() == Some(path) && !self.is_eviction_protected(cx))
+            (self.options.file.as_deref() == Some(path) && !self.is_busy_for_reload(cx))
                 .then_some(path)
         })
     }
@@ -2061,6 +2072,7 @@ impl Viewer {
         self.tab.restoring = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         self.tab.opened_ok = true;
+        crate::application::update::page_ready(cx);
         if !self.tab.settled {
             self.tab.settled = true;
             cx.emit(TabEvent::Ready { ok: true });

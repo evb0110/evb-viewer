@@ -437,6 +437,7 @@ fn open_window(
     }
     let make = move |window: &mut Window, cx: &mut App| {
         session::window_opens(cx);
+        cx.defer(crate::application::update::window_made);
         cx.new(|cx| WorkspaceWindow {
             frame,
             ..build(initial, window, cx)
@@ -7269,16 +7270,6 @@ impl Render for WorkspaceWindow {
         let root = div()
             .id("workspace")
             .relative()
-            .when(crate::application::update::start_is_open(cx), |root| {
-                root.child(
-                    canvas(
-                        |_, _, _| (),
-                        |_, (), _, cx| crate::application::update::window_painted(cx),
-                    )
-                    .absolute()
-                    .size_0(),
-                )
-            })
             .key_context("Workspace")
             .capture_key_up(
                 cx.listener(|workspace, event, _, cx| workspace.chrome.scan_key_up(event, cx)),

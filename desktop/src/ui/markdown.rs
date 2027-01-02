@@ -935,11 +935,10 @@ fn link_label(url: &SharedString, page_links: Option<&PageLinks>, cx: &App) -> S
         return format!("Go to page {page}").into();
     };
     let strings = &settings.active.strings;
-    let ordinal = strings.format_uint(page as u64);
-    let shown = match page_links.and_then(|links| links.target.labels.label(page)) {
-        Some(printed) if printed != page.to_string() => format!("{printed} ({ordinal})"),
-        _ => ordinal,
-    };
+    let shown = page_links.map_or_else(
+        || page.to_string(),
+        |links| links.target.labels.printed_page(page),
+    );
     strings
         .text("documentSourceSidebar.goToPage")
         .replace("{page}", &shown)
@@ -2198,6 +2197,18 @@ mod tests {
                 sink.lock().unwrap().push(page);
             }),
         };
+        let label_check = page_links.clone();
+        cx.update(|cx| {
+            let prefix = page_link_prefix();
+            assert_eq!(
+                link_label(&format!("{prefix}5").into(), Some(&label_check), cx),
+                "Go to page 2 (5)"
+            );
+            assert_eq!(
+                link_label(&format!("{prefix}3").into(), Some(&label_check), cx),
+                "Go to page iii (3)"
+            );
+        });
         let (_, visual) = cx.add_window_view(move |_, _| Host {
             source: linked,
             copied_block: None,
