@@ -441,6 +441,8 @@ export default {
         closeStopsCombine: 'Closing stops combining.',
         keepJobRunning: 'Keep running',
         closeAndStopJob: 'Close and stop',
+        closeDiscardsOptimize: 'The optimized copy of “{name}” is not saved yet and will be discarded.',
+        closeDiscardsNumbering: 'The page numbers entered under “Number Pages” are not applied yet and will be discarded.',
         transferErrors: {
             targetWindowsUnavailable: 'Could not list the other windows.',
             sourceChanged: 'The document changed while the tab was moving.',

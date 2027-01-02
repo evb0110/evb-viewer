@@ -1067,6 +1067,8 @@ export default {
         closeStopsCombine: 'La chiusura interrompe l’unione.',
         keepJobRunning: 'Lascia continuare',
         closeAndStopJob: 'Chiudi e interrompi',
+        closeDiscardsOptimize: 'La copia ottimizzata di «{name}» non è ancora stata salvata e verrà scartata.',
+        closeDiscardsNumbering: 'I numeri di pagina inseriti in «Numera pagine» non sono ancora stati applicati e verranno scartati.',
         transferErrors: {
             targetWindowsUnavailable: 'Impossibile elencare le altre finestre.',
             sourceChanged: 'Il documento è cambiato durante lo spostamento della scheda.',

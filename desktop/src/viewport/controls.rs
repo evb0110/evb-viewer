@@ -54,6 +54,7 @@ mod equalize;
 mod extract;
 mod more_tools;
 pub(in crate::viewport) mod numbering;
+pub(crate) use numbering::Numbering;
 mod ocr;
 mod optimize;
 mod output;
@@ -606,7 +607,6 @@ pub(crate) enum RestartState {
     Ready,
     Reopening,
     Busy,
-    Optimize,
     Combine,
     Assistant,
 }
@@ -619,18 +619,24 @@ pub(crate) enum ViewSlot {
     /// Combine is probing or running; Close can ask to stop `Some`.
     Combine(Option<RunningJob>),
     /// A finished Optimize copy waits here to be saved or discarded.
-    OptimizeReady,
+    OptimizeReady(Job),
+    /// Typed page numbers under Number Pages wait to be applied or cleared.
+    Numbering(Numbering),
 }
 
 impl ViewSlot {
-    pub(crate) fn is_running(&self) -> bool {
-        matches!(self, Self::Running(_) | Self::Combine(_))
+    pub(crate) fn blocks_reload(&self) -> bool {
+        !matches!(self, Self::OptimizeReady(_))
+    }
+
+    pub(crate) fn blocks_move(&self) -> bool {
+        !matches!(self, Self::Numbering(_))
     }
 
     fn running(self) -> Option<RunningJob> {
         match self {
             Self::Running(job) | Self::Combine(job) => job,
-            Self::OptimizeReady => None,
+            Self::OptimizeReady(_) | Self::Numbering(_) => None,
         }
     }
 }
@@ -640,19 +646,16 @@ impl Viewer {
         if crate::assistant::panel::has_unsent(&self.tab.id, self, cx) {
             return RestartState::Assistant;
         }
-        let (mut slot_busy, mut slot_combine, mut unsaved_optimize) = (false, false, false);
-        for (_, slot) in self.view_jobs() {
+        let (mut slot_busy, mut slot_combine) = (false, false);
+        for (_, slot) in self.view_jobs(cx) {
             match slot {
                 ViewSlot::Running(_) => slot_busy = true,
                 ViewSlot::Combine(_) => slot_combine = true,
-                ViewSlot::OptimizeReady => unsaved_optimize = true,
+                ViewSlot::OptimizeReady(_) | ViewSlot::Numbering(_) => {}
             }
         }
         if slot_combine || self.has_combine_list() {
             return RestartState::Combine;
-        }
-        if unsaved_optimize {
-            return RestartState::Optimize;
         }
         let busy = (!self.reopening() && matches!(self.status, Status::Opening))
             || self.controls.picker
@@ -662,7 +665,9 @@ impl Viewer {
             || slot_busy
             || self.capture.works()
             || self.review_applying(cx)
-            || (self.controls.dialog.is_some() && !self.waiting_for_password())
+            || (self.controls.dialog.is_some()
+                && !self.waiting_for_password()
+                && !self.has_visible_ready_optimize())
             || self
                 .owner()
                 .is_some_and(|shared| shared.read(cx).runs_a_job())
@@ -1273,9 +1278,20 @@ impl Viewer {
         if self.close_blocked(scope, survives, leaves_save, cx) || !self.finish_image(true, cx) {
             return Decision::Blocked;
         }
+        if self.has_visible_ready_optimize() {
+            self.controls.parked.optimize = self.controls.dialog.take();
+        }
         if scope != Scope::UpdateRestart && (scope == Scope::Tab || !self.waiting_for_password()) {
             // Keep a password prompt while another tab can still cancel the window close.
             self.dismiss(window, cx);
+        }
+        let (mut optimize, mut numbering) = (None, None);
+        for (_, slot) in self.view_jobs(cx) {
+            match slot {
+                ViewSlot::OptimizeReady(job) => optimize = Some(job),
+                ViewSlot::Numbering(form) => numbering = Some((self.tab.id.clone(), form)),
+                ViewSlot::Running(_) | ViewSlot::Combine(_) => {}
+            }
         }
         let changes = Changes {
             review: self.shared().filter(|_| !survives).and_then(|shared| {
@@ -1311,6 +1327,8 @@ impl Viewer {
                 .map(|(job, _)| job)
                 .chain(session::stopped_extractions(scope, cx))
                 .collect(),
+            optimize,
+            numbering,
         };
         if answers.covers(&changes) {
             if scope != Scope::UpdateRestart
@@ -1344,6 +1362,8 @@ impl Viewer {
             && changes.review.is_none()
             && changes.scan.is_none()
             && changes.jobs.is_empty()
+            && changes.optimize.is_none()
+            && changes.numbering.is_none()
         {
             self.save_and_close(scope, changes, protected::Saving::Save, window, cx);
             return if self.controls.closing.is_some() {
@@ -1389,13 +1409,13 @@ impl Viewer {
         document
             .into_iter()
             .flatten()
-            .chain(self.view_jobs().filter_map(|(_, slot)| slot.running()))
+            .chain(self.view_jobs(cx).filter_map(|(_, slot)| slot.running()))
             .collect()
     }
 
-    /// Every occupied slot prevents transfer, tab sleep and update restart. Only running jobs
-    /// Close can stop carry a `Running(Some(..))` question.
-    pub(crate) fn view_jobs(&self) -> impl Iterator<Item = (&'static str, ViewSlot)> {
+    /// Every view-owned running job or unsaved view result (finished Optimize copy, unapplied
+    /// Number Pages). Consumers filter with `ViewSlot::{running, blocks_reload, blocks_move}`.
+    pub(crate) fn view_jobs(&self, cx: &App) -> impl Iterator<Item = (&'static str, ViewSlot)> {
         let optimize = self.optimize_slot().map(|slot| ("optimizePdf.title", slot));
         let combine = self.combine_busy().then(|| {
             (
@@ -1403,11 +1423,15 @@ impl Viewer {
                 ViewSlot::Combine(self.combine_job().map(|job| (job, None))),
             )
         });
+        let numbering = self
+            .unapplied_numbering(cx)
+            .map(|form| ("pageNumbering.numberPages", ViewSlot::Numbering(form)));
         self.export_label()
             .map(|label| (label, ViewSlot::Running(self.export_job())))
             .into_iter()
             .chain(optimize)
             .chain(combine)
+            .chain(numbering)
     }
 
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
@@ -2001,7 +2025,7 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn close_optimize(&mut self) {
+    pub(crate) fn close_optimize(&mut self) {
         self.controls.parked = Parked::default();
         if self
             .controls
