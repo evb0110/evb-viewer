@@ -609,6 +609,9 @@ impl Context<'_> {
         input: Value,
         dry_run: bool,
     ) -> Result<Value, String> {
+        if target.1.kind == Kind::Djvu && template(id).is_some_and(is_mutation) {
+            require_pdf(&target.1)?;
+        }
         let tab_id = target.1.tab_id.clone();
         self.run(
             target,
@@ -1012,6 +1015,10 @@ fn require_pdf(tab: &TabView) -> Result<(), String> {
     }
 }
 
+fn is_mutation(template: &Value) -> bool {
+    matches!(template["risk"].as_str(), Some("write" | "destructive"))
+}
+
 fn availability(template: &Value, tab: Option<&TabView>) -> Value {
     let id = template["id"].as_str().unwrap_or_default();
     let kind = template["availabilityKind"].as_str().unwrap_or_default();
@@ -1033,7 +1040,7 @@ fn availability(template: &Value, tab: Option<&TabView>) -> Value {
             "Tab {} does not have an open document.",
             tab.tab_id
         ))
-    } else if kind.contains("pdf")
+    } else if (kind.contains("pdf") || (tab.kind == Kind::Djvu && is_mutation(template)))
         && let Err(reason) = if djvu_readable {
             require_readable_document(tab)
         } else {
@@ -1231,14 +1238,17 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
             )
         }
         "file.save" => {
+            let target = cx.target(&action)?;
+            if target.1.kind == Kind::Djvu {
+                require_pdf(&target.1)?;
+            }
             if dry_run {
-                let (_, tab) = cx.target(&action)?;
                 return Ok(
-                    json!({"actionId": id, "dryRun": true, "wouldRun": tab.has_document(), "targetTabId": tab.tab_id}),
+                    json!({"actionId": id, "dryRun": true, "wouldRun": target.1.has_document(), "targetTabId": target.1.tab_id}),
                 );
             }
             cx.run(
-                cx.target(&action)?,
+                target,
                 Command::Save {
                     tab_id: tab_of(&action),
                 },
@@ -1248,6 +1258,9 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
         _ if id.starts_with("bookmarks.") => {
             let target = cx.target(&action)?;
             let tab = target.1.clone();
+            if tab.kind == Kind::Djvu && is_mutation(template) {
+                require_pdf(&tab)?;
+            }
             let mut input = input;
             bookmarks::resolve(&mut input, &tab)?;
             let summary = input["summaryOnly"] == true;

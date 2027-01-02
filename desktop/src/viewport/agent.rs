@@ -34,8 +34,8 @@ pub enum AgentRead {
     },
 }
 
-impl AgentRead {
-    pub(crate) fn same_target(&self, other: &Self) -> bool {
+impl PartialEq for AgentRead {
+    fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (
                 Self::Pdf {
@@ -65,6 +65,29 @@ impl AgentRead {
                     && left_components == right_components
             }
             _ => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for AgentRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pdf { path, revision } => f
+                .debug_struct("Pdf")
+                .field("path", path)
+                .field("revision", revision)
+                .finish(),
+            Self::Djvu {
+                grant,
+                revision,
+                components,
+            } => f
+                .debug_struct("Djvu")
+                .field("path", &grant.path)
+                .field("version", &grant.version())
+                .field("revision", revision)
+                .field("components", components)
+                .finish(),
         }
     }
 }

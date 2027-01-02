@@ -1040,7 +1040,7 @@ impl Bridge {
             return answer;
         }
         let current = self.reader_target(tab, cancel)?;
-        if current.same_target(&target) {
+        if current == target {
             return answer;
         }
         read(current)

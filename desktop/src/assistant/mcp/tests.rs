@@ -1064,6 +1064,11 @@ fn pdf_reads_explain_unavailable_targets() {
         ),
         tool(
             &cx,
+            "evb_run_action",
+            json!({"id": "bookmarks.add", "tabId": "tab-a", "input": {"title": "Ch 1", "page": 1}}),
+        ),
+        tool(
+            &cx,
             "evb_read_action",
             json!({"id": "page_labels.read", "tabId": "tab-a"}),
         ),
