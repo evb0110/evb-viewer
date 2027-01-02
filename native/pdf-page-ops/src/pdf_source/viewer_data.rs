@@ -276,7 +276,7 @@ fn document_reads_right_to_left<S: ByteSource>(session: &mut ViewerSourceSession
         return false;
     };
     let mut target = TargetedLoader::sharing_object_streams(&reader, index, streams);
-    if target.viewer_root().is_err() || super::load_reading_direction(&mut target).is_err() {
+    if target.viewer_root().is_err() || super::super::load_reading_direction(&mut target).is_err() {
         return false;
     }
     crate::conformance::catalog_reads_right_to_left(&target.document)
