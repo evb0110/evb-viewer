@@ -1407,12 +1407,13 @@ fn quit_blocked_by_finishing_print_activates_tab_without_stacking_busy_toast(
     );
     let (front_id, print_id, print_viewer) = handle
         .update(&mut view, |w, window, cx| {
-            let tabs = w.agent_tabs().1;
-            tabs[1]
-                .3
-                .update(cx, |v, _| v.set_finishing_print_for_test(true));
-            w.activate(&tabs[0].0, window, cx);
-            (tabs[0].0.clone(), tabs[1].0.clone(), tabs[1].3.clone())
+            let (front_id, print_id, print_viewer) = {
+                let tabs = w.agent_tabs().1;
+                (tabs[0].0.clone(), tabs[1].0.clone(), tabs[1].3.clone())
+            };
+            print_viewer.update(cx, |v, _| v.set_finishing_print_for_test(true));
+            w.activate(&front_id, window, cx);
+            (front_id, print_id, print_viewer)
         })
         .unwrap();
 
