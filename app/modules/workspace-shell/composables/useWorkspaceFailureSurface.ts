@@ -29,6 +29,7 @@ type TWorkspaceFailureDomain = 'save' | 'annotation';
 
 // Another program holds the file, or its folder cannot be written: Save As can still keep the changes elsewhere.
 const HELD_OR_DENIED_MESSAGE = /EACCES|EPERM|EBUSY|permission denied|access (?:is )?denied|os error (?:5|13)/iu;
+const SIGNED_ORIGINAL_OVERWRITE_MESSAGE = /Cannot overwrite the signed original PDF/u;
 
 export type TWorkspaceSaveFailureReason =
     | 'validation-rejected'
@@ -87,6 +88,9 @@ export const useWorkspaceFailureSurface = () => {
             return t('errors.save.openedVersionUnavailable');
         }
         const message = persistence?.message ?? '';
+        if (SIGNED_ORIGINAL_OVERWRITE_MESSAGE.test(message)) {
+            return t('errors.save.signedOriginal');
+        }
         if (HELD_OR_DENIED_MESSAGE.test(message)) {
             return t(
                 /EBUSY/iu.test(message)
@@ -141,8 +145,10 @@ export const useWorkspaceFailureSurface = () => {
             return false;
         }
         const priorPresentation = isFailurePresentation(existingReceipt) ? existingReceipt : undefined;
+        const signedOriginalOverwrite = SIGNED_ORIGINAL_OVERWRITE_MESSAGE.test(diagnostics?.message ?? '');
         // These say what happened better than any raw detail.
-        const toldByReason = diagnostics?.cause !== undefined && describeBrowserEngineLimit(diagnostics.cause, t) !== null;
+        const toldByReason =
+            signedOriginalOverwrite || (diagnostics?.cause !== undefined && describeBrowserEngineLimit(diagnostics.cause, t) !== null);
         const description = toldByReason
             ? describeSaveFailure(reason, diagnostics)
             : (detail ?? priorPresentation?.description ?? describeSaveFailure(reason, diagnostics));
@@ -166,7 +172,10 @@ export const useWorkspaceFailureSurface = () => {
             failure: receipt,
             title: t('errors.file.save'),
             description,
-            ...(saveAs && (diagnostics?.reason === 'original-changed' || HELD_OR_DENIED_MESSAGE.test(diagnostics?.message ?? ''))
+            ...(saveAs &&
+            (diagnostics?.reason === 'original-changed' ||
+                signedOriginalOverwrite ||
+                HELD_OR_DENIED_MESSAGE.test(diagnostics?.message ?? ''))
                 ? {
                       actions: [
                           {

@@ -6,6 +6,10 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type * as TBrowserDocumentStore from '@app/platform/browserDocumentStore';
 import { BrowserDocumentStore } from '@app/platform/browserDocumentStore';
 import { browserPublication } from '@app/platform/browser/browserPublication';
+import {
+    getBrowserProtectedSignedOriginal,
+    resetInMemoryBrowserProtectedSignedOriginalsForTests,
+} from '@app/platform/browser/browserSignedOriginalProtection';
 import { openDocument } from '@document-store/documentDirectory';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { createBrowserPageOpsCapability } from '@app/platform/browser-api/createBrowserPageOpsCapability';
@@ -29,6 +33,7 @@ vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
 }));
 
 afterEach(() => {
+    resetInMemoryBrowserProtectedSignedOriginalsForTests();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
 });
@@ -225,4 +230,103 @@ it('surfaces page-structure disabledActions and damagedAttachments as losses on 
         pageCount: 1,
         losses: ['pageOps.attachmentsDamaged', 'pageOps.signatureRemoved', 'pageOps.scriptDisabled'],
     });
+});
+
+it('registers protected signed original only when input 0 loses a signature, not when an inserted PDF does', async () => {
+    vi.stubGlobal('window', { localStorage: new MemoryStorage() });
+    vi.stubGlobal('document', { cookie: '' });
+    const store = (state.store = new BrowserDocumentStore());
+    const twoPagePdf = await PDFDocument.create();
+    twoPagePdf.addPage([200, 300]);
+    twoPagePdf.addPage([200, 300]);
+    const twoPageBytes = new Uint8Array(await twoPagePdf.save());
+    const onePagePdf = await PDFDocument.create();
+    onePagePdf.addPage([200, 300]);
+    const onePageBytes = new Uint8Array(await onePagePdf.save());
+
+    const unsignedHandle = createFileSystemFileHandle({
+        name: 'unsigned.pdf',
+        getFile: async () => new File([onePageBytes], 'unsigned.pdf', { type: 'application/pdf' }),
+    });
+    const unsignedSrc = await store.registerFile(new File([onePageBytes], 'unsigned.pdf', { type: 'application/pdf' }), {
+        saveKind: 'pdf',
+        saveHandle: unsignedHandle,
+    });
+    const unsignedWork = await store.cloneAsWorkingCopy(unsignedSrc);
+    const signedInsertSrc = await store.registerFile(new File([onePageBytes], 'signed-insert.pdf', { type: 'application/pdf' }), {
+        saveKind: 'pdf',
+    });
+    const signedHandle = createFileSystemFileHandle({
+        name: 'signed.pdf',
+        getFile: async () => new File([twoPageBytes], 'signed.pdf', { type: 'application/pdf' }),
+    });
+    const signedSrc = await store.registerFile(new File([twoPageBytes], 'signed.pdf', { type: 'application/pdf' }), {
+        saveKind: 'pdf',
+        saveHandle: signedHandle,
+    });
+    const signedWork = await store.cloneAsWorkingCopy(signedSrc);
+    onTestFinished(() => Promise.all([store.release(unsignedWork), store.release(signedInsertSrc), store.release(signedWork)]));
+
+    state.engine
+        .mockResolvedValueOnce({
+            output: new Blob([twoPageBytes], { type: 'application/pdf' }),
+            report: {
+                pageCount: 2,
+                bytes: twoPageBytes.byteLength,
+                appended: false,
+                data: { disabledActions: [{ input: 1, action: 'signature' }] },
+            },
+        })
+        .mockResolvedValueOnce({
+            output: new Blob([onePageBytes], { type: 'application/pdf' }),
+            report: {
+                pageCount: 1,
+                bytes: onePageBytes.byteLength,
+                appended: false,
+                data: { disabledActions: [{ input: 0, action: 'signature' }] },
+            },
+        });
+
+    const unused = async () => {
+        throw new Error('Unexpected picker');
+    };
+    const api = createBrowserPageOpsCapability({
+        clearSearchCaches: () => {},
+        openInputAccept: '.pdf',
+        pickFiles: unused,
+        buildOpenPdfPickerTypes: () => [],
+        createCombinedPdfFromPaths: unused,
+        pickSaveTarget: unused,
+        saveBytesToPickerOrDownload: unused,
+        writeBytesToHandle: unused,
+        repairWorkingCopy: async () => false,
+    });
+
+    await api.insertFile(unsignedWork, 1, 1, [signedInsertSrc], undefined, {
+        expectedDocumentRevisionToken: (await store.getDocumentRevision(unsignedWork)).token,
+    });
+    expect(getBrowserProtectedSignedOriginal(unsignedWork)).toBeNull();
+
+    let protectedBeforeCommit: ReturnType<typeof getBrowserProtectedSignedOriginal> = null;
+    const originalRewrite = store.rewrite.bind(store);
+    vi.spyOn(store, 'rewrite').mockImplementation(async (ref, token, write, opts) =>
+        originalRewrite(
+            ref,
+            token,
+            async (source, output) => {
+                const bytes = await write(source, output);
+                if (ref === signedWork) {
+                    protectedBeforeCommit = getBrowserProtectedSignedOriginal(signedWork);
+                }
+                return bytes;
+            },
+            opts,
+        ),
+    );
+
+    await api.delete(signedWork, [1], 2, {
+        expectedDocumentRevisionToken: (await store.getDocumentRevision(signedWork)).token,
+    });
+    expect(protectedBeforeCommit?.handle).toBe(signedHandle);
+    expect(getBrowserProtectedSignedOriginal(signedWork)?.handle).toBe(signedHandle);
 });

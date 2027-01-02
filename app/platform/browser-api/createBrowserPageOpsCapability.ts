@@ -1,5 +1,6 @@
 import type { FileOperation } from '@contracts/engine.generated';
 import {
+    didPageEditRemovePrimarySignature,
     readDocumentLossKeys,
     type IPageIdentityDelta,
     type IPageOpsMutationOptions,
@@ -33,6 +34,7 @@ import {
 } from '@app/platform/browser-api/browserPdfOperation';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
+import { registerBrowserProtectedSignedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
 import type { IPickedBrowserFile } from '@app/platform/browser-api/browserFilePickerAdapter';
 import { buildPdfSaveTypes } from '@app/platform/browser-api/browserFileAccepts';
 import type { IFilePickerAcceptType } from '@app/platform/browser-api/browserFileAccepts';
@@ -226,6 +228,7 @@ async function runPageStructure(edit: TPageStructureEdit, sources: Blob[], outpu
     const losses = readDocumentLossKeys(result.report.data, { newFile: edit.kind === 'extract' });
     return {
         pageCount: result.report.pageCount,
+        removedPrimarySignature: didPageEditRemovePrimarySignature(result.report.data),
         ...(data ? { data } : {}),
         ...(losses ? { losses } : {}),
     };
@@ -409,6 +412,9 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
             mutationOptions?.expectedDocumentRevisionToken,
             async (source, output) => {
                 const result = await runPageStructure(edit, [source, ...extraSources], output, operation.controller.signal);
+                if (result.removedPrimarySignature) {
+                    await registerBrowserProtectedSignedOriginal(operation.workingCopyPath);
+                }
                 beginPageOperationCommit(operation);
                 written = { pageCount: result.pageCount, ...(result.losses ? { losses: result.losses } : {}) };
                 return result.data;

@@ -100,9 +100,14 @@ export type TPageOpsLossKey = (typeof PAGE_OPS_FORM_ACTION_KEYS)[FormAction] | '
 
 const DOCUMENT_LOSSES_SCHEMA = v.object({
     damagedAttachments: v.nullish(v.array(v.number())),
-    disabledActions: v.nullish(v.array(v.object({ action: v.string() }))),
+    disabledActions: v.nullish(v.array(v.object({ input: v.optional(v.number()), action: v.string() }))),
 });
 const FORM_ACTION_KEY_MAP = new Map<string, TPageOpsLossKey>(Object.entries(PAGE_OPS_FORM_ACTION_KEYS));
+
+export function didPageEditRemovePrimarySignature(report: unknown): boolean {
+    const parsed = v.safeParse(DOCUMENT_LOSSES_SCHEMA, report);
+    return parsed.success && (parsed.output.disabledActions ?? []).some((item) => item.input === 0 && item.action === 'signature');
+}
 
 export function readDocumentLossKeys(report: unknown, options?: { newFile?: boolean }): readonly TPageOpsLossKey[] | undefined {
     const parsed = v.safeParse(DOCUMENT_LOSSES_SCHEMA, report);

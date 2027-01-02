@@ -1155,6 +1155,20 @@ fn page_subset<S: ByteSource>(
         },
     );
     clone_context.target.prune_objects();
+    if matches!(
+        edit,
+        PageStructureEdit::Delete(_) | PageStructureEdit::DeleteAndPruneBookmarks(_)
+    ) && sources.len() == 1
+        && crate::conformance::document_is_signed(sources[0])
+        && !crate::conformance::document_is_signed(&clone_context.target)
+    {
+        disabled_actions.push(DisabledAction {
+            input: 0,
+            action: FormAction::Signature,
+        });
+        disabled_actions.sort_unstable();
+        disabled_actions.dedup();
+    }
     verify_omitted_answers(&clone_context.target, &omitted)?;
     if extract_options != ExtractOptions::default() {
         // Removing the catalog edge is insufficient when a retained page,
