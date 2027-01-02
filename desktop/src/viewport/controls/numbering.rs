@@ -527,13 +527,7 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(crate) fn enter_unapplied_numbering_for_test(
-        &mut self,
-        prefix: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use gpui::EntityInputHandler;
+    pub(crate) fn seed_labels_for_test(&mut self, cx: &mut Context<Self>) {
         let pages = self.pages().len() as u32;
         if let Some(doc) = self.document.as_mut()
             && let Some(edits) = doc.edits.as_mut()
@@ -550,6 +544,17 @@ impl Viewer {
                 });
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enter_unapplied_numbering_for_test(
+        &mut self,
+        prefix: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler;
+        self.seed_labels_for_test(cx);
         if self
             .tab
             .sidebar

@@ -674,6 +674,9 @@ fn close_quit_and_restart_ask_for_optimize_copy_and_numbering_table(cx: &mut gpu
             let session = cx.global_mut::<Session>();
             session.settled = true;
             session.writer = None;
+            // Seed page labels on open (matching a real PDF metadata read) so later
+            // Number Pages input does not bump `edits.generation()` after Optimize finishes.
+            viewer.update(cx, |v, cx| v.seed_labels_for_test(cx));
         });
         view.run_until_parked();
         (dir, copy, handle, view, viewer)
@@ -887,6 +890,7 @@ fn close_quit_and_restart_ask_for_optimize_copy_and_numbering_table(cx: &mut gpu
             v.enter_unapplied_numbering_for_test("W-", window, cx);
         });
     });
+    wb_view.run_until_parked();
     wb_view.cx.update(quit);
     wb_view.run_until_parked();
     wb_view.read(|cx| {
@@ -962,6 +966,69 @@ fn close_quit_and_restart_ask_for_optimize_copy_and_numbering_table(cx: &mut gpu
             );
         });
     });
+    view.cx.update(|cx| {
+        for h in workspaces(cx) {
+            let _ = h.update(cx, |_, window, _| window.remove_window());
+        }
+    });
+    view.run_until_parked();
+
+    // (c) A committed PDF edit (`doc.dirty() == true`) ends a finished Optimize copy via
+    //     `invalidate_optimize`, so ConfirmClose names Number Pages and does NOT name Optimize.
+    let (_, copy, h, mut view, viewer) = open_clean("committed-edit", cx);
+    let tab_id = view.read(|cx| h.read(cx).unwrap().owned_tabs().next().unwrap().0.clone());
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.finish_optimize_for_test(copy.clone(), false, window, cx);
+            v.enter_unapplied_numbering_for_test("C-", window, cx);
+        });
+    });
+    view.run_until_parked();
+    let shared = view.read(|cx| viewer.read(cx).shared().cloned().unwrap());
+    view.update(|_, cx| {
+        shared.update(cx, |doc, cx| {
+            add_note(doc.edits.as_mut().unwrap(), PAGE, [30., 150.], "committed");
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    view.read(|cx| {
+        assert!(shared.read(cx).dirty());
+        assert!(
+            !viewer
+                .read(cx)
+                .view_jobs(cx)
+                .any(|(_, slot)| matches!(slot, crate::viewport::ViewSlot::OptimizeReady(_))),
+            "a committed edit must end the finished Optimize copy"
+        );
+    });
+    view.cx.update(|cx| {
+        let _ = h.update(cx, |w, window, cx| w.close_tab(&tab_id, window, cx));
+    });
+    view.run_until_parked();
+    view.read(|cx| {
+        assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close"));
+        let (_, body, rows) = viewer.read(cx).confirm_close_copy_for_test(cx).unwrap();
+        let s = &cx.global::<Settings>().active.strings;
+        let opt_line = s
+            .text("tabs.closeDiscardsOptimize")
+            .replace("{name}", "\u{2068}book.pdf\u{2069}");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], s.text("status.saveChanges"));
+        assert!(body.contains(s.text("tabs.closeDiscardsNumbering")));
+        assert!(
+            !body.contains(&opt_line),
+            "invalidated Optimize copy must not be named in {body:?}"
+        );
+    });
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.cx.update(|cx| {
+        for h in workspaces(cx) {
+            let _ = h.update(cx, |_, window, _| window.remove_window());
+        }
+    });
+    view.run_until_parked();
     let _ = std::fs::remove_dir_all(root);
 }
 
