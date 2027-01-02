@@ -555,9 +555,11 @@ fn hold_until_exit(bound: Duration, settle: impl FnOnce(Duration), wait: impl Fn
     wait(bound.saturating_sub(started.elapsed()));
 }
 
-/// What an orderly end leaves on the disk: the last log lines.
+/// What an orderly end leaves on the disk: the last log lines, and that drawing was not at fault.
 fn write_traces() {
     crate::app_log::flush();
+    #[cfg(windows)]
+    super::graphics::settled();
 }
 
 /// The longest an orderly end waits for its traces: the disk may not answer.

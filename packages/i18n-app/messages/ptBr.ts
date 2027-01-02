@@ -3108,6 +3108,8 @@ export default {
                 'Não é possível ler os segredos do assistente salvos pela versão anterior. Digite-os novamente nas configurações para: {accounts}.',
             graphicsDriverFailed:
                 'O driver de vídeo falhou e o aplicativo agora desenha sem ele. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta. Atualizar o driver de vídeo costuma ajudar.',
+            graphicsStartUnfinished:
+                'A inicialização anterior não terminou, por isso, por enquanto, o aplicativo desenha sem o driver de vídeo. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta.',
             documentNotReopenedTitle: 'Documento não reaberto',
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Uma cópia reparada está aberta e podem faltar páginas nela. Salve-a com um novo nome. O arquivo original não será alterado.',

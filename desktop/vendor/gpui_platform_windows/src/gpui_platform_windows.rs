@@ -49,7 +49,7 @@ pub use window::{
 pub mod graphics_fallback {
     pub use gpui_renderer_d3d11::{
         Drill, draw_in_software, draws_in_software, driver_versions, on_adapter_driver,
-        on_driver_failure, simulate,
+        on_driver_failure, on_first_present, simulate,
     };
 }
 

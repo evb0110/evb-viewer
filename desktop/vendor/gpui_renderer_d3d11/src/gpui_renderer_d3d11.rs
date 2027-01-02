@@ -19,7 +19,8 @@ use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 pub use directx_renderer::D3D11Renderer;
 use software::driver_failed;
 pub use software::{
-    Drill, draw_in_software, draws_in_software, on_adapter_driver, on_driver_failure, simulate,
+    Drill, draw_in_software, draws_in_software, on_adapter_driver, on_driver_failure,
+    on_first_present, simulate,
 };
 
 /// Text rendering preferences used by the D3D11 glyph shaders.

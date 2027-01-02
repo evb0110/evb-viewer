@@ -3164,6 +3164,8 @@ export default {
                 'Die von der früheren Version gespeicherten Geheimnisse des Assistenten können nicht gelesen werden. Geben Sie sie in den Einstellungen erneut ein für: {accounts}.',
             graphicsDriverFailed:
                 'Der Grafiktreiber ist ausgefallen, deshalb arbeitet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
+            graphicsStartUnfinished:
+                'Der vorherige Start wurde nicht abgeschlossen, deshalb arbeitet die App vorerst ohne den Grafiktreiber. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             pagesMissingDescription:
                 '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',

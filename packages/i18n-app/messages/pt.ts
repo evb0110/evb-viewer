@@ -3113,6 +3113,8 @@ export default {
                 'Não é possível ler os segredos do assistente guardados pela versão anterior. Introduza-os novamente nas definições para: {accounts}.',
             graphicsDriverFailed:
                 'O controlador gráfico falhou e a aplicação desenha agora sem ele. Os seus documentos não são afetados, mas o deslocamento pode ser mais lento. Atualizar o controlador gráfico costuma ajudar.',
+            graphicsStartUnfinished:
+                'O arranque anterior não terminou, por isso, por agora, a aplicação desenha sem o controlador gráfico. Os seus documentos não são afetados, mas o deslocamento pode ser mais lento.',
             documentNotReopenedTitle: 'Documento não reaberto',
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Está aberta uma cópia reparada, na qual podem faltar páginas. Guarde-a com um novo nome. O ficheiro original não será alterado.',

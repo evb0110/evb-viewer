@@ -3134,6 +3134,8 @@ export default {
                 'Les secrets de l’assistant enregistrés par la version précédente ne peuvent pas être lus. Saisissez-les de nouveau dans les paramètres pour : {accounts}.',
             graphicsDriverFailed:
                 'Le pilote graphique a cessé de fonctionner et l’application s’en passe désormais. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
+            graphicsStartUnfinished:
+                'Le démarrage précédent ne s’est pas terminé ; l’application se passe donc du pilote graphique pour l’instant. Vos documents ne sont pas affectés, mais le défilement peut être plus lent.',
             documentNotReopenedTitle: 'Document non rouvert',
             pagesMissingDescription:
                 '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',

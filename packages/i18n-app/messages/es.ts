@@ -3106,6 +3106,8 @@ export default {
                 'No se pueden leer los secretos del asistente que guardó la versión anterior. Vuelve a introducirlos en Ajustes para: {accounts}.',
             graphicsDriverFailed:
                 'El controlador de gráficos ha fallado y la aplicación ahora dibuja sin él. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento. Actualizar el controlador de gráficos suele ayudar.',
+            graphicsStartUnfinished:
+                'El inicio anterior no terminó, así que por ahora la aplicación dibuja sin el controlador de gráficos. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento.',
             documentNotReopenedTitle: 'Documento no reabierto',
             pagesMissingDescription:
                 '{fileName} está dañado o incompleto. Se ha abierto una copia reparada en la que pueden faltar páginas. Guárdala con un nombre nuevo. El archivo original no cambia.',

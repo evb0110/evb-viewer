@@ -3058,6 +3058,8 @@ export default {
                 'The assistant secrets saved by the earlier version cannot be read. Enter them again in Settings for: {accounts}.',
             graphicsDriverFailed:
                 'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
+            graphicsStartUnfinished:
+                'The previous start did not finish, so the app draws without the graphics driver for now. Your documents are not affected, but scrolling can be slower.',
             documentNotReopenedTitle: 'Document not reopened',
             pagesMissingDescription:
                 '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',

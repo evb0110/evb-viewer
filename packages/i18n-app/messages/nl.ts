@@ -3119,6 +3119,8 @@ export default {
                 'De geheimen van de assistent die de vorige versie heeft opgeslagen, kunnen niet worden gelezen. Voer ze in de instellingen opnieuw in voor: {accounts}.',
             graphicsDriverFailed:
                 'Het grafische stuurprogramma werkte niet meer, dus de app tekent nu zonder. Dit heeft geen gevolgen voor uw documenten, maar scrollen kan trager zijn. Het grafische stuurprogramma bijwerken helpt vaak.',
+            graphicsStartUnfinished:
+                'De vorige start is niet voltooid, dus de app tekent voorlopig zonder het grafische stuurprogramma. Dit heeft geen gevolgen voor uw documenten, maar scrollen kan trager zijn.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
             pagesMissingDescription:
                 '{fileName} is beschadigd of onvolledig. Er is een herstelde kopie geopend waarin pagina’s kunnen ontbreken. Sla deze op onder een nieuwe naam. Het originele bestand blijft ongewijzigd.',
