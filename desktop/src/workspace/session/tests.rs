@@ -4567,8 +4567,10 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
     );
 
     // 2. A tap of Alt toggles the application menu; leaving with Alt+Tab and coming back does not.
+    //    The Mac has its own menu bar: a tap of Alt does nothing there.
+    let opens = !cfg!(target_os = "macos");
     view.update(|window, _| window.activate_window());
-    for (leaves, opened) in [(false, true), (false, false), (true, false)] {
+    for (leaves, opened) in [(false, opens), (false, false), (true, false)] {
         view.simulate_modifiers_change(gpui::Modifiers::alt());
         if leaves {
             view.deactivate_window();

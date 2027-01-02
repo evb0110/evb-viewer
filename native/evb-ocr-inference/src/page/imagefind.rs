@@ -40,6 +40,9 @@ fn generate_halftone_mask_p(pixs: &PBits) -> Option<(PBits, bool)> {
     // halftone seed at 8x reduction
     let pix1 = pixs.reduce_cascade([4, 4, 0, 0]);
     let pix2 = pix1.open_brick(5, 5);
+    if pix2.is_zero() {
+        return Some((PBits::new(pix2.w * 4, pix2.h * 4), false));
+    }
     let pixhs = pix2.expand_replicate(4);
     // connected-region mask
     let pixhm = pixs.close_safe_brick(4, 4);
