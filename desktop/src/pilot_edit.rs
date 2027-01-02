@@ -4123,6 +4123,7 @@ fn shape_label(
         std::iter::once((&mut editor, note)),
         |_| Some(page),
         &scratch,
+        None,
     )?;
     let mut input = json!({"textBox": editor});
     if let Some(source) = note.fields.get("source")
@@ -4908,14 +4909,22 @@ fn publish(
 /// Runs one engine job of a write. A copy for output can be stopped, a Save cannot.
 fn run_engine(
     inputs: &[&Path],
-    scratch: &Scratch,
+    scratch: &mut Scratch,
     job: Value,
     stop: Option<&Stop>,
+    budget: Option<&mut u64>,
 ) -> Result<engine::Outcome, Error> {
-    match stop {
+    scratch.limit = budget.as_deref().copied();
+    let result = match stop {
         Some(stop) => engine::run_cancellable(inputs, scratch, job, &|| stop.stopped(), |_, _| ()),
         None => engine::run(inputs, scratch, job),
+    }?;
+    if let (Some(left), Some(path)) = (budget, &result.output) {
+        *left = left
+            .checked_sub(path.metadata()?.len())
+            .ok_or_else(|| Error::new("deferred", "Private copy exceeds scan budget"))?;
     }
+    Ok(result)
 }
 
 /// The engine writes the frozen edits onto `input`; the result lives in the returned scratch. A picture
@@ -4928,18 +4937,21 @@ fn write(
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     slot: Option<(&Slot, &DocumentHistory)>,
-    stop: Option<&Stop>,
+    job: Option<(&Stop, Option<&mut u64>)>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    let (stop, budget) = job.map_or((None, None), |(stop, budget)| (Some(stop), budget));
     let stopped = || stop.is_some_and(Stop::stopped);
-    write_all(input, deletes, written, metadata, pages, slot, stop)
+    let speculative = budget.is_some();
+    let control = (stop, budget);
+    write_all(input, deletes, written, metadata, pages, slot, control)
         .or_else(|error| {
-            // A stopped copy says nothing about its pictures.
-            if stopped() {
+            // A stopped or quota-limited copy says nothing about its pictures.
+            if speculative || stopped() {
                 return Err(error);
             }
             let error = match with_own_pictures(written) {
                 Some(copies) => {
-                    match write_all(input, deletes, &copies, metadata, pages, slot, stop) {
+                    match write_all(input, deletes, &copies, metadata, pages, slot, (stop, None)) {
                         Ok(saved) => return Ok(saved),
                         Err(cancelled) if stopped() => return Err(cancelled),
                         Err(_) => error,
@@ -5022,7 +5034,7 @@ fn lost_picture(
     let takes = |picture: &Entity| {
         let alone = std::slice::from_ref(picture);
         let metadata = serde_json::Map::new();
-        write_all(input, &[], alone, &metadata, pages, None, stop).is_ok()
+        write_all(input, &[], alone, &metadata, pages, None, (stop, None)).is_ok()
     };
     let lost = written.iter().find(|entity| {
         if !is_restored_picture(entity) || entity.image_data.is_some() || takes(entity) {
@@ -5084,33 +5096,31 @@ fn write_all(
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     slot: Option<(&Slot, &DocumentHistory)>,
-    stop: Option<&Stop>,
+    (stop, mut budget): (Option<&Stop>, Option<&mut u64>),
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let named = |error: Error, written: &[Entity]| match stop {
         Some(stop) if stop.stopped() => error,
         _ => unwritable_picture(written).unwrap_or(error),
     };
-    let targets = resolve_targets(input, deletes, stop)?;
+    let targets = resolve_targets(input, deletes, stop, budget.as_deref_mut())?;
     let mut batches = kinds::batches(written, &targets, metadata).into_iter();
     let first = batches
         .next()
         .ok_or_else(|| Error::new("save", "There are no pending edits to save"))?;
-    let mut payload = kinds::payload(first.written, first.deletes, pages)?;
-    if let Value::Object(map) = &mut payload {
-        map.extend(first.metadata);
-    }
-    let (mut scratch, mut output, mut bindings) =
-        write_batch(input, first.written, payload, pages, slot, stop)
-            .map_err(|error| named(error, first.written))?;
-    // Each append reads its predecessor's private PDF. Only the last one reaches
-    // the store, after every batch has returned its new object references.
-    for batch in batches {
+    let mut append = |base: &Path, batch: kinds::Batch<'_>| {
         let mut payload = kinds::payload(batch.written, batch.deletes, pages)?;
         if let Value::Object(map) = &mut payload {
             map.extend(batch.metadata);
         }
-        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot, stop)
-            .map_err(|error| named(error, batch.written))?;
+        let control = (stop, budget.as_deref_mut());
+        write_batch(base, batch.written, payload, pages, slot, control)
+            .map_err(|error| named(error, batch.written))
+    };
+    let (mut scratch, mut output, mut bindings) = append(input, first)?;
+    // Each append reads its predecessor's private PDF. Only the last one reaches
+    // the store, after every batch has returned its new object references.
+    for batch in batches {
+        let (next, path, created) = append(&output, batch)?;
         scratch = next;
         output = path;
         bindings.extend(created);
@@ -5157,9 +5167,9 @@ fn write_batch(
     mut payload: Value,
     pages: &[PageBox],
     slot: Option<(&Slot, &DocumentHistory)>,
-    stop: Option<&Stop>,
+    (stop, mut budget): (Option<&Stop>, Option<&mut u64>),
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
-    let scratch = Scratch::create()?;
+    let mut scratch = Scratch::create()?;
     let source = match (
         slot,
         payload.get_mut("textBoxes").and_then(Value::as_array_mut),
@@ -5171,6 +5181,7 @@ fn write_batch(
                 .zip(written.iter().filter(|e| e.kind == Kind::TextBox)),
             |index| pages.get(index as usize).copied(),
             &scratch,
+            budget.as_deref_mut(),
         )?,
         _ => None,
     };
@@ -5180,7 +5191,7 @@ fn write_batch(
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});
-    let result = run_engine(&inputs, &scratch, job, stop)?;
+    let result = run_engine(&inputs, &mut scratch, job, stop, budget)?;
     let output = result
         .output
         .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
@@ -5384,13 +5395,14 @@ fn resolve_targets(
     source: &Path,
     removals: &[Removal],
     stop: Option<&Stop>,
+    budget: Option<&mut u64>,
 ) -> Result<Vec<Target>, Error> {
     if removals.is_empty() {
         return Ok(Vec::new());
     }
     let job = json!({"kind": "pdf-operation", "options": {"operation": "annotationNameIndex"}});
-    let scratch = Scratch::create()?;
-    let result = run_engine(&[source], &scratch, job, stop)?;
+    let mut scratch = Scratch::create()?;
+    let result = run_engine(&[source], &mut scratch, job, stop, budget)?;
     let index = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation index"))?;
@@ -5528,8 +5540,8 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
 }
 
 /// File name endings of the formats `places_image` and `svg` take, for the picker.
-pub(crate) const IMAGE_EXTENSIONS: [&str; 11] = [
-    "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "ico", "svg", "svgz",
+pub(crate) const IMAGE_EXTENSIONS: [&str; 12] = [
+    "png", "apng", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "ico", "svg", "svgz",
 ];
 
 pub(crate) fn places_image(format: image::ImageFormat) -> bool {

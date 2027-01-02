@@ -229,28 +229,36 @@ impl SharedDocument {
         let Ok(supervisor) = jobs::app() else { return };
         let profile = session::profile(cx);
         let owner = self.key;
-        let output_edits = edits.output_edits(boxes.into());
+        let output_edits = alone.is_none().then(|| edits.output_edits(boxes.into()));
         let mut options = options.clone();
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let stop = jobs::Stop::default();
         let run = stop.run();
         let mut book_tx = None;
-        if let Some(preparation) = self.scan.preparation.as_mut().filter(|_| alone.is_some()) {
-            preparation.page = Some((page, Some(stop.clone())));
-        } else {
-            let (book, done) = std::sync::mpsc::channel();
-            book_tx = Some(book);
-            self.scan.preparation = Some(review::Preparation {
-                stop: stop.clone(),
-                generation: self.generation,
-                content,
-                options: options.clone(),
-                records: records.clone(),
-                shown: None,
-                book: Some(done),
-                page: None,
-            });
-        }
+        let input =
+            if let Some(preparation) = self.scan.preparation.as_mut().filter(|_| alone.is_some()) {
+                let Some(input) = preparation.input.upgrade() else {
+                    return;
+                };
+                preparation.page = Some((page, Some(stop.clone())));
+                input
+            } else {
+                let input = std::sync::Arc::new(job::PreparedInput::new());
+                let (book, done) = std::sync::mpsc::channel();
+                book_tx = Some(book);
+                self.scan.preparation = Some(review::Preparation {
+                    input: std::sync::Arc::downgrade(&input),
+                    stop: stop.clone(),
+                    generation: self.generation,
+                    content,
+                    options: options.clone(),
+                    records: records.clone(),
+                    shown: None,
+                    book: Some(done),
+                    page: None,
+                });
+                input
+            };
         let book_run = self.scan.preparation.as_ref().expect("set").stop.run();
         review::Review::measure_folds(&mut options, &records);
         let place = self.work_lane(basis.file_revision.is_none());
@@ -270,7 +278,8 @@ impl SharedDocument {
                 job::Cleanup {
                     storage: jobs::Storage::Browsing(profile, left),
                     basis: &basis,
-                    output_edits: Some(&output_edits),
+                    output_edits: output_edits.as_ref(),
+                    prepared: Some(&input),
                     options: &options,
                     records: &records,
                     pages: alone.as_ref().map(std::slice::from_ref),
@@ -521,6 +530,7 @@ impl SharedDocument {
                         storage: profile.map_or(jobs::Storage::Resume, |root| jobs::Storage::Result(root, action)),
                         basis: &basis,
                         output_edits: Some(&output_edits),
+                        prepared: None,
                         options: &options,
                         records: &records,
                         pages: pages.as_deref(),
@@ -5477,6 +5487,7 @@ mod tests {
                 storage: jobs::Storage::Resume,
                 basis: &basis,
                 output_edits: None,
+                prepared: None,
                 options: &options,
                 records: &records,
                 pages: None,

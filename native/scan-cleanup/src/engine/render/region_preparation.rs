@@ -10,6 +10,8 @@ pub(crate) struct Input<'a, 'n> {
     pub tone_picture_mask: Option<&'a BinaryImage>,
     pub text_mask: Option<&'a BinaryImage>,
     pub text_vicinity_mask: Option<&'a BinaryImage>,
+    /// Filled columns of a page written from top to bottom.
+    pub written_columns: Option<&'a BinaryImage>,
     pub options: &'a CleanupOptions,
     pub half: PageHalf,
     pub region: Rect,
@@ -81,6 +83,9 @@ pub(crate) fn prepare<'n>(input: Input<'_, 'n>) -> Output<'n> {
             let text_vicinity_working = input
                 .text_vicinity_mask
                 .map(|mask| crop_binary(mask, analysis_region));
+            let written_columns = input
+                .written_columns
+                .map(|mask| crop_binary(mask, analysis_region));
             text_working
                 .as_ref()
                 .zip(text_vicinity_working.as_ref())
@@ -98,6 +103,7 @@ pub(crate) fn prepare<'n>(input: Input<'_, 'n>) -> Output<'n> {
                         text_mask,
                         text_vicinity_mask,
                         picture_mask,
+                        written_columns.as_ref(),
                     )
                 })
         }
