@@ -1600,7 +1600,15 @@ impl<I> Tiles<I> {
 
     fn retire(&mut self, key: &TileKey, ledger: &mut Ledger) -> Option<I> {
         let entry = self.entries.remove(key)?;
-eprintln!("TRACE retire page {} raster {:?} base {} ahead {} wanted {} bytes {}", key.page, key.raster, entry.base, entry.ahead, entry.wanted, key.bytes());
+        eprintln!(
+            "TRACE retire page {} raster {:?} base {} ahead {} wanted {} bytes {}",
+            key.page,
+            key.raster,
+            entry.base,
+            entry.ahead,
+            entry.wanted,
+            key.bytes()
+        );
         match entry.state {
             State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
                 if entry.lease.gpu() == 0 {
@@ -1939,7 +1947,11 @@ eprintln!("TRACE retire page {} raster {:?} base {} ahead {} wanted {} bytes {}"
                 .or_default()
                 .push((key, error));
             self.replan = true;
-eprintln!("TRACE replan set at tiles.rs:1940 now {} {}", self.replan, self.state_counts());
+            eprintln!(
+                "TRACE replan set at tiles.rs:1940 now {} {}",
+                self.replan,
+                self.state_counts()
+            );
         }
     }
 
@@ -2001,7 +2013,11 @@ eprintln!("TRACE replan set at tiles.rs:1940 now {} {}", self.replan, self.state
         ledger: &mut Ledger,
     ) -> Vec<TileKey> {
         self.replan = true;
-eprintln!("TRACE replan set at tiles.rs:2001 now {} {}", self.replan, self.state_counts());
+        eprintln!(
+            "TRACE replan set at tiles.rs:2001 now {} {}",
+            self.replan,
+            self.state_counts()
+        );
         let mut retire_reserved = Vec::new();
         let mut abandon_decoding = Vec::new();
         for (key, entry) in &mut self.entries {
@@ -2046,7 +2062,11 @@ eprintln!("TRACE replan set at tiles.rs:2001 now {} {}", self.replan, self.state
         self.refusals.remove(&page);
         self.base_failures.retain(|key| key.page != page);
         self.replan = true;
-eprintln!("TRACE replan set at tiles.rs:2045 now {} {}", self.replan, self.state_counts());
+        eprintln!(
+            "TRACE replan set at tiles.rs:2045 now {} {}",
+            self.replan,
+            self.state_counts()
+        );
     }
 
     pub fn retry_failed_thumbnail(&mut self, page: u32) {
@@ -2125,7 +2145,11 @@ eprintln!("TRACE replan set at tiles.rs:2045 now {} {}", self.replan, self.state
                 self.counts.stale += u64::from(ok);
                 ledger.release(lease);
                 self.replan |= self.held_deferred;
-eprintln!("TRACE replan set at tiles.rs:2123 now {} {}", self.replan, self.state_counts());
+                eprintln!(
+                    "TRACE replan set at tiles.rs:2123 now {} {}",
+                    self.replan,
+                    self.state_counts()
+                );
                 if self.ahead_deferred
                     && self
                         .in_flight
@@ -2133,7 +2157,11 @@ eprintln!("TRACE replan set at tiles.rs:2123 now {} {}", self.replan, self.state
                         .all(|other| other.abandoned_lease.is_none())
                 {
                     self.replan = true;
-eprintln!("TRACE replan set at tiles.rs:2130 now {} {}", self.replan, self.state_counts());
+                    eprintln!(
+                        "TRACE replan set at tiles.rs:2130 now {} {}",
+                        self.replan,
+                        self.state_counts()
+                    );
                 }
                 return Delivery::Stale;
             }
@@ -2143,7 +2171,11 @@ eprintln!("TRACE replan set at tiles.rs:2130 now {} {}", self.replan, self.state
                 self.counts.stale += u64::from(ok);
                 let _ = self.retire(&key, ledger);
                 self.replan |= self.held_deferred;
-eprintln!("TRACE replan set at tiles.rs:2139 now {} {}", self.replan, self.state_counts());
+                eprintln!(
+                    "TRACE replan set at tiles.rs:2139 now {} {}",
+                    self.replan,
+                    self.state_counts()
+                );
                 return Delivery::Stale;
             }
             self.counts.delivered += 1;
@@ -2188,13 +2220,21 @@ eprintln!("TRACE replan set at tiles.rs:2139 now {} {}", self.replan, self.state
         }
         if released_abandoned && self.ahead_deferred {
             self.replan = true;
-eprintln!("TRACE replan set at tiles.rs:2183 now {} {}", self.replan, self.state_counts());
+            eprintln!(
+                "TRACE replan set at tiles.rs:2183 now {} {}",
+                self.replan,
+                self.state_counts()
+            );
         }
         while let Some((key, _, _)) = self.rail_in_flight.pop_front() {
             self.retire(&key, ledger);
         }
         self.replan |= had && self.held_deferred;
-eprintln!("TRACE replan set at tiles.rs:2188 now {} {}", self.replan, self.state_counts());
+        eprintln!(
+            "TRACE replan set at tiles.rs:2188 now {} {}",
+            self.replan,
+            self.state_counts()
+        );
     }
 
     /// A delivered raster could not be converted into an uploadable image.
@@ -3291,7 +3331,11 @@ eprintln!("TRACE replan set at tiles.rs:2188 now {} {}", self.replan, self.state
         }
         if released && (self.ahead_deferred || self.held_deferred) {
             self.replan = true;
-eprintln!("TRACE replan set at tiles.rs:3284 now {} {}", self.replan, self.state_counts());
+            eprintln!(
+                "TRACE replan set at tiles.rs:3284 now {} {}",
+                self.replan,
+                self.state_counts()
+            );
         }
         dropped
     }

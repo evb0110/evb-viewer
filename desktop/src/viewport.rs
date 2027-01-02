@@ -4337,7 +4337,28 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Frame {
         let prepare_started = Instant::now();
-        if let Some(d) = &self.document { eprintln!("TRACE frame doc {} needs_plan {} released {} rested {} missing {} base_plan {:?} in_flight {:?} idle {:?} {}", d.id, d.tiles.needs_plan(), self.released, self.rested, d.tiles.missing(), d.tiles.base_plan().iter().map(|k| (k.page, k.raster)).collect::<Vec<_>>(), d.tiles.in_flight_entries().iter().map(|(k, _)| (k.page, k.raster)).collect::<std::collections::BTreeSet<_>>(), self.last_input.elapsed(), d.tiles.state_counts()); }
+        if let Some(d) = &self.document {
+            eprintln!(
+                "TRACE frame doc {} needs_plan {} released {} rested {} missing {} base_plan {:?} in_flight {:?} idle {:?} {}",
+                d.id,
+                d.tiles.needs_plan(),
+                self.released,
+                self.rested,
+                d.tiles.missing(),
+                d.tiles
+                    .base_plan()
+                    .iter()
+                    .map(|k| (k.page, k.raster))
+                    .collect::<Vec<_>>(),
+                d.tiles
+                    .in_flight_entries()
+                    .iter()
+                    .map(|(k, _)| (k.page, k.raster))
+                    .collect::<std::collections::BTreeSet<_>>(),
+                self.last_input.elapsed(),
+                d.tiles.state_counts()
+            );
+        }
         let viewport = (
             f64::from(f32::from(bounds.size.width)),
             f64::from(f32::from(bounds.size.height)),
@@ -7820,7 +7841,16 @@ impl Viewer {
 
     /// Another frame is needed to drain retired tiles or log a rest.
     fn busy(&self) -> bool {
-        if let Some(d) = &self.document { eprintln!("TRACE busy? closing {} draining {} needs_plan {} released+missing {} at_rest_unrested {}", self.closing.len(), d.tiles.draining(), d.tiles.needs_plan(), self.released && d.tiles.missing() > 0, !self.rested && d.tiles.at_rest()); }
+        if let Some(d) = &self.document {
+            eprintln!(
+                "TRACE busy? closing {} draining {} needs_plan {} released+missing {} at_rest_unrested {}",
+                self.closing.len(),
+                d.tiles.draining(),
+                d.tiles.needs_plan(),
+                self.released && d.tiles.missing() > 0,
+                !self.rested && d.tiles.at_rest()
+            );
+        }
         !self.closing.is_empty()
             || self.document.as_ref().is_some_and(|document| {
                 document.tiles.draining() > 0

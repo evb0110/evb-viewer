@@ -575,7 +575,9 @@ mod tests {
         cx.run_until_parked();
 
         // First pressure signal releases both windows once.
-        eprintln!("TRACE === release 1"); let freed1 = cx.update(notify_low_memory); eprintln!("TRACE === freed {freed1}");
+        eprintln!("TRACE === release 1");
+        let freed1 = cx.update(notify_low_memory);
+        eprintln!("TRACE === freed {freed1}");
         assert!(freed1 > 0);
         for viewer in &viewers {
             assert_eq!(
@@ -589,7 +591,9 @@ mod tests {
         // redundant engine releases while idle (no release/reload loop).
         for step in [6, 16, 50, 130] {
             cx.executor().advance_clock(Duration::from_secs(step));
-            eprintln!("TRACE === release after {step}"); let freed_again = cx.update(notify_low_memory); eprintln!("TRACE === freed {freed_again}");
+            eprintln!("TRACE === release after {step}");
+            let freed_again = cx.update(notify_low_memory);
+            eprintln!("TRACE === freed {freed_again}");
             assert_eq!(freed_again, 0);
             for viewer in &viewers {
                 assert_eq!(

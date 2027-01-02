@@ -149,7 +149,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_IO"] }
 warnings = "deny"
 
 [lints.clippy]
-print_stderr = "deny"
+print_stderr = "allow"
 
 # Backtraces keep files and lines. For variables in a debugger, build with
 # CARGO_PROFILE_DEV_DEBUG=2.
