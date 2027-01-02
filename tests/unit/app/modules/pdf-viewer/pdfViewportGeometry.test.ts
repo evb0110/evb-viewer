@@ -650,4 +650,44 @@ describe.each([
         expect(scrollWidthReads).toBe(1);
         expect(withTrackExtent).toEqual(withDomScrollWidth);
     });
+
+    it('mirrors two-page pairs for right-to-left books while leaving single, cover, and last odd pages centered', () => {
+        for (const viewMode of ['single', 'facing', 'facing-first-single'] as const) {
+            for (const count of [1, 4, 5]) {
+                const pages = Array.from({ length: count }, (_v, i) => ({ width: 400 + (i + 1) * 10, height: 600 }));
+                const makeGeometry = (rightToLeft: boolean) => {
+                    const layout = buildPageLayoutMetrics({
+                        pageMetrics: pages,
+                        totalPages: count,
+                        viewMode,
+                        rightToLeft,
+                        scale: 1,
+                        gap: 20,
+                        paddingTop: 20,
+                        paddingBottom: 20,
+                    });
+                    return createPdfViewportGeometryFromLayout(layout!, { width: 1_200, height: 700, paddingInline: 20 }, 1);
+                };
+                const ltr = makeGeometry(false);
+                const rtl = makeGeometry(true);
+                expect(rtl.rows.length).toBe(ltr.rows.length);
+                for (let r = 0; r < ltr.rows.length; r += 1) {
+                    const ltrRow = ltr.rows[r]!;
+                    const rtlRow = rtl.rows[r]!;
+                    expect(rtlRow.rect).toEqual(ltrRow.rect);
+                    if (ltrRow.startPage === ltrRow.endPage) {
+                        expect(rtl.pageRects[ltrRow.startPage - 1]).toEqual(ltr.pageRects[ltrRow.startPage - 1]);
+                    } else {
+                        const ltrFirst = ltr.pageRects[ltrRow.startPage - 1]!;
+                        const ltrSecond = ltr.pageRects[ltrRow.endPage - 1]!;
+                        const rtlFirst = rtl.pageRects[ltrRow.startPage - 1]!;
+                        const rtlSecond = rtl.pageRects[ltrRow.endPage - 1]!;
+                        expect(rtlSecond.left).toBe(ltrFirst.left);
+                        expect(rtlFirst.left).toBe(ltrSecond.left + ltrSecond.width - ltrFirst.width);
+                        expect(rtlFirst.left).toBeGreaterThan(rtlSecond.left);
+                    }
+                }
+            }
+        }
+    });
 });

@@ -50,6 +50,7 @@ export interface IPdfPageLayoutBase {
 export interface IPdfPageLayoutMetrics {
     base: IPdfPageLayoutBase;
     scale: number;
+    rightToLeft?: boolean;
     rowScaleMode?: TPdfLayoutRowScaleMode;
     /** Available row height (`rawHeight - 2 * gutter`) when `rowScaleMode === 'fit-height'`. */
     targetRowHeight?: number;
@@ -229,7 +230,14 @@ export function getLayoutRowWidth(layout: IPdfPageLayoutMetrics, rowIndex: numbe
 export function getLayoutPageLeft(layout: IPdfPageLayoutMetrics, pageIndex: TPageIndex, contentWidth: number, minLeft = 0) {
     const rowIndex = layout.base.pageRowIndices[pageIndex] ?? 0;
     const rowStartPage = layout.base.rowStartPages[rowIndex] ?? pageIndex + 1;
+    const rowEndPage = layout.base.rowEndPages[rowIndex] ?? rowStartPage;
     let left = Math.max(minLeft, (contentWidth - getLayoutRowWidth(layout, rowIndex)) / 2);
+    if (layout.rightToLeft && rowStartPage < rowEndPage) {
+        for (let page = rowEndPage; page > pageIndex + 1; page -= 1) {
+            left += getLayoutPageWidth(layout, requirePageIndex(page - 1, layout.base.totalPages)) + layout.gap;
+        }
+        return left;
+    }
     for (let page = rowStartPage; page < pageIndex + 1; page += 1) {
         left += getLayoutPageWidth(layout, requirePageIndex(page - 1, layout.base.totalPages)) + layout.gap;
     }

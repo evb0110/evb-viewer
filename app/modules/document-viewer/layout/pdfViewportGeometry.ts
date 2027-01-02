@@ -79,13 +79,15 @@ export function createPdfViewportGeometryFromLayout(
             height: 0,
         };
         const last = pageRects[endPage - 1] ?? first;
+        const rowLeft = Math.min(first.left, last.left);
+        const rowRight = Math.max(first.left + first.width, last.left + last.width);
         return {
             startPage,
             endPage,
             rect: {
-                left: first.left,
+                left: rowLeft,
                 top: first.top,
-                width: last.left + last.width - first.left,
+                width: rowRight - rowLeft,
                 height: getLayoutRowHeight(metrics, rowIndex) || first.height,
             },
         };

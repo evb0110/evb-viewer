@@ -50,6 +50,7 @@ interface IUsePdfViewerVirtualizationOptions {
     isActive?: Ref<boolean>;
     bufferPages: ComputedRef<number>;
     viewMode: ComputedRef<TPdfViewMode>;
+    rightToLeft?: ComputedRef<boolean>;
     viewRotation?: ComputedRef<TPdfViewRotation>;
     equalizePageWidths?: ComputedRef<boolean>;
     numPages: Ref<number>;
@@ -118,6 +119,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         performancePolicy,
         bufferPages,
         viewMode,
+        rightToLeft: providedRightToLeft,
         viewRotation: providedViewRotation,
         equalizePageWidths: providedEqualizePageWidths,
         numPages,
@@ -137,6 +139,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         getCommittedPageScale,
         physicalScrollOrigin,
     } = options;
+    const rightToLeft = providedRightToLeft ?? computed(() => false);
     const viewRotation = providedViewRotation ?? computed<TPdfViewRotation>(() => 0);
     const equalizePageWidths = providedEqualizePageWidths ?? computed(() => false);
     const rowScaleMode = providedRowScaleMode ?? computed<TPdfLayoutRowScaleMode>(() => 'uniform');
@@ -178,6 +181,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
             pageMetricsVersion: pageMetricsSnapshot.value.version,
             totalPages: numPages.value,
             viewMode: viewMode.value,
+            ...(rightToLeft.value ? { rightToLeft: true } : {}),
             scale: effectiveScale.value,
             rowScaleMode: isPerRowHeight ? 'fit-height' : 'uniform',
             ...(isPerRowHeight ? { targetRowHeight: targetRowHeight.value } : {}),

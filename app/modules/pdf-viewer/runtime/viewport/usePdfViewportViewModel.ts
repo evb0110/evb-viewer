@@ -30,6 +30,7 @@ interface IUsePdfViewportViewModelOptions {
     viewerContainer: Ref<HTMLElement | null>;
     bufferPages: ComputedRef<number>;
     viewMode: ComputedRef<TPdfViewMode>;
+    rightToLeft?: ComputedRef<boolean>;
     viewRotation?: ComputedRef<TPdfViewRotation>;
     equalizePageWidths?: ComputedRef<boolean>;
     numPages: Ref<number>;
@@ -69,6 +70,7 @@ interface IUsePdfViewportViewModelOptions {
 }
 
 export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions) => {
+    const rightToLeft = options.rightToLeft ?? computed(() => false);
     const viewRotation = options.viewRotation ?? computed<TPdfViewRotation>(() => 0);
     const equalizePageWidths = options.equalizePageWidths ?? computed(() => false);
     const fitWidthHorizontalScrollLocked = ref(false);
@@ -183,6 +185,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         isActive: options.isActive,
         bufferPages: options.bufferPages,
         viewMode: options.viewMode,
+        rightToLeft,
         viewRotation,
         equalizePageWidths,
         numPages: options.numPages,
@@ -435,6 +438,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         'pdfViewer--mode-single': options.viewMode.value === 'single',
         'pdfViewer--mode-facing': options.viewMode.value === 'facing',
         'pdfViewer--mode-facing-first-single': options.viewMode.value === 'facing-first-single',
+        'pdfViewer--rtl-spreads': rightToLeft.value,
         'pdfViewer--fit-width': options.classState.zoomMode.value === 'fit-width',
         'pdfViewer--fit-width-page-fits': fitWidthHorizontalScrollLocked.value,
         'pdfViewer--fit-height': options.classState.fitMode.value === 'height',

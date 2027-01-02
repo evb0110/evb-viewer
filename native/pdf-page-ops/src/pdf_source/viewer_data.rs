@@ -90,7 +90,17 @@ pub fn evb_read_viewer_data<S: ByteSource>(
             let response = dpi::source_dpi(session, page_number)?;
             serialize_viewer_data_response(&response)
         }
-        EvbQuery::Document => session.execute_reader_query(ReaderQuery::Document, None),
+        EvbQuery::Document => {
+            let raw = session.execute_reader_query(ReaderQuery::Document, None)?;
+            if document_reads_right_to_left(session) {
+                let mut reply: Value = serde_json::from_slice(&raw)?;
+                if let Some(obj) = reply.as_object_mut() {
+                    obj.insert("rightToLeft".into(), Value::Bool(true));
+                    return session.serialize_viewer_data(&reply);
+                }
+            }
+            Ok(raw)
+        }
         EvbQuery::Page { page_number } => {
             session.execute_reader_query(ReaderQuery::Page { page_number }, None)
         }
@@ -258,6 +268,18 @@ fn glyphless_program<S: ByteSource + ?Sized>(
         return Some(is_font(&decoded));
     }
     Some(is_font(&bytes))
+}
+
+fn document_reads_right_to_left<S: ByteSource>(session: &mut ViewerSourceSession<S>) -> bool {
+    let (source, len, indexes) = session.active_backing();
+    let Ok((reader, index, streams)) = indexes.reader(&source, len, ReadPolicy::Display) else {
+        return false;
+    };
+    let mut target = TargetedLoader::sharing_object_streams(&reader, index, streams);
+    if target.viewer_root().is_err() || super::load_reading_direction(&mut target).is_err() {
+        return false;
+    }
+    crate::conformance::catalog_reads_right_to_left(&target.document)
 }
 
 /// Reads compact `/PageLabels` ranges sparsely before any dense expansion.
@@ -661,5 +683,42 @@ mod tests {
             plain, witnessed,
             "identification must not change the text or any other style metric"
         );
+    }
+
+    #[test]
+    fn document_query_reports_right_to_left_only_for_r2l_viewer_preference() {
+        let build = |direction: Option<&str>| {
+            let mut doc = Document::with_version("1.7");
+            let pages = doc.new_object_id();
+            let page = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            });
+            doc.objects.insert(
+                pages,
+                dictionary! {"Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()]}.into(),
+            );
+            let mut catalog = dictionary! {"Type" => "Catalog", "Pages" => pages};
+            if let Some(dir) = direction {
+                let prefs = doc
+                    .add_object(dictionary! {"Direction" => Object::Name(dir.as_bytes().to_vec())});
+                catalog.set("ViewerPreferences", prefs);
+            }
+            let root = doc.add_object(catalog);
+            doc.trailer.set("Root", root);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).expect("save reading direction pdf");
+            bytes
+        };
+
+        let r2l = query_json(&build(Some("R2L")), r#"{"kind":"document"}"#);
+        assert_eq!(r2l.get("rightToLeft"), Some(&Value::Bool(true)));
+
+        let l2r = query_json(&build(Some("L2R")), r#"{"kind":"document"}"#);
+        assert_eq!(l2r.get("rightToLeft"), None);
+
+        let default = query_json(&build(None), r#"{"kind":"document"}"#);
+        assert_eq!(default.get("rightToLeft"), None);
     }
 }

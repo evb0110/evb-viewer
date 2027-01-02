@@ -174,6 +174,7 @@ export function createPdfEngineDocument({ info, controller, read, readTile, onPa
 
     return {
         numPages: info.pageCount,
+        ...(info.rightToLeft ? { rightToLeft: true } : {}),
         get destroyed() {
             return signal.aborted;
         },

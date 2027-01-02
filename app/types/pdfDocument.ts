@@ -12,6 +12,7 @@ import type { IPdfPageViewportRawDims } from '@app/modules/pdf-viewer/engine/pdf
 export interface IPdfDocument {
     readonly destroyed?: boolean;
     readonly numPages: number;
+    readonly rightToLeft?: boolean;
     readonly loadingTask: IPdfLoadingTask;
     getPage(pageNumber: number): Promise<IPdfPage>;
     getPageLabels(): Promise<string[] | null>;

@@ -142,7 +142,13 @@ const pageLabelRange = v.strictObject({
 });
 
 export const PDF_VIEWER_DATA_SCHEMA = v.variant('kind', [
-    v.strictObject({ kind: v.literal('document'), pageCount: pageNumber, hasLabels: v.boolean(), hasDestinations: v.boolean() }),
+    v.strictObject({
+        kind: v.literal('document'),
+        pageCount: pageNumber,
+        hasLabels: v.boolean(),
+        hasDestinations: v.boolean(),
+        rightToLeft: v.optional(v.boolean()),
+    }),
     v.strictObject({
         kind: v.literal('page'),
         pageNumber,

@@ -801,6 +801,7 @@ export function buildPageLayoutMetrics(options: {
     pageMetricsVersion?: number;
     totalPages: number;
     viewMode: TPdfViewMode;
+    rightToLeft?: boolean;
     scale: number;
     rowScaleMode?: TPdfLayoutRowScaleMode;
     targetRowHeight?: number | null | undefined;
@@ -836,6 +837,7 @@ export function buildPageLayoutMetrics(options: {
         typeof options.dimensionRoundStep === 'number' && Number.isFinite(options.dimensionRoundStep) && options.dimensionRoundStep > 0
             ? options.dimensionRoundStep
             : undefined;
+    const rtl = options.rightToLeft ? { rightToLeft: true } : {};
     // Fit Height has a separate scale per row and no uniform document zoom.
     if (!usePerRowFitHeight) {
         const spacing = options.scaleRowGap ? { gap, rowGap: scalePdfRowGap(gap, safeScale) } : { gap };
@@ -843,6 +845,7 @@ export function buildPageLayoutMetrics(options: {
             return {
                 base,
                 scale: safeScale,
+                ...rtl,
                 ...spacing,
                 paddingTop,
                 paddingBottom,
@@ -851,6 +854,7 @@ export function buildPageLayoutMetrics(options: {
         return {
             base,
             scale: safeScale,
+            ...rtl,
             dimensionRoundStep,
             perRowHeightPrefix: buildSnappedUniformRowHeightPrefix(base, safeScale, dimensionRoundStep),
             resolveMaxRenderedRowWidth: createMaxRenderedRowWidthResolver({
@@ -871,6 +875,7 @@ export function buildPageLayoutMetrics(options: {
     return {
         base,
         scale: safeScale,
+        ...rtl,
         rowScaleMode: 'fit-height',
         targetRowHeight,
         ...(dimensionRoundStep === undefined ? {} : { dimensionRoundStep }),

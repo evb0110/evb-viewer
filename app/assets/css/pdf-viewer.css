@@ -775,6 +775,10 @@
     min-width: 100%;
 }
 
+.pdfViewer--rtl-spreads .pdf-viewer-page-row {
+    flex-direction: row-reverse;
+}
+
 /* Buffered pages stay mounted for rendering, but their row must also leave
  * flow: an empty flex row still contributes an inter-row gap. */
 .pdf-viewer-page-row--buffered {

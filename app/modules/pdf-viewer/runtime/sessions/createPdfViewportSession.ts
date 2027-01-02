@@ -531,6 +531,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         commitVisibleRange,
     };
     const rowScaleMode = computed<TPdfLayoutRowScaleMode>(() => (scale.isPerRowFitHeight.value ? 'fit-height' : 'uniform'));
+    const rightToLeft = computed(() => options.pdfDocument.value?.rightToLeft === true);
     const viewModel = usePdfViewportViewModel({
         performancePolicy: options.performancePolicy,
         isActive: options.isActive,
@@ -538,6 +539,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         viewerContainer: options.viewerContainer,
         bufferPages: options.bufferPages,
         viewMode: options.viewMode,
+        rightToLeft,
         viewRotation,
         equalizePageWidths,
         numPages,

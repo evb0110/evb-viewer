@@ -133,7 +133,9 @@ fn load_xfa_form_hints<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) ->
 }
 
 /// Loads what `conformance::catalog_reads_right_to_left` reads.
-fn load_reading_direction<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) -> Result<()> {
+pub(super) fn load_reading_direction<S: ByteSource>(
+    target: &mut TargetedLoader<'_, '_, S>,
+) -> Result<()> {
     let Ok(preferences) = target
         .document
         .catalog()?
