@@ -106,7 +106,7 @@ describe('usePageOperations selection normalization', () => {
         vi.mocked(platformApi.pageOps.extract).mockResolvedValueOnce({
             success: true,
             destPath: 'doc://extracted' as TDocumentRef,
-            losses: ['pageOps.signatureRemoved', 'pageOps.attachmentsDamaged'],
+            losses: ['pageOps.rewrittenSignatures', 'pageOps.attachmentsDamaged'],
         });
         expect(await ops.extractPages([1])).toBe(true);
         expect(toastState.value).toHaveLength(1);

@@ -1,6 +1,6 @@
 import type { FileOperation } from '@contracts/engine.generated';
 import {
-    PAGE_OPS_FORM_ACTION_KEYS,
+    readDocumentLossKeys,
     type IPageIdentityDelta,
     type IPageOpsMutationOptions,
     type TPageIdentityDeltaPage,
@@ -64,27 +64,6 @@ const PAGE_STRUCTURE_OP = {
     insert: 'insertPages',
     merge: 'mergePages',
 } as const satisfies Record<TPageStructureEdit['kind'], FileOperation>;
-
-const PAGE_STRUCTURE_LOSSES_SCHEMA = v.object({
-    damagedAttachments: v.optional(v.array(v.number())),
-    disabledActions: v.optional(v.array(v.object({ action: v.string() }))),
-});
-const PAGE_OPS_LOSS_KEY_MAP = new Map<string, TPageOpsLossKey>(Object.entries(PAGE_OPS_FORM_ACTION_KEYS));
-
-function readPageStructureLosses(data: unknown): readonly TPageOpsLossKey[] | undefined {
-    const parsed = v.safeParse(PAGE_STRUCTURE_LOSSES_SCHEMA, data);
-    if (!parsed.success) {
-        return undefined;
-    }
-    const keys = new Set<TPageOpsLossKey>(parsed.output.damagedAttachments?.length ? ['pageOps.attachmentsDamaged'] : []);
-    for (const { action } of parsed.output.disabledActions ?? []) {
-        const key = PAGE_OPS_LOSS_KEY_MAP.get(action);
-        if (key) {
-            keys.add(key);
-        }
-    }
-    return keys.size > 0 ? [...keys] : undefined;
-}
 
 interface ISaveBytesResult {
     canceled: boolean;
@@ -244,7 +223,7 @@ async function runPageStructure(edit: TPageStructureEdit, sources: Blob[], outpu
         },
     );
     const data = output === null && result.output ? await blobToUint8Array(result.output) : undefined;
-    const losses = readPageStructureLosses(result.report.data);
+    const losses = readDocumentLossKeys(result.report.data, { newFile: edit.kind === 'extract' });
     return {
         pageCount: result.report.pageCount,
         ...(data ? { data } : {}),

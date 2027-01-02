@@ -528,10 +528,7 @@ export const usePageOperations = (deps: {
                 }
                 await options.onSuccess?.(result);
                 if ('losses' in committed && committed.losses?.length) {
-                    const extract = options.operationName === 'extractPages';
-                    const [title = '', ...rest] = committed.losses.map((k) =>
-                        t(extract && k === 'pageOps.signatureRemoved' ? 'pageOps.rewrittenSignatures' : k),
-                    );
+                    const [title = '', ...rest] = committed.losses.map((key) => t(key));
                     presentNoticeToast({ id: `page-ops-losses:${path}`, tone: 'warning', title, description: rest.join(' ') });
                 }
 

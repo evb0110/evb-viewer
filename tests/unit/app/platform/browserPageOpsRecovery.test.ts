@@ -208,9 +208,11 @@ it('surfaces page-structure disabledActions and damagedAttachments as losses on 
         repairWorkingCopy: async () => false,
     });
 
-    const expectedLosses = ['pageOps.attachmentsDamaged', 'pageOps.signatureRemoved', 'pageOps.scriptDisabled'];
     const extracted = await api.extract(ref, [1]);
-    expect(extracted).toMatchObject({ success: true, losses: expectedLosses });
+    expect(extracted).toMatchObject({
+        success: true,
+        losses: ['pageOps.attachmentsDamaged', 'pageOps.rewrittenSignatures', 'pageOps.scriptDisabled'],
+    });
     const extractedPath = extracted.destPath;
     if (extractedPath) {
         onTestFinished(() => store.release(extractedPath));
@@ -218,5 +220,9 @@ it('surfaces page-structure disabledActions and damagedAttachments as losses on 
 
     const before = await store.getDocumentRevision(ref);
     const deleted = await api.delete(ref, [1], 2, { expectedDocumentRevisionToken: before.token });
-    expect(deleted).toMatchObject({ success: true, pageCount: 1, losses: expectedLosses });
+    expect(deleted).toMatchObject({
+        success: true,
+        pageCount: 1,
+        losses: ['pageOps.attachmentsDamaged', 'pageOps.signatureRemoved', 'pageOps.scriptDisabled'],
+    });
 });
