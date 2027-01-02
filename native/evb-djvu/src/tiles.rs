@@ -40,6 +40,7 @@ struct Covering {
 
 pub struct TileCache {
     budget: usize,
+    page_limit: usize,
     /// Least recently used first. `None` records a page without the layer.
     entries: Vec<(TileKey, Option<Arc<Raster>>)>,
     decodes: u64,
@@ -52,11 +53,19 @@ impl TileCache {
     pub fn new(budget: usize) -> Self {
         Self {
             budget,
+            page_limit: budget,
             entries: Vec::new(),
             decodes: 0,
             #[cfg(test)]
             peak_reserved: 0,
         }
+    }
+
+    /// Allows one active page up to `bytes` to be retained alone (after
+    /// evicting earlier pages) so scrolling a large page shares one decode.
+    pub fn with_page_limit(mut self, bytes: usize) -> Self {
+        self.page_limit = bytes.max(self.budget);
+        self
     }
 
     #[cfg(test)]
@@ -246,7 +255,7 @@ impl TileCache {
             && key.height >= h
             && current_num_threads() >= 4
             && has_windows(page, key.mode);
-        let retain = bytes <= self.budget && !enlarged;
+        let retain = bytes <= self.page_limit && !enlarged;
         let options = RenderOptions {
             mode: key.mode,
             pixel_format: if retain || !as_shown {
@@ -261,9 +270,10 @@ impl TileCache {
         if retain {
             // Make room before allocating the new conversion whenever old
             // pictures and the new one would exceed the budget together, so
-            // peak reserved memory never doubles past `self.budget`. If both
-            // fit, existing pictures stay cached through a cancellation.
-            let limit = self.budget - bytes;
+            // peak reserved memory never doubles past `self.budget` (or keeps
+            // only this page alone when it is between `budget` and `page_limit`).
+            // If both fit, existing pictures stay cached through a cancellation.
+            let limit = self.budget.saturating_sub(bytes);
             while self.retained_bytes() > limit && !self.entries.is_empty() {
                 self.entries.remove(0);
             }
@@ -813,5 +823,94 @@ mod tests {
             want1, want2,
             "page 2 must render its own glyphs from the shared Djbz dictionary"
         );
+    }
+
+    #[test]
+    fn page_limit_retains_one_oversized_page_after_evicting_prior_pages() {
+        let bytes = fixture("photo-art.djvu");
+        let mut doc = Document::open(&bytes).unwrap();
+        let page = doc.page(1, |_| unreachable!()).unwrap();
+        let small = TileKey {
+            page: 1,
+            mode: Mode::Color,
+            width: 32,
+            height: 24,
+        };
+        let large = TileKey {
+            page: 1,
+            mode: Mode::Color,
+            width: 120,
+            height: 90,
+        };
+        let small_bytes = small.width * small.height * 3;
+        let large_bytes = large.width * large.height * 3;
+        let budget = large_bytes / 2;
+        assert!(small_bytes <= budget && large_bytes > budget);
+
+        let mut cache = TileCache::new(budget).with_page_limit(large_bytes);
+        cache
+            .tile(
+                small,
+                0,
+                Rectangle {
+                    x: 0,
+                    y: 0,
+                    width: 16,
+                    height: 16,
+                },
+                || Ok(page),
+            )
+            .unwrap();
+        assert_eq!(cache.retained_bytes(), small_bytes);
+
+        let first = cache
+            .tile(
+                large,
+                0,
+                Rectangle {
+                    x: 0,
+                    y: 0,
+                    width: 60,
+                    height: 45,
+                },
+                || Ok(page),
+            )
+            .unwrap();
+        assert_eq!(cache.decodes(), 2);
+        assert_eq!(cache.retained_bytes(), large_bytes);
+        assert_eq!(cache.peak_reserved_bytes(), large_bytes);
+
+        // Second tile of the same oversized page reuses the retained conversion.
+        let second = cache
+            .tile(
+                large,
+                0,
+                Rectangle {
+                    x: 60,
+                    y: 45,
+                    width: 60,
+                    height: 45,
+                },
+                || Ok(page),
+            )
+            .unwrap();
+        assert!(first.present && second.present);
+        assert_eq!(cache.decodes(), 2);
+
+        // A later page evicts the oversized page so multi-page retention stays within budget.
+        cache
+            .tile(
+                small,
+                0,
+                Rectangle {
+                    x: 0,
+                    y: 0,
+                    width: 16,
+                    height: 16,
+                },
+                || Ok(page),
+            )
+            .unwrap();
+        assert_eq!(cache.retained_bytes(), small_bytes);
     }
 }
