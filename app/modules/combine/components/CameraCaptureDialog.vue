@@ -1,12 +1,12 @@
 <template>
     <AppModal
         :open="visible"
-        :title="t('combinePdf.scanPages')"
+        :title="confirmDiscard ? t('tabs.unsavedChanges') : t('combinePdf.scanPages')"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
         :dismissible="!queueMutationLocked"
         :close="!queueMutationLocked"
-        @update:open="if (!$event && !queueMutationLocked) emit('close');"
+        @update:open="if (!$event) requestClose();"
     >
         <template
             v-if="isCompactViewport && !queueMutationLocked"
@@ -39,7 +39,7 @@
                     >{{ t('combinePdf.cameraUnavailable') }}</p
                 >
                 <div
-                    v-if="!queueMutationLocked"
+                    v-if="!queueMutationLocked && !confirmDiscard"
                     class="camera-actions"
                 >
                     <AppButton
@@ -94,7 +94,7 @@
                             color="neutral"
                             variant="ghost"
                             icon="i-ph-x"
-                            :disabled="queueMutationLocked"
+                            :disabled="queueMutationLocked || confirmDiscard"
                             :aria-label="t('combinePdf.removeFile') + ' ' + (index + 1)"
                             @click="removePage(page.id)"
                         />
@@ -124,11 +124,11 @@
         </template>
         <template #footer>
             <AppButton
-                v-if="phase === 'combining'"
+                v-if="confirmDiscard || phase === 'combining'"
                 color="neutral"
                 variant="outline"
                 :label="t('common.cancel')"
-                @click="cancel"
+                @click="confirmDiscard ? (confirmDiscard = false) : cancel()"
             />
             <AppButton
                 v-if="pendingCombinedResult && !isCombining"
@@ -139,13 +139,14 @@
                 @click="savePendingAs"
             />
             <AppButton
-                v-if="pendingCombinedResult && !isCombining"
+                v-if="confirmDiscard || (pendingCombinedResult && !isCombining)"
                 color="neutral"
                 variant="ghost"
                 :label="t('combinePdf.discardPending')"
-                @click="discardPendingResult"
+                @click="confirmDiscard ? emit('close') : discardPendingResult()"
             />
             <AppButton
+                v-if="!confirmDiscard"
                 data-camera-preview
                 :disabled="!files.length || busy"
                 :loading="isCombining"
@@ -171,6 +172,7 @@ const { isCompactViewport } = useCompactViewport();
 const input = useTemplateRef<HTMLInputElement>('input');
 const files = shallowRef<Array<{ id: string; file: File; name: string; url: string }>>([]);
 const invalid = ref(false);
+const confirmDiscard = ref(false);
 const { canUseCamera, busy, failed, stream, hasTorch, torch, start, capture, stop, toggleTorch } = useDocumentCamera(
     toRef(props, 'visible'),
     addPage,
@@ -193,10 +195,17 @@ const {
     translate: t,
 });
 watch(queueMutationLocked, (running) => emit('running-change', running), { flush: 'sync' });
-useBackDismissal(
-    () => props.visible && isCompactViewport.value && !queueMutationLocked.value,
-    () => emit('close'),
-);
+useBackDismissal(() => props.visible && isCompactViewport.value && !queueMutationLocked.value, requestClose);
+
+function requestClose() {
+    if (!queueMutationLocked.value) {
+        if (files.value.length) {
+            confirmDiscard.value = !confirmDiscard.value;
+        } else {
+            emit('close');
+        }
+    }
+}
 
 function chooseFile() {
     stop();

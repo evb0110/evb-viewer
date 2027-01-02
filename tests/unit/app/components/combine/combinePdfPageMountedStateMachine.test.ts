@@ -726,10 +726,7 @@ describe('mounted Combine PDF page state machine', () => {
         }
     });
 
-    it('shows progress, locks dismissal and Back, and offers Save As in CameraCaptureDialog when opening fails', async () => {
-        const combineGate = deferred<TOpenFileResult>();
-        mocks.combinePdfFiles.mockReturnValueOnce(combineGate.promise);
-        mocks.savePdfAs.mockResolvedValueOnce('/tmp/rescued-scan.pdf');
+    function mountCamera() {
         const closeEvents: number[] = [];
         const runningStates: boolean[] = [];
         const host = document.createElement('div');
@@ -776,7 +773,7 @@ describe('mounted Combine PDF page state machine', () => {
             }),
         );
         app.mount(host);
-        try {
+        const addPhoto = async () => {
             const fileInput = host.querySelector('[data-camera-input]') as HTMLInputElement;
             Object.defineProperty(fileInput, 'files', {
                 value: [new File([new Uint8Array([1, 2, 3])], 'page.png', { type: 'image/png' })],
@@ -784,6 +781,42 @@ describe('mounted Combine PDF page state machine', () => {
             });
             fileInput.dispatchEvent(new Event('change'));
             await flushUpdates();
+        };
+        return { app, host, closeEvents, runningStates, addPhoto };
+    }
+
+    it('keeps the camera tray on Back or Close until the reader chooses discard', async () => {
+        const compact = vi.spyOn(window, 'matchMedia').mockReturnValue(window.matchMedia('all'));
+        const { app, host, closeEvents, addPhoto } = mountCamera();
+        try {
+            await addPhoto();
+            const back = new Event('evb:back', { cancelable: true });
+            window.dispatchEvent(back);
+            await flushUpdates();
+            expect(back.defaultPrevented).toBe(true);
+            expect(closeEvents).toHaveLength(0);
+            (host.querySelector('button[data-label="common.cancel"]') as HTMLButtonElement).click();
+            await flushUpdates();
+            expect(host.querySelector('[data-camera-page]')).not.toBeNull();
+            (host.querySelector('[data-modal-dismiss]') as HTMLButtonElement).click();
+            await flushUpdates();
+            expect(closeEvents).toHaveLength(0);
+            (host.querySelector('button[data-label="combinePdf.discardPending"]') as HTMLButtonElement).click();
+            expect(closeEvents).toHaveLength(1);
+        } finally {
+            app.unmount();
+            host.remove();
+            compact.mockRestore();
+        }
+    });
+
+    it('shows progress, locks dismissal and Back, and offers Save As in CameraCaptureDialog when opening fails', async () => {
+        const combineGate = deferred<TOpenFileResult>();
+        mocks.combinePdfFiles.mockReturnValueOnce(combineGate.promise);
+        mocks.savePdfAs.mockResolvedValueOnce('/tmp/rescued-scan.pdf');
+        const { app, host, closeEvents, runningStates, addPhoto } = mountCamera();
+        try {
+            await addPhoto();
             (host.querySelector('[data-camera-preview]') as HTMLButtonElement).click();
             await flushUpdates();
             expect(host.querySelector('[data-combine-phase="combining"]')).not.toBeNull();
