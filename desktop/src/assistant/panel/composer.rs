@@ -1668,13 +1668,11 @@ pub(super) fn render_lightbox(
                     cx.stop_propagation();
                 }
                 "tab" if !m.control && !m.platform && !m.alt && !m.function => {
-                    let next = match trap_handles.iter().position(|h| h.is_focused(window)) {
-                        Some(pos) if m.shift => (pos + trap_handles.len() - 1) % trap_handles.len(),
-                        Some(pos) => (pos + 1) % trap_handles.len(),
-                        None if m.shift => trap_handles.len() - 1,
-                        None => 0,
-                    };
-                    window.focus(&trap_handles[next], cx);
+                    let at = trap_handles.iter().position(|h| h.is_focused(window));
+                    let by = if m.shift { -1 } else { 1 };
+                    if let Some(next) = evb_ui::step(at, trap_handles.len(), by) {
+                        window.focus(&trap_handles[next], cx);
+                    }
                     cx.stop_propagation();
                 }
                 _ => {}

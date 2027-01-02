@@ -123,8 +123,14 @@ pub(super) struct DocEntry {
 impl DocEntry {
     fn show_status(&self) -> bool {
         self.is_silent()
-            || matches!(self.state, DocState::Opening | DocState::Failed(_))
-                && self.results.is_empty()
+            || self.results.is_empty()
+                && (matches!(self.state, DocState::Opening | DocState::Failed(_))
+                    || self.state == DocState::Done
+                        && matches!(self.source, Some(search::Source::Pdf { .. }))
+                        && self
+                            .coverage
+                            .as_ref()
+                            .is_some_and(|c| c.wordless && c.fully_searched()))
     }
 
     /// Its search goes on, but keeps no other document waiting.
@@ -2243,32 +2249,14 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let (scale, strings) = (Look::of(cx).scale(window), active.strings.clone());
-        let empty = |voice, icon, title: &str, description: String| {
-            Some(
-                div()
-                    .id("search-status")
-                    .message(voice, format!("{title}. {description}"))
-                    .debug_selector(|| "search-status".into())
-                    .flex_1()
-                    .min_h_0()
-                    .child(results::empty_state(
-                        icon,
-                        title,
-                        description,
-                        theme,
-                        scale,
-                        column,
-                    ))
-                    .map(crate::ui::scroll_y)
-                    .into_any_element(),
-            )
-        };
+        let empty = results::empty_panel(theme, scale, column);
         let Some(all_entity) = AllSearch::try_entity(cx) else {
             return empty(
                 Voice::Quiet,
                 "ph:magnifying-glass",
                 strings.text("searchResults.enterSearchTerm"),
                 strings.text("searchResults.enterSearchAllHint").to_owned(),
+                None,
             );
         };
         let (
@@ -2307,6 +2295,7 @@ impl Viewer {
                 "ph:magnifying-glass",
                 strings.text("searchResults.enterSearchTerm"),
                 strings.text("searchResults.enterSearchAllHint").to_owned(),
+                None,
             );
         }
         if !searching && let Some(error) = error {
@@ -2315,14 +2304,30 @@ impl Viewer {
                 "ph:warning",
                 strings.text("searchResults.error"),
                 error,
+                None,
             );
         }
         if !searching && !cancelled && total_hits == 0 && !any_errors && !any_incomplete {
+            let active = self.doc_key(cx).and_then(|key| {
+                all_entity
+                    .read(cx)
+                    .entries
+                    .iter()
+                    .find(|entry| entry.key == key && entry.state == DocState::Done)
+            });
+            let mut hint = strings.text("searchResults.noResultsHint").to_owned();
+            let offer = active.and_then(|entry| {
+                let button = self.recognize_text_button(entry.coverage.as_ref(), window, cx)?;
+                let title = &entry.title;
+                hint.push_str(&format!("\n\u{2068}{title}\u{2069}"));
+                Some(button)
+            });
             return empty(
                 Voice::Status,
                 "ph:magnifying-glass",
                 strings.text("searchResults.noResults"),
-                strings.text("searchResults.noResultsHint").to_owned(),
+                hint,
+                offer,
             );
         }
 
@@ -2442,7 +2447,14 @@ impl Viewer {
                 })
                 .child(progress)
                 .when(has_rows, |panel| {
-                    panel.child(self.all_result_rows(&all_entity, ring, &strings, theme, scale, cx))
+                    panel.child(self.all_result_rows(
+                        &all_entity,
+                        ring,
+                        &strings,
+                        theme,
+                        window,
+                        cx,
+                    ))
                 })
                 .into_any_element(),
         )
@@ -2455,9 +2467,10 @@ impl Viewer {
         ring: bool,
         strings: &Strings,
         theme: Theme,
-        scale: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let scale = Look::of(cx).scale(window);
         let Some(sidebar) = self.tab.sidebar.as_ref() else {
             return div().into_any_element();
         };
@@ -2489,7 +2502,7 @@ impl Viewer {
                         all_entity, doc_idx, hit_idx, ring, strings, theme, scale, cx,
                     ),
                     AllRow::DocError { doc_idx } => {
-                        self.all_error_row(all_entity, doc_idx, theme, scale, cx)
+                        self.all_error_row(all_entity, doc_idx, theme, scale, window, cx)
                     }
                 };
                 results::slot(&list, at, scale)
@@ -2665,10 +2678,19 @@ impl Viewer {
         doc_idx: usize,
         theme: Theme,
         scale: f32,
-        cx: &App,
+        window: &Window,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let state = all_entity.read(cx);
         let entry = &state.entries[doc_idx];
+        let offer = if !state.cancelled
+            && entry.state == DocState::Done
+            && self.doc_key(cx) == Some(entry.key)
+        {
+            self.recognize_text_button(entry.coverage.as_ref(), window, cx)
+        } else {
+            None
+        };
         let title = entry.title.clone();
         let strings = &cx.global::<Settings>().active.strings;
         let is_silent = entry.is_silent();
@@ -2678,6 +2700,7 @@ impl Viewer {
                 .replace("{fileName}", &format!("\u{2068}{title}\u{2069}")),
             DocState::Failed(msg) => msg.clone(),
             DocState::Opening => strings.text("emptyState.openingDocument").to_owned(),
+            DocState::Done => strings.text("searchResults.noTextHint").to_owned(),
             _ => String::new(),
         };
         div()
@@ -2685,7 +2708,9 @@ impl Viewer {
             .debug_selector(move || format!("search-all-doc-error-{doc_idx}"))
             .role(Role::ListItem)
             .aria_label(format!("{title}: {error}"))
-            .when(is_silent, |row| row.app_tooltip(error.clone(), ""))
+            .when(is_silent || entry.state == DocState::Done, |row| {
+                row.app_tooltip(error.clone(), "")
+            })
             .size_full()
             .flex()
             .items_start()
@@ -2694,7 +2719,7 @@ impl Viewer {
             .py(px(tokens::SPACE_2XL * scale))
             .child(
                 svg()
-                    .path(if is_silent || entry.state == DocState::Opening {
+                    .path(if !matches!(entry.state, DocState::Failed(_)) {
                         "ph:magnifying-glass"
                     } else {
                         "ph:warning"
@@ -2729,6 +2754,7 @@ impl Viewer {
                             .child(error),
                     ),
             )
+            .children(offer.map(crate::ui::Button::small))
             .into_any_element()
     }
 }
@@ -3148,6 +3174,19 @@ mod tests {
         let (_, fitted) = all_rows(&entries);
         let spare = hit_height(&[], 0) - hit_height(&[1], 0);
         assert!(spare > 0. && (total - fitted - spare).abs() < 0.01);
+        entries[0].coverage = Some(search::Coverage {
+            pages_scanned: 2,
+            page_count: 2,
+            wordless: true,
+            ..Default::default()
+        });
+        assert!(
+            all_rows(&entries)
+                .0
+                .iter()
+                .any(|(row, _)| *row == AllRow::DocError { doc_idx: 0 }),
+            "a textless scan is still named when other books have matches"
+        );
         // End must skip trailing documents without matches, including failed ones.
         entries.rotate_left(2);
         assert_eq!(nav_end(&entries), Some(NavPos::Hit(0, 1)));
@@ -3806,16 +3845,27 @@ mod tests {
         use crate::jobs::files::testing::Guard;
         use std::time::{Duration, Instant};
         cx.executor().allow_parking();
-        let dir = tempfile::tempdir().unwrap();
-        let share = dir.path().join("share");
+        // Use folder lanes on every platform. Absolute Windows temp paths all
+        // name the same drive, so a silent share would also hold the local file.
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let local = std::path::Path::new(dir.path().file_name().unwrap());
+        let share = local.join("share");
         std::fs::create_dir(&share).unwrap();
+        assert!(reach::same_drive(
+            &share.join("a.pdf"),
+            &share.join("b.pdf")
+        ));
+        assert!(!reach::same_drive(
+            &share.join("a.pdf"),
+            &local.join("c.pdf")
+        ));
         let (docs, requests) = cx.update(|cx| {
             let options = test_session(cx);
             let (mut docs, mut seeds, mut requests) = (Vec::new(), Vec::new(), Vec::new());
             for (folder, name) in [
                 (share.as_path(), "a.pdf"),
                 (share.as_path(), "b.pdf"),
-                (dir.path(), "c.pdf"),
+                (local, "c.pdf"),
             ] {
                 let (doc, seed, request) = make_pdf_seed(folder, name, 3, cx);
                 docs.push(doc);

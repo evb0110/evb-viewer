@@ -676,51 +676,23 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
 
     fn step_row(&mut self, delta: isize, cx: &mut Context<Self>) {
         let groups = self.row_groups();
-        if groups.is_empty() {
-            return;
-        }
-        let next_group = match self
+        let at = self
             .highlighted
-            .and_then(|cur| groups.iter().position(|group| group.contains(&cur)))
-        {
-            Some(pos) => {
-                let len = groups.len() as isize;
-                &groups[((pos as isize + delta).rem_euclid(len)) as usize]
-            }
-            None => {
-                if delta >= 0 {
-                    &groups[0]
-                } else {
-                    groups.last().unwrap()
-                }
-            }
-        };
-        let next = self.preferred_in_group(next_group);
-        self.set_highlighted(next, cx);
+            .and_then(|cur| groups.iter().position(|group| group.contains(&cur)));
+        if let Some(next) = evb_ui::step(at, groups.len(), delta) {
+            let next = self.preferred_in_group(&groups[next]);
+            self.set_highlighted(next, cx);
+        }
     }
 
     fn step_linear(&mut self, delta: isize, cx: &mut Context<Self>) {
         let stops: Vec<RichFocus> = self.row_groups().into_iter().flatten().collect();
-        if stops.is_empty() {
-            return;
-        }
-        let next = match self
+        let at = self
             .highlighted
-            .and_then(|cur| stops.iter().position(|&s| s == cur))
-        {
-            Some(pos) => {
-                let len = stops.len() as isize;
-                stops[((pos as isize + delta).rem_euclid(len)) as usize]
-            }
-            None => {
-                if delta >= 0 {
-                    stops[0]
-                } else {
-                    *stops.last().unwrap()
-                }
-            }
-        };
-        self.set_highlighted(next, cx);
+            .and_then(|cur| stops.iter().position(|&s| s == cur));
+        if let Some(next) = evb_ui::step(at, stops.len(), delta) {
+            self.set_highlighted(stops[next], cx);
+        }
     }
 
     fn step_horizontal(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
@@ -731,13 +703,11 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         let Some(group) = groups.into_iter().find(|g| g.len() > 1 && g.contains(&cur)) else {
             return false;
         };
-        if let Some(pos) = group.iter().position(|&s| s == cur) {
-            let len = group.len() as isize;
-            let next = group[((pos as isize + delta).rem_euclid(len)) as usize];
-            self.set_highlighted(next, cx);
-            return true;
+        let at = group.iter().position(|&s| s == cur);
+        if let Some(next) = evb_ui::step(at, group.len(), delta) {
+            self.set_highlighted(group[next], cx);
         }
-        false
+        true
     }
 
     fn activate_focus(&mut self, focus: RichFocus, window: &mut Window, cx: &mut Context<Self>) {

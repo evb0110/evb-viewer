@@ -20,7 +20,7 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global};
 use std::{
     path::PathBuf,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,7 +277,6 @@ struct Owner {
     /// What the automatic restart waits for now, as the notice says it.
     waits_for: Option<&'static str>,
     attempted: Option<ReleaseTag>,
-    background: bool,
     source: Source,
     check_origin: Origin,
     check_result: Option<gpui::Task<()>>,
@@ -380,8 +379,9 @@ impl Owner {
             )
     }
 
-    fn automatic_restart(&self) -> Option<bool> {
-        (self.check_origin == Origin::Auto).then_some(self.background)
+    /// Nobody asked for the restart under way.
+    fn automatic_restart(&self) -> bool {
+        self.check_origin == Origin::Auto
     }
 
     fn idle_seconds(&self) -> Option<f64> {
@@ -716,7 +716,6 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         notice: Notice::Off,
         waiting: None,
         waits_for: None,
-        background: false,
         attempted: updates
             .startup_report()
             .and_then(|r| r.legacy.as_ref())
@@ -1664,10 +1663,9 @@ fn handle_event(
                 && ReleaseTag::parse_version(&version) > owner.attempted
             {
                 owner.notice = Notice::Off;
-                let mut used = cx.background_executor().now();
                 let wait = cx.spawn(async move |cx| {
                     loop {
-                        let asked = cx.update(|cx| restart_when_quiet(&mut used, cx));
+                        let asked = cx.update(restart_when_quiet);
                         // A restart that could not keep everything is not tried each second.
                         let pause = Duration::from_secs(if asked { 60 } else { 1 });
                         cx.background_executor().timer(pause).await;
@@ -2175,22 +2173,16 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
 }
 
 /// Restarts for a ready update at the first quiet moment in which nothing would be lost, and until
-/// then says what it waits for. `used`: when the reader last did something in this app. Returns
-/// whether it asked for the restart.
-fn restart_when_quiet(used: &mut Instant, cx: &mut App) -> bool {
-    const QUIET_SECONDS: f64 = 3.;
-    const BREAK: Duration = Duration::from_secs(600);
+/// then says what it waits for. Returns whether it asked for the restart.
+fn restart_when_quiet(cx: &mut App) -> bool {
+    const QUIET: Duration = Duration::from_secs(3);
     let owner = cx.global::<Owner>();
     if owner.health != LaunchHealth::Page || !Command::Install.enabled(cx) {
         return false;
     }
-    let quiet = owner.idle_seconds().is_some_and(|s| s >= QUIET_SECONDS);
-    let background = session::in_background(cx);
-    let now = cx.background_executor().now();
-    if !quiet && !background {
-        *used = now;
-    }
-    let waits_for = session::restart_waits_for(now - *used < BREAK, cx);
+    let idle = owner.idle_seconds().unwrap_or_default().max(0.);
+    let idle = Duration::try_from_secs_f64(idle).unwrap_or_default();
+    let waits_for = session::restart_waits_for(idle, cx);
     let owner = cx.global_mut::<Owner>();
     if owner.waits_for != waits_for {
         owner.waits_for = waits_for;
@@ -2199,12 +2191,10 @@ fn restart_when_quiet(used: &mut Instant, cx: &mut App) -> bool {
         }
         cx.refresh_windows();
     }
-    let restart = waits_for.is_none() && quiet && workspace_settled(cx);
+    let restart = waits_for.is_none() && idle >= QUIET && workspace_settled(cx);
     if restart {
         perform(Command::Install, cx);
-        let owner = cx.global_mut::<Owner>();
-        owner.check_origin = Origin::Auto;
-        owner.background = background;
+        cx.global_mut::<Owner>().check_origin = Origin::Auto;
     }
     restart
 }
@@ -2259,7 +2249,7 @@ fn finish_preservation(
         InstallStep::Stale => return,
         InstallStep::Held => {
             session::clear_update_restart(cx);
-            if automatic.is_none() {
+            if !automatic {
                 session::present_restart_held(cx);
             } else {
                 let owner = cx.global_mut::<Owner>();
@@ -2311,6 +2301,14 @@ fn format_failure_log_line(origin: Origin, failure: &LastError) -> String {
     )
 }
 
+/// Whether the new version starts behind the app in front. Asked at the last moment, because the
+/// reader can still come back during the checks before it.
+fn starts_behind(cx: &mut App) -> bool {
+    cx.try_global::<Owner>()
+        .is_some_and(Owner::automatic_restart)
+        && session::in_background(cx)
+}
+
 /// Whether the result is shown depends on who wants it when it arrives.
 fn run(job: Job, cx: &mut App) {
     let (request, ready) = futures::channel::oneshot::channel();
@@ -2322,11 +2320,12 @@ fn run(job: Job, cx: &mut App) {
     cx.spawn(async move |cx| {
         if let Ok(decision) = ready.await {
             cx.update(|cx| {
+                let background = starts_behind(cx);
                 if let Some(updates) = cx
                     .try_global::<Owner>()
                     .and_then(|owner| owner.source.live())
                 {
-                    updates.authorize(decision);
+                    updates.authorize(decision, background);
                 }
             });
         }
@@ -2448,7 +2447,6 @@ pub(crate) mod test_support {
             notice: Notice::Off,
             waiting: None,
             waits_for: None,
-            background: false,
             attempted: None,
             source: Source::Mock(MockUpdates {
                 idle: None,
@@ -2485,8 +2483,9 @@ pub(crate) mod test_support {
         owner.attempted = ReleaseTag::parse_version(tried);
     }
 
-    pub(crate) fn background(cx: &App) -> Option<bool> {
-        cx.global::<Owner>().automatic_restart()
+    pub(crate) fn background(cx: &mut App) -> Option<bool> {
+        let automatic = cx.global::<Owner>().automatic_restart();
+        automatic.then(|| super::starts_behind(cx))
     }
 
     pub(crate) fn native_build(nightly: bool, cx: &mut App) {
@@ -3127,6 +3126,7 @@ mod tests {
                 "updates.githubBusyStatus",
                 "errors.settings.save",
                 "updates.waitsForSave",
+                "updates.waitsForNumbering",
                 "updates.waitsForWork",
                 "updates.waitsForDialog",
                 "updates.waitsForDraft",

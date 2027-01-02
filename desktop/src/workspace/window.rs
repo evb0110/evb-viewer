@@ -653,6 +653,8 @@ pub struct WorkspaceWindow {
     menu_snapshot: MenuSnapshot,
     frame_rendered: bool,
     placement: Placement,
+    /// `Placement::below` when the last update restart began, and after it what to put back.
+    pub(super) below: Option<u32>,
     /// Focus handle for the window-wide handover cover shown while `update::sealed(cx)`.
     seal_focus: FocusHandle,
     /// Focus captured when the handover cover opened, restored when the seal opens.
@@ -918,6 +920,7 @@ pub fn open_restored(
     }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
     let (sidebar, assistant) = workspace.sides();
+    let below = workspace.native_placement.as_ref().and_then(|p| p.below);
     let task = open_window(
         workspace.native_placement.clone(),
         true,
@@ -926,6 +929,7 @@ pub fn open_restored(
             let mut workspace =
                 WorkspaceWindow::new(options, model, seeds, initial, Some(id), window, cx);
             workspace.sides.start(sidebar, assistant);
+            workspace.below = below;
             if assistant {
                 // Nobody presses its button, which reads the providers.
                 crate::assistant::runtime::recheck_on_return(cx);
@@ -978,6 +982,7 @@ impl WorkspaceWindow {
                     workspace.focus_active(window, cx);
                 }
                 workspace.record_placement(window, cx);
+                crate::shell::settings::Settings::follow_text_size(cx);
                 ui::motion::follow_system(cx);
                 ui::contrast::follow_system(cx);
                 let settings_shown = workspace.has_visible_settings_page(cx);
@@ -1071,6 +1076,7 @@ impl WorkspaceWindow {
             menu_snapshot: MenuSnapshot::default(),
             frame_rendered: false,
             placement,
+            below: None,
             seal_focus: cx.focus_handle(),
             seal_return: None,
             _bounds: cx.observe_window_bounds(window, Self::record_placement),
@@ -5637,6 +5643,11 @@ impl WorkspaceWindow {
         .detach();
     }
 
+    /// The next checkpoint is written even if only its time is new.
+    pub(super) fn forget_written(&mut self) {
+        self.last_written = None;
+    }
+
     /// Writes the checkpoint at once, unless it is unchanged since the last write.
     pub(super) fn write_checkpoint_now(&mut self, cx: &mut Context<Self>) {
         self.checkpoint_due = true;
@@ -5737,16 +5748,15 @@ impl WorkspaceWindow {
                 tabs.push(state);
             }
         }
+        let mut placement = self.placement.clone();
+        placement.below = (self.below).filter(|_| session::restarting_for_update(cx));
         Stored {
             partial: false,
             directories,
             workspace: Workspace {
-                native_placement: Some(self.placement.clone()),
+                native_placement: Some(placement),
                 version: 1,
-                captured_at: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64,
+                captured_at: session::capture_time(cx),
                 active_pane_id: Some(model.active_pane.clone()),
                 active_tab_id: model.active_tab().cloned(),
                 layout: Some(model.layout.clone()),
@@ -7511,10 +7521,14 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[cfg_attr(
+        target_arch = "aarch64",
+        ignore = "system windows take the front on the hosted ARM desktop; x64 asks the same code"
+    )]
     fn restart_keeps_the_foreground_window() {
         for behind in ["0", "1"] {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "restart_focus_child"])
+                .args(["--ignored", "restart_focus_child", "--nocapture"])
                 .env("EVB_RESTORE_BACKGROUND", behind)
                 .status()
                 .unwrap();
@@ -7530,6 +7544,7 @@ mod tests {
         use gpui::Empty;
         use gpui::WindowBounds::{Maximized, Windowed};
         use gpui_platform_windows::is_window_in_front;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
         let behind = std::env::var("EVB_RESTORE_BACKGROUND").unwrap() == "1";
         gpui_platform::application().run(move |cx| {
             cx.spawn(async move |cx| {
@@ -7544,8 +7559,15 @@ mod tests {
                         (w.is_visible(), w.is_maximized(), is_window_in_front(w))
                     };
                     let state = restored.update(cx, inspect).unwrap();
-                    assert_eq!(state, (true, matches!(bounds, Maximized(_)), !behind));
-                    assert_eq!(front.update(cx, inspect).unwrap().2, behind);
+                    let mut class = [0; 128];
+                    // SAFETY: the buffer is as long as said. Without a window the name is empty.
+                    let length =
+                        unsafe { GetClassNameW(GetForegroundWindow(), &mut class[0], 128) };
+                    let owner = String::from_utf16_lossy(&class[..length as usize]);
+                    let expected = (true, matches!(bounds, Maximized(_)), !behind);
+                    assert_eq!(state, expected, "in front: {owner}");
+                    let first = front.update(cx, inspect).unwrap().2;
+                    assert_eq!(first, behind, "in front: {owner}");
                 }
                 std::process::exit(42);
             })

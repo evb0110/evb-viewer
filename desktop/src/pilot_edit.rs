@@ -2436,21 +2436,23 @@ impl PilotEdit {
         tab: &str,
         pages: impl FnOnce(&Path) -> P,
     ) -> Result<(Self, NoteDrafts, P), Unrecovered> {
-        let mut edits = if directory.snapshot().destination.is_some() && !directory.is_away() {
+        let defer = directory.defers_destination_read();
+        let mut edits = if directory.snapshot().destination.is_some() && !defer {
             Self::new(source, Some(store.clone()))
         } else {
-            // A generated document's proposed filename does not name its opened bytes, and a drive that
-            // does not answer has none.
+            // A generated document's proposed filename does not name its opened bytes; a drive that
+            // does not answer or an online-only file with a full private copy is not touched here.
             Self::on(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let (now, lasting, metadata_only) = directory.judge_destination_to_show().map_or_else(
-            |error| (Err(error), None, false),
-            |(now, lasting, metadata_only)| (Ok(now), lasting, metadata_only),
-        );
+        let (now, lasting, metadata_only) =
+            directory.judge_destination_to_show_with(defer).map_or_else(
+                |error| (Err(error), None, false),
+                |(now, lasting, metadata_only)| (Ok(now), lasting, metadata_only),
+            );
         let opened = match &now {
             Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
                 let is_named = witness::same(directory.snapshot().baseline.as_deref(), Some(fact));
@@ -2505,6 +2507,8 @@ impl PilotEdit {
         } else if slot.recovery_file == RecoveryFile::Changed {
             slot.snapshot_recovery()
                 .map_err(|error| error.to_string())?;
+        } else if defer {
+            *slot.replaced.get_mut() = true;
         } else {
             let _ = slot.destination(&mut directory);
         }
@@ -4832,10 +4836,18 @@ fn publish(
                 kept_originals,
             )
         }
-        Ok(SaveResult::Conflict { kept_original, .. }) => {
+        Ok(SaveResult::Conflict {
+            kept_original,
+            missing,
+            ..
+        }) => {
             if save_as.is_none_or(|path| document.is_destination(path)) {
                 slot.replaced.store(true, Ordering::Relaxed);
                 slot.disproved.store(true, Ordering::Relaxed);
+            }
+            if missing && save_as.is_none() {
+                let error = Error::new("original-missing", "The original file is unavailable.");
+                return (unsaved(bindings), Err(error), kept_originals);
             }
             let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
             let is_name_taken =
