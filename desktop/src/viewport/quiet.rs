@@ -269,7 +269,7 @@ mod tests {
     use super::super::{Drag, tab::tests::editable_tab, tests::deliver_tiles};
     use super::*;
     use crate::layout::PageBox;
-    use crate::tiles::TileKey;
+    use crate::tiles::{Glass, TileKey};
     use gpui::{
         Context, Entity, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext,
         point,
@@ -860,26 +860,27 @@ mod tests {
         let (dir, view, cx) = editable_tab("quiet-images", cx);
         let mut generation = 1000;
         view.update(cx, |viewer, cx| book(viewer, 600, &mut generation, cx));
-        let first = {
-            let image = &tick(&view, 0.0, cx).images[0].1;
-            (image.id, Arc::downgrade(image))
-        };
-        let mut dropped = 0;
+        let id = |image: &Arc<gpui::RenderImage>| image.id.0 as u64;
+        let first = id(&tick(&view, 0.0, cx).images[0].1);
+        let mut glass = Glass::default();
         for dy in fling() {
             let frame = tick(&view, dy, cx);
+            let bytes = |key: &Option<TileKey>| key.as_ref().map_or(0, TileKey::bytes);
+            let images = frame.images.iter();
+            let shown: Vec<_> = images.map(|(_, it, key)| (id(it), bytes(key))).collect();
             let keys = (frame.images.into_iter())
                 .filter_map(|(_, _, key)| key)
                 .collect();
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     let gone = viewer.painted(keys, false, window, cx);
-                    dropped += gone.iter().filter(|image| image.id == first.0).count();
+                    glass.frame(shown, gone.iter().map(id), &viewer.ledger);
                     deliver_tiles(viewer, &mut generation);
                 });
             });
         }
-        // The page cache may still keep it. Nothing else does.
-        assert_eq!(dropped, usize::from(first.1.upgrade().is_none()));
+        // The page cache may still keep its copy in memory. The window has none.
+        assert!(!glass.holds(first));
         let _ = std::fs::remove_dir_all(dir);
     }
 
