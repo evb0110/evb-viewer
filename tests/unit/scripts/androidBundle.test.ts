@@ -55,6 +55,13 @@ it('requires the exact four-asset Android browser cohorts in the staged director
         execFileSync('zip', ['-q0', archive, duplicate], { cwd: root });
         expect(() => assertAndroidBundle(archive)).toThrow('Unexpected or duplicate Android WASM file');
         await rm(path.join(root, duplicate));
+
+        // Orphaned WASM binaries emitted outside wasm/ (e.g. Vite assets/) must also be rejected.
+        const strayAsset = path.join(staged, 'assets/evb-pdf-tile.DWx4C9J9.wasm');
+        await mkdir(path.dirname(strayAsset), { recursive: true });
+        await copyFile(path.join(staged, serial), strayAsset);
+        expect(() => assertAndroidBundle(staged)).toThrow('Unexpected or duplicate Android WASM file');
+        await rm(strayAsset);
         await rm(path.join(staged, serial));
         expect(() => assertAndroidBundle(staged)).toThrow('Missing Android WASM files');
         await writeFile(path.join(staged, serial), 'invalid WASM');

@@ -89,6 +89,10 @@ export async function buildWorkspace(target, appVersion, consumeTransfer) {
     return nuxtPublicRoot;
 }
 
+// Orphaned hashed assets emitted into `assets/` by Vite from dead default URL
+// getters inside `evb-pdf-rs`; runtime always loads verified binaries from `/wasm/`.
+const EXCLUDED_WORKSPACE_ASSET_PATTERNS = [/^assets\/evb-pdf-(?:reader|tile)\.[^.]+\.wasm$/u, /^assets\/rangeWorker\.[^.]+\.js$/u];
+
 /** @param {string} name */
 function isPackagedName(name) {
     return !name.startsWith('.');
@@ -110,6 +114,7 @@ export function copyWorkspaceOutput(sourceRoot, targetRoot, wasmKeys = new Set()
                 relative === '' ||
                 (isPackagedName(path.basename(source)) &&
                     !EXCLUDED_WORKSPACE_ENTRIES.has(relative) &&
+                    !EXCLUDED_WORKSPACE_ASSET_PATTERNS.some((pattern) => pattern.test(relative)) &&
                     !relative.startsWith('pdf/') &&
                     !relative.startsWith('pdfjs/') &&
                     (!relative.startsWith('wasm/') ||

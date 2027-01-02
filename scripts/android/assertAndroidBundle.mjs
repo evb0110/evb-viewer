@@ -39,7 +39,7 @@ export function assertAndroidBundle(bundle) {
     }
     const expected = new Set(members.map(({ key }) => key));
     for (const file of files) {
-        if (file.startsWith('wasm/') && !expected.delete(file)) {
+        if ((file.startsWith('wasm/') || file.endsWith('.wasm')) && !expected.delete(file)) {
             throw new Error(`Unexpected or duplicate Android WASM file: ${file}`);
         }
     }

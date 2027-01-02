@@ -53,6 +53,10 @@ describe('build-browser-extension', () => {
             [currentReaderKey]: 'current pdf reader',
             [retainedKey]: 'older engine',
             'wasm/evb-engine.wasm': 'canonical engine',
+            'assets/app.js': 'export const ok = true;',
+            'assets/evb-pdf-tile.DWx4C9J9.wasm': 'orphan tile wasm',
+            'assets/evb-pdf-reader.OxiokHmf.wasm': 'orphan reader wasm',
+            'assets/rangeWorker.4TgPGxBF.js': 'orphan range worker',
             'index.html': '<!doctype html>',
             'robots.txt': 'excluded',
             'licenses/THIRD-PARTY-NOTICES.txt': 'PDFium and Adobe notices',
@@ -76,6 +80,7 @@ describe('build-browser-extension', () => {
         expect(await readFile(path.join(targetRoot, currentReaderKey), 'utf8')).toBe('current pdf reader');
 
         expect(await readFile(path.join(targetRoot, 'licenses/THIRD-PARTY-NOTICES.txt'), 'utf8')).toBe('PDFium and Adobe notices');
+        expect(await readdir(path.join(targetRoot, 'assets'))).toEqual(['app.js']);
         const packagedRootEntries = await readdir(targetRoot);
         expect(packagedRootEntries).not.toContain('pdf');
         expect(packagedRootEntries).not.toContain('pdfjs');
