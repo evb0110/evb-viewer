@@ -697,6 +697,10 @@ fn a_standing_offer_stays_until_a_quiet_check_has_an_answer() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = offered(&probe, &server);
     let stands = |app: &Updates, version| matches!(app.state(), State::Available(offer, _) if offer.tag == release(version));
+    // The same release again is no news.
+    let job = app.check_quietly().unwrap();
+    assert_eq!(app.finish(job.run()), Event::Stale);
+    assert!(stands(&app, VERSION));
     server.set(LATEST, Response::status(502));
     let job = app.check_quietly().unwrap();
     assert!(stands(&app, VERSION));

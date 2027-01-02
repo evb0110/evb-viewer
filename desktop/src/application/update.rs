@@ -283,6 +283,7 @@ struct Owner {
     waiting: Option<gpui::Task<()>>,
     /// What the automatic restart waits for now, as the notice says it.
     waits_for: Option<&'static str>,
+    /// Only a newer version restarts by itself: this one was tried, or the reader cancelled it.
     attempted: Option<ReleaseTag>,
     source: Source,
     check_origin: Origin,
@@ -447,10 +448,26 @@ impl Owner {
         self.last_error = Some(error);
     }
 
-    fn dismiss_offer(&mut self) {
-        self.notice = Notice::Off;
+    fn stop_waiting(&mut self) {
         self.waiting = None;
         self.waits_for = None;
+    }
+
+    /// The reader cancels the restart. Its version waits for a click now, or for the next start.
+    fn decline_restart(&mut self) {
+        if let StateSummary::Preserving { version }
+        | StateSummary::Held { version, .. }
+        | StateSummary::Rechecking { version } = self.summary()
+        {
+            let declined = ReleaseTag::parse_version(&version);
+            self.attempted = self.attempted.take().max(declined);
+            self.stop_waiting();
+        }
+    }
+
+    fn dismiss_offer(&mut self) {
+        self.notice = Notice::Off;
+        self.stop_waiting();
         match &mut self.source {
             Source::Live(updates) => updates.dismiss_offer(),
             #[cfg(test)]
@@ -957,7 +974,7 @@ fn look_again(look: updates::Look, cx: &mut App) {
             if let Some(detail) = report.previous_handoff.as_ref().and_then(handoff_detail) {
                 crate::app_log::record_update_handoff(&detail);
             }
-            owner.attempted = report.attempted.clone();
+            owner.attempted = owner.attempted.take().max(report.attempted.clone());
             let (kind, check_now) = (startup_report_error(report), wants_check(report));
             if let Some(kind) = kind {
                 owner.failed(kind);
@@ -1547,9 +1564,8 @@ fn handle_event(
     if tried {
         owner.attempted = version.as_deref().and_then(ReleaseTag::parse_version);
     }
-    if tried || matches!(event, Event::Available | Event::Ready) {
-        owner.waiting = None;
-        owner.waits_for = None;
+    if !kept {
+        owner.stop_waiting();
     }
     if origin != Origin::Auto || skipped {
         owner.notice = Notice::Off;
@@ -1755,11 +1771,20 @@ pub(crate) fn perform_shown(command: Command, shown: &Option<StateSummary>, cx: 
 }
 
 pub(crate) fn perform(command: Command, cx: &mut App) {
+    if command == Command::Cancel && command.enabled(cx) {
+        cx.global_mut::<Owner>().decline_restart();
+    }
+    carry_out(command, cx);
+}
+
+fn carry_out(command: Command, cx: &mut App) {
     if !command.enabled(cx) {
         return;
     }
     if command == Command::Install {
         cx.global_mut::<Owner>().check_origin = Origin::Manual;
+        // However this restart ends, the next one that nobody asks for does not follow at once.
+        wait_again(Duration::from_secs(5 * 60), None, cx);
     }
     if command == Command::Check
         && matches!(cx.global::<Owner>().summary(), StateSummary::RateLimited(_))
@@ -2017,7 +2042,7 @@ pub(crate) fn choice_changed(cx: &mut App) {
     if !supported(cx) {
         return;
     }
-    perform(Command::Cancel, cx);
+    carry_out(Command::Cancel, cx);
     cx.global_mut::<Owner>().dismiss_offer();
     let owner = cx.global_mut::<Owner>();
     owner.last_up_to_date = None;
@@ -2087,9 +2112,17 @@ pub(super) fn begin_shutdown(cx: &mut App) -> Option<updates::Settlement> {
     wait
 }
 
+/// See `Owner::decline_restart`.
+pub(crate) fn decline_restart(cx: &mut App) {
+    if cx.has_global::<Owner>() {
+        cx.global_mut::<Owner>().decline_restart();
+    }
+}
+
+/// Something else comes first. The reader did not decide against the restart.
 pub(crate) fn interrupt_install(cx: &mut App) {
     if !accepting(cx) {
-        perform(Command::Cancel, cx);
+        carry_out(Command::Cancel, cx);
     }
 }
 
@@ -2119,40 +2152,38 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
 fn wait_for_quiet(delay: Duration, cx: &mut App) -> gpui::Task<()> {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(delay).await;
-        // A restart that got no answer from the server is asked for again after five minutes.
-        // What it waits for is told meanwhile.
-        const PAUSE: u32 = 5 * 60;
-        let mut pause = 0;
         loop {
-            let asked = cx.update(|cx| restart_when_quiet(pause == 0, cx));
-            pause = if asked {
-                PAUSE
-            } else {
-                pause.saturating_sub(1)
-            };
+            cx.update(restart_when_quiet);
             cx.background_executor().timer(Duration::from_secs(1)).await;
         }
     })
 }
 
+/// Puts the next automatic restart off, if there is one to wait for.
+fn wait_again(delay: Duration, reason: Option<&'static str>, cx: &mut App) {
+    if cx.global::<Owner>().waiting.is_some() {
+        let wait = wait_for_quiet(delay, cx);
+        let owner = cx.global_mut::<Owner>();
+        owner.waiting = Some(wait);
+        owner.waits_for = reason;
+    }
+}
+
 /// An automatic restart could not keep everything. It says why for a minute, then tries again.
-fn wait_after_hold(reason: Option<&'static str>, cx: &mut App) {
-    let wait = wait_for_quiet(Duration::from_secs(60), cx);
+fn say_hold(cx: &mut App) {
     let owner = cx.global_mut::<Owner>();
-    owner.waiting = Some(wait);
-    owner.waits_for = reason;
     if owner.notice == Notice::Off {
         owner.notice = Notice::Pending;
     }
 }
 
 /// Restarts for a ready update at the first quiet moment in which nothing would be lost, and until
-/// then says what it waits for. Returns whether it asked for the restart, which it does only if it `may`.
-fn restart_when_quiet(may: bool, cx: &mut App) -> bool {
+/// then says what it waits for.
+fn restart_when_quiet(cx: &mut App) {
     const QUIET: Duration = Duration::from_secs(3);
     let owner = cx.global::<Owner>();
     if owner.health != LaunchHealth::Page || !Command::Install.enabled(cx) {
-        return false;
+        return;
     }
     let idle = owner.idle_seconds().unwrap_or_default().max(0.);
     let idle = Duration::try_from_secs_f64(idle).unwrap_or_default();
@@ -2165,12 +2196,10 @@ fn restart_when_quiet(may: bool, cx: &mut App) -> bool {
         }
         cx.refresh_windows();
     }
-    let restart = may && waits_for.is_none() && idle >= QUIET && workspace_settled(cx);
-    if restart {
+    if waits_for.is_none() && idle >= QUIET && workspace_settled(cx) {
         perform(Command::Install, cx);
         cx.global_mut::<Owner>().check_origin = Origin::Auto;
     }
-    restart
 }
 
 fn begin_install(cx: &mut App) {
@@ -2223,10 +2252,11 @@ fn finish_preservation(
         InstallStep::Stale => return,
         InstallStep::Held => {
             session::clear_update_restart(cx);
-            if !automatic {
-                session::present_restart_held(cx);
+            wait_again(Duration::from_secs(60), result.err(), cx);
+            if automatic {
+                say_hold(cx);
             } else {
-                wait_after_hold(result.err(), cx);
+                session::present_restart_held(cx);
             }
         }
         InstallStep::Recheck(job) => {
@@ -2447,8 +2477,13 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn hold(reason: &'static str, cx: &mut App) {
-        wait_after_hold(Some(reason), cx);
+        wait_again(Duration::from_secs(60), Some(reason), cx);
+        say_hold(cx);
         cx.refresh_windows();
+    }
+
+    pub(crate) fn waits(cx: &App) -> bool {
+        cx.global::<Owner>().waiting.is_some()
     }
 
     pub(crate) fn background(cx: &mut App) -> Option<bool> {
