@@ -161,6 +161,13 @@ impl Viewer {
             }),
         );
         let undo = !held && self.scan_history_available(cx).0;
+        let (mut face, mut other) = (
+            "scanCleanup.pages.repair.result",
+            "scanCleanup.preview.original",
+        );
+        if self.scan.preview_view_mode == PreviewViewMode::Cleaned {
+            std::mem::swap(&mut face, &mut other);
+        }
         row.child(
             button(
                 "scan-fix-rotate",
@@ -208,13 +215,18 @@ impl Viewer {
         .child(
             button(
                 "scan-fix-result",
-                if self.scan.preview_view_mode == PreviewViewMode::Cleaned {
-                    "scanCleanup.preview.original"
-                } else {
-                    "scanCleanup.pages.repair.result"
-                },
+                face,
                 false,
                 options.preserve_original_quality,
+            )
+            // As wide as either name, so that changing it moves no other button.
+            .flex_col()
+            .justify_center()
+            .child(
+                div()
+                    .h_0()
+                    .invisible()
+                    .child(SharedString::from(strings.text(other).to_owned())),
             )
             .when(!options.preserve_original_quality, |el| {
                 el.on_click(cx.listener(|v, _: &ClickEvent, _, cx| {

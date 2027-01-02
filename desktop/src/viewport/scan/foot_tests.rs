@@ -1109,6 +1109,14 @@ fn picture_tools_borrow_the_original_until_closed(cx: &mut TestAppContext) {
         assert!(shown(cx, "scan-cleaned"));
     }
     click(cx, "scan-fix-page");
+    let row = |cx: &mut VisualTestContext| {
+        ["scan-fix-crop", "scan-fix-done"].map(|id| cx.debug_bounds(id).unwrap())
+    };
+    let before = row(cx);
+    click(cx, "scan-fix-result");
+    assert!(shown(cx, "scan-cleaned"));
+    assert_eq!(row(cx), before);
+    click(cx, "scan-fix-result");
     scan(&view, cx, |review, _| {
         review.options.preserve_original_quality = true
     });
