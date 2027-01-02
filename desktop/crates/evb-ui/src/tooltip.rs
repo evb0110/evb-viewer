@@ -1,24 +1,22 @@
 //! Hover, keyboard-focus, and note tooltips owned by `evb-ui`.
 //!
-//! Hover tooltips use a 400 ms delay (`TOOLTIP_DELAY`), suppress themselves while
-//! a menu or select is open in the same window or tooltips are dismissed by Escape,
-//! cancel on click, and close automatically when their owning element disappears
-//! or changes its tooltip content.
+//! What GPUI counts as hovered also counts for a tooltip: both read the hit test that every frame
+//! makes anew, so it does not matter whether the pointer moved or a scroll, a key or the layout
+//! moved something under it. A tooltip shows once the same thing has been under the pointer, in
+//! the same place, for 400 ms (`TOOLTIP_DELAY`). It closes when that ends, when its words change,
+//! on a press or Escape (until the pointer leaves) and while a menu or select is open.
 //! Keyboard-focused controls can additionally render `focus_tooltip_overlay` so
 //! tooltips appear on keyboard focus as well.
 
 use crate::{Look, WindowOverlays, motion, tokens};
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, Edges,
-    ElementId, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement, Pixels, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled as _, Window, anchored, canvas,
-    deferred, div, point, prelude::FluentBuilder as _, px, size,
+    AnyElement, AnyTooltip, AnyView, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase,
+    Edges, ElementId, Global, GlobalElementId, Hitbox, HitboxBehavior, InteractiveElement as _,
+    IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled as _, Task, Window, WindowId, anchored, canvas, deferred,
+    div, point, prelude::FluentBuilder as _, px, size,
 };
-use std::{
-    cell::RefCell,
-    rc::{Rc, Weak},
-    time::Duration,
-};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 /// Stable's tooltip delay (400 ms).
 pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
@@ -39,27 +37,191 @@ struct TooltipSpec {
 }
 
 impl TooltipSpec {
-    /// Whether an open menu covers this tooltip's control in `window`.
-    fn behind_menu(&self, window: &Window, cx: &App) -> bool {
+    /// Whether an open menu covers this tooltip's control in `window`, or Escape put it away.
+    fn hidden(&self, window: &Window, cx: &App) -> bool {
         !self.in_menu && WindowOverlays::menu_open(window, cx)
+            || WindowOverlays::tooltips_dismissed(window, cx)
     }
 }
 
-#[derive(Default)]
-struct TooltipLive {
-    spec: Option<TooltipSpec>,
-    generation: u64,
-    dismissed: bool,
-    pointer_inside: bool,
-    shown: bool,
+/// The thing with a tooltip that is under the pointer.
+struct Target {
+    window: WindowId,
+    id: GlobalElementId,
+    spec: TooltipSpec,
+    /// From the newest frame that drew it.
+    hitbox: Hitbox,
+    /// Pressed: no tooltip until the pointer leaves it.
+    pressed: bool,
+    /// Counts the delay. A change under the pointer drops it.
+    rest: Option<Task<()>>,
+    shown: Option<AnyTooltip>,
 }
 
-#[derive(Default)]
+/// There is one pointer, so there is one target for all windows.
+#[derive(Clone, Default)]
+struct Pointed(Rc<RefCell<Option<Target>>>);
+
+impl Global for Pointed {}
+
+impl Pointed {
+    fn of(cx: &mut App) -> Self {
+        match cx.try_global::<Self>() {
+            Some(pointed) => pointed.clone(),
+            None => cx.default_global::<Self>().clone(),
+        }
+    }
+
+    /// The target has rested for its delay.
+    fn show(window: &mut Window, cx: &mut App) {
+        let pointed = Self::of(cx);
+        let mut target = pointed.0.borrow_mut();
+        let Some(target) = target.as_mut() else {
+            return;
+        };
+        if !target.hitbox.is_hovered(window) || !pointer_in(window) || !in_front(window) {
+            target.rest = None;
+        } else if !target.spec.hidden(window, cx) {
+            let spec = target.spec.clone();
+            target.shown = Some(AnyTooltip {
+                view: cx.new(|_| AppTooltipView(spec)).into(),
+                mouse_position: window.mouse_position(),
+                check_visible_and_update: Rc::new(|_, window, cx| Self::still_shown(window, cx)),
+            });
+            window.refresh();
+        }
+    }
+
+    /// Asked while a frame is laid out, before its hit test.
+    fn still_shown(window: &Window, cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|pointed| {
+            pointed.0.borrow().as_ref().is_some_and(|target| {
+                let hitbox = &target.hitbox;
+                target.shown.is_some()
+                    && hitbox
+                        .bounds
+                        .intersect(&hitbox.content_mask.bounds)
+                        .contains(&window.mouse_position())
+                    && !window.last_input_was_keyboard()
+                    && pointer_in(window)
+                    && in_front(window)
+                    && !target.spec.hidden(window, cx)
+            })
+        })
+    }
+}
+
+/// GPUI's test windows never have the pointer and are never in front.
+const IN_TEST: bool = cfg!(any(test, feature = "test-support"));
+
+/// GPUI keeps the last place of a pointer that has left the window.
+fn pointer_in(window: &Window) -> bool {
+    IN_TEST || window.is_window_hovered()
+}
+
+fn in_front(window: &Window) -> bool {
+    IN_TEST || window.is_window_active()
+}
+
+/// One element with a tooltip, in one frame.
 struct TooltipAnchor {
-    /// Held strongly only inside GPUI's per-element state (`element_states`),
-    /// which is preserved across cached `reuse_prepaint` subtrees and dropped
-    /// automatically on the first frame the element is absent.
-    live: Rc<RefCell<TooltipLive>>,
+    id: GlobalElementId,
+    spec: TooltipSpec,
+    hitbox: Hitbox,
+    delay: Duration,
+}
+
+impl TooltipAnchor {
+    fn is(&self, target: &Target, window: &Window) -> bool {
+        target.window == window.window_handle().window_id() && target.id == self.id
+    }
+
+    /// Carries the target into this frame, or begins its delay again when it has changed.
+    fn prepaint(&self, window: &mut Window, cx: &mut App) {
+        let pointed = Pointed::of(cx);
+        let mut slot = pointed.0.borrow_mut();
+        let Some(target) = slot.as_mut().filter(|target| self.is(target, window)) else {
+            return;
+        };
+        // The hit test is still that of the last frame.
+        if !target.hitbox.should_handle_scroll(window) {
+            *slot = None;
+            return;
+        }
+        if target.spec != self.spec || target.hitbox.bounds != self.hitbox.bounds {
+            target.spec = self.spec.clone();
+            target.rest = None;
+            target.shown = None;
+        }
+        target.hitbox = self.hitbox.clone();
+        if let Some(tooltip) = &target.shown {
+            window.set_tooltip(tooltip.clone());
+        }
+    }
+
+    /// Asks the hit test, after a frame has changed it or the pointer has moved or pressed.
+    fn point(&self, pressed: bool, window: &mut Window, cx: &mut App) {
+        let pointed = Pointed::of(cx);
+        let mut slot = pointed.0.borrow_mut();
+        let showed = slot.as_ref().is_some_and(|target| target.shown.is_some());
+        let ours = slot.as_ref().is_some_and(|target| self.is(target, window));
+        // The press that brings the window to the front counts.
+        let hovered = self.hitbox.is_hovered(window) && pointer_in(window);
+        if !hovered || !pressed && !in_front(window) {
+            if !ours {
+                return;
+            }
+            // After a key nothing counts as hovered, but the pointer has not left.
+            if self.hitbox.should_handle_scroll(window) && pointer_in(window) {
+                if let Some(target) = slot.as_mut() {
+                    target.rest = None;
+                    target.shown = None;
+                }
+            } else {
+                *slot = None;
+            }
+        } else {
+            if !ours {
+                // A control inside a row goes before the row.
+                if slot.as_ref().is_some_and(|target| {
+                    target.window == window.window_handle().window_id()
+                        && target.id.len() >= self.id.len()
+                        && target.hitbox.is_hovered(window)
+                }) {
+                    return;
+                }
+                if WindowOverlays::tooltips_dismissed(window, cx) {
+                    WindowOverlays::arm_tooltips(window, cx);
+                }
+            }
+            let target = match &mut *slot {
+                Some(target) if ours => target,
+                slot => slot.insert(Target {
+                    window: window.window_handle().window_id(),
+                    id: self.id.clone(),
+                    spec: self.spec.clone(),
+                    hitbox: self.hitbox.clone(),
+                    pressed: false,
+                    rest: None,
+                    shown: None,
+                }),
+            };
+            if pressed {
+                target.pressed = true;
+                target.rest = None;
+                target.shown = None;
+            } else if !target.pressed && target.rest.is_none() {
+                let delay = self.delay;
+                target.rest = Some(window.spawn(cx, async move |cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = cx.update(Pointed::show);
+                }));
+            }
+        }
+        if showed && slot.as_ref().is_none_or(|target| target.shown.is_none()) {
+            window.defer(cx, |window, _| window.refresh());
+        }
+    }
 }
 
 /// Styled hover tooltip surface matching Stable's popover/tooltip tokens.
@@ -137,39 +299,20 @@ pub fn tooltip_view(
     .into()
 }
 
-struct AppTooltipView {
-    live: Weak<RefCell<TooltipLive>>,
-    generation: u64,
-    spec: TooltipSpec,
-}
+struct AppTooltipView(TooltipSpec);
 
 impl Render for AppTooltipView {
-    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        if self.spec.behind_menu(window, cx) || WindowOverlays::tooltips_dismissed(window, cx) {
-            return div().into_any_element();
-        }
-        let Some(live) = self.live.upgrade() else {
-            return div().into_any_element();
-        };
-        let mut live = live.borrow_mut();
-        if live.dismissed
-            || live.generation != self.generation
-            || live.spec.as_ref() != Some(&self.spec)
-        {
-            live.shown = false;
-            return div().into_any_element();
-        }
-        live.shown = true;
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let TooltipSpec {
+            label,
+            shortcut,
+            detail,
+            ..
+        } = self.0.clone();
         motion::menu_in(
-            div().child(tooltip_box(
-                self.spec.label.clone(),
-                self.spec.shortcut.clone(),
-                self.spec.detail.clone(),
-                cx,
-            )),
+            div().child(tooltip_box(label, shortcut, detail, cx)),
             "tooltip-in",
         )
-        .into_any_element()
     }
 }
 
@@ -218,10 +361,7 @@ pub fn tooltip_body(
 
 /// Attaches a lifecycle-managed hover tooltip to any stateful GPUI element.
 ///
-/// The tooltip closes automatically when its owning element disappears from
-/// the tree, when another row shifts into an index-keyed slot, when the
-/// tooltip content changes, when the element is pressed (left, middle or
-/// right button), when any menu opens, or when Escape dismisses tooltips.
+/// The rules are at the top of this file. They hold for every list and panel, which add nothing.
 pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
     /// Attaches a hover tooltip with `label`, optional `shortcut`, and
     /// Stable's 400 ms delay (`TOOLTIP_DELAY`).
@@ -280,120 +420,46 @@ fn attach<E: TooltipExt>(
     delay: Duration,
     visible: impl Fn() -> bool + 'static,
 ) -> E {
-    let live_slot: Rc<RefCell<Option<Weak<RefCell<TooltipLive>>>>> = Rc::new(RefCell::new(None));
-
-    let prepaint_slot = live_slot.clone();
-    let prepaint_spec = spec.clone();
-    let press_slot = live_slot.clone();
-    let build_slot = live_slot;
-    let build_spec = spec;
-
-    element
-        .child(
-            canvas(
-                move |_, window, _| {
-                    let spec = visible().then(|| prepaint_spec.clone());
-                    let weak = window.with_global_id(
-                        ElementId::Name("app-tooltip-anchor".into()),
-                        |id, window| {
-                            window.with_element_state(id, |state: Option<TooltipAnchor>, _| {
-                                let state = state.unwrap_or_default();
-                                {
-                                    let mut live = state.live.borrow_mut();
-                                    if live.spec != spec {
-                                        live.spec = spec;
-                                        live.generation = live.generation.wrapping_add(1);
-                                    }
-                                }
-                                (Rc::downgrade(&state.live), state)
-                            })
-                        },
-                    );
-                    *prepaint_slot.borrow_mut() = Some(weak.clone());
-                    weak
-                },
-                move |bounds, weak, window, cx| {
-                    // Only attach a mouse-move listener when this element was
-                    // clicked (waiting for pointer leave to re-arm) or Escape
-                    // globally dismissed tooltips. Idle and scrolling lists of
-                    // hundreds of elements add zero extra mouse listeners.
-                    let needs_rearm = WindowOverlays::tooltips_dismissed(window, cx)
-                        || weak.upgrade().is_some_and(|live| live.borrow().dismissed);
-                    if !needs_rearm {
-                        return;
+    element.child(
+        canvas(
+            move |bounds, window, cx| {
+                visible().then(|| {
+                    let name = ElementId::Name("app-tooltip-anchor".into());
+                    let anchor = TooltipAnchor {
+                        id: window.with_global_id(name, |id, _| id.clone()),
+                        spec,
+                        hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                        delay,
+                    };
+                    anchor.prepaint(window, cx);
+                    Rc::new(anchor)
+                })
+            },
+            |_, anchor, window, cx| {
+                let Some(anchor) = anchor else {
+                    return;
+                };
+                anchor.point(false, window, cx);
+                // These two are all that a row in a long list costs while nothing happens;
+                // `gpui::StatefulInteractiveElement::tooltip` would add four.
+                let moved = anchor.clone();
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        moved.point(false, window, cx);
                     }
-                    let visible = bounds.intersect(&window.content_mask().bounds);
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Bubble {
-                            return;
-                        }
-                        let Some(live) = weak.upgrade() else {
-                            return;
-                        };
-                        let mut live = live.borrow_mut();
-                        if visible.contains(&event.position) {
-                            if WindowOverlays::tooltips_dismissed(window, cx)
-                                && !live.pointer_inside
-                            {
-                                live.pointer_inside = true;
-                                WindowOverlays::arm_tooltips(window, cx);
-                                window.refresh();
-                            }
-                        } else {
-                            live.pointer_inside = false;
-                            if live.dismissed {
-                                live.dismissed = false;
-                                window.refresh();
-                            }
-                        }
-                    });
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
+                });
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        anchor.point(true, window, cx);
+                    }
+                });
+            },
         )
-        .capture_any_mouse_down(move |_, window, _| {
-            let Some(live) = press_slot.borrow().as_ref().and_then(Weak::upgrade) else {
-                return;
-            };
-            let mut live = live.borrow_mut();
-            let was_dismissed = live.dismissed;
-            live.dismissed = true;
-            live.pointer_inside = true;
-            live.generation = live.generation.wrapping_add(1);
-            if live.shown || !was_dismissed {
-                live.shown = false;
-                window.refresh();
-            }
-        })
-        .tooltip_show_delay(delay)
-        .tooltip(move |window, cx| {
-            if build_spec.behind_menu(window, cx) || WindowOverlays::tooltips_dismissed(window, cx)
-            {
-                return cx.new(|_| Hidden).into();
-            }
-            let Some(weak) = build_slot.borrow().clone() else {
-                return cx.new(|_| Hidden).into();
-            };
-            let Some(live) = weak.upgrade() else {
-                return cx.new(|_| Hidden).into();
-            };
-            let generation = {
-                let live = live.borrow();
-                if live.dismissed || live.spec.as_ref() != Some(&build_spec) {
-                    return cx.new(|_| Hidden).into();
-                }
-                live.generation
-            };
-            cx.new(|_| AppTooltipView {
-                live: weak,
-                generation,
-                spec: build_spec.clone(),
-            })
-            .into()
-        })
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
 }
 
 impl<E: StatefulInteractiveElement + ParentElement + Sized> TooltipExt for E {}
@@ -512,15 +578,6 @@ pub fn note_tooltip_overlay(
         .with_priority(FOCUS_TOOLTIP_PRIORITY)
         .into_any_element(),
     )
-}
-
-/// Nothing: a tooltip under an open menu or dismissed by Escape.
-struct Hidden;
-
-impl Render for Hidden {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        div()
-    }
 }
 
 #[cfg(test)]
@@ -666,7 +723,11 @@ mod tests {
             assert_eq!(tooltip_quads_painted(&mut cx), 0, "hides at step {step}");
             assert_eq!(rest(&mut cx, short), 0, "nothing shows at step {step}");
         }
-        assert_eq!(rest(&mut cx, rested - short * 2), 0, "the delay is the same");
+        assert_eq!(
+            rest(&mut cx, rested - short * 2),
+            0,
+            "the delay is the same"
+        );
         assert_eq!(rest(&mut cx, short), 1, "the row at rest shows its tooltip");
 
         // Without a scroll, another row comes under the pointer.
