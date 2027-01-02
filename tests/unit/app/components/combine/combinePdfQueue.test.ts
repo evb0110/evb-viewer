@@ -38,8 +38,16 @@ describe('useCombinePdfQueue', () => {
             makeFile('page 1.png'),
             makeFile('scan 2.png'),
             makeFile('scan.png'),
+            makeFile('scan.jpg'),
         ]);
-        expect(files.value.map((file) => file.name)).toEqual(['page 1.png', 'page 2.png', 'page 10.png', 'scan.png', 'scan 2.png']);
+        expect(files.value.map((file) => file.name)).toEqual([
+            'page 1.png',
+            'page 2.png',
+            'page 10.png',
+            'scan.jpg',
+            'scan.png',
+            'scan 2.png',
+        ]);
 
         // Manual reorder and earlier batch order must stay ahead of a later batch.
         queue.moveFile(0, 2);
@@ -48,6 +56,7 @@ describe('useCombinePdfQueue', () => {
             'page 2.png',
             'page 10.png',
             'page 1.png',
+            'scan.jpg',
             'scan.png',
             'scan 2.png',
             'IMG_002.jpg',

@@ -284,8 +284,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
 
     async function openPickedBatch(pickedFiles: IPickedBrowserFile[]) {
         assertSupportedPickedFiles(pickedFiles);
-        const ordered =
-            pickedFiles.length > 1 ? [...pickedFiles].sort((a, b) => compareNaturalFileNames(a.file.name, b.file.name)) : pickedFiles;
+        const ordered = [...pickedFiles].sort((a, b) => compareNaturalFileNames(a.file.name, b.file.name));
         notifyDocumentPickerSelection({
             fileName: ordered.length === 1 ? (ordered[0]?.file.name ?? null) : null,
             fileCount: ordered.length,

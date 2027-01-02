@@ -23,9 +23,7 @@ export const useCombinePdfQueue = <T>(options: {
             }
             accepted.push(file);
         }
-        if (accepted.length > 1) {
-            accepted.sort((a, b) => compareNaturalFileNames(a.name, b.name));
-        }
+        accepted.sort((a, b) => compareNaturalFileNames(a.name, b.name));
         files.value = [...files.value, ...accepted.map((file) => options.toQueueItem(file))];
         lastRejectedCount.value = rejected;
     }
