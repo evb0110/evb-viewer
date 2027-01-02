@@ -132,6 +132,21 @@ describe('browser document lifecycle UI', () => {
             for (const name of ['Edit', 'Pages', 'View', 'Help']) {
                 expect(await button(name).isVisible(), `${name} on Start`).toBe(true);
             }
+            await button('View').click();
+            await parityMenuItem(page, 'Zoom In').waitFor();
+            for (const name of ['Continuous Scroll', 'Single Page', 'Facing Pages', 'Facing (First Page Single)']) {
+                const entry = page.getByRole('menuitemcheckbox', { name, exact: true });
+                expect(await entry.count(), `${name} visible on Start`).toBe(1);
+                expect(await entry.getAttribute('aria-disabled'), `${name} disabled on Start`).toBe('true');
+                expect(await entry.getAttribute('aria-checked'), `${name} unchecked on Start`).toBe('false');
+            }
+            for (const name of ['Rotate View Clockwise', 'Rotate View Counterclockwise']) {
+                const entry = parityMenuItem(page, name);
+                expect(await entry.count(), `${name} visible on Start`).toBe(1);
+                expect(await entry.getAttribute('aria-disabled'), `${name} disabled on Start`).toBe('true');
+            }
+            await page.keyboard.press('Escape');
+            await menu.waitFor({ state: 'hidden' });
             await button('File').click();
             await parityMenuItem(page, 'Open File…').waitFor();
             expect(await parityMenuItem(page, 'Export Word document…').getAttribute('aria-disabled')).toBe('true');
@@ -223,6 +238,71 @@ describe('browser document lifecycle UI', () => {
             await range.waitFor();
             await expect.poll(() => range.evaluate((element) => element === document.activeElement)).toBe(true);
             expect(await button('Number Pages').getAttribute('aria-expanded')).toBe('true');
+            expect(problems).toEqual([]);
+        } finally {
+            await page.context().close();
+        }
+    });
+
+    it('keeps unavailable View and More tools entries disabled on DjVu', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1440, height: 900 } });
+        const button = (name: string) => page.getByRole('button', { name, exact: true });
+        const problems = collectConsoleProblems(page);
+        try {
+            await openBrowserViewer(page, lifecycle.origin);
+            const [chooser] = await Promise.all([page.waitForEvent('filechooser'), button('Open File').first().click()]);
+            await chooser.setFiles(resolve(process.cwd(), 'tests/fixtures/djvu/sources/bitonal-faint-pencil.djvu'));
+            await page.locator('[data-testid="document-page-source-image"]').first().waitFor({ state: 'visible', timeout: 60_000 });
+            await settleActiveOpen(page);
+
+            await button('View').click();
+            await parityMenuItem(page, 'Zoom In').waitFor();
+            for (const name of ['Single Page', 'Facing Pages', 'Facing (First Page Single)']) {
+                const entry = page.getByRole('menuitemcheckbox', { name, exact: true });
+                expect(await entry.count(), `${name} visible on DjVu`).toBe(1);
+                expect(await entry.getAttribute('aria-disabled'), `${name} disabled on DjVu`).toBe('true');
+            }
+            for (const name of ['Rotate View Clockwise', 'Rotate View Counterclockwise']) {
+                const entry = parityMenuItem(page, name);
+                expect(await entry.count(), `${name} visible on DjVu`).toBe(1);
+                expect(await entry.getAttribute('aria-disabled'), `${name} disabled on DjVu`).toBe('true');
+            }
+            await page.keyboard.press('Escape');
+
+            for (const viewport of [
+                { width: 1440, height: 900 },
+                { width: 780, height: 900 },
+                { width: 360, height: 786 },
+            ]) {
+                await setViewportSizeAndSettle(page, viewport);
+                await button('More tools').click();
+                const sheet = page.getByRole('menu', { name: 'More tools', exact: true });
+                await sheet.waitFor();
+                const sheetMetrics = await sheet.evaluate((el) => {
+                    const rect = el.getBoundingClientRect();
+                    return {
+                        bottom: rect.bottom,
+                        viewportHeight: window.innerHeight,
+                        scrollable: el.scrollHeight <= el.clientHeight + 1 || ['auto', 'scroll'].includes(getComputedStyle(el).overflowY),
+                    };
+                });
+                expect(sheetMetrics.bottom).toBeLessThanOrEqual(sheetMetrics.viewportHeight + 1);
+                expect(sheetMetrics.scrollable).toBe(true);
+
+                await sheet.getByRole('menuitem', { name: 'File', exact: true }).click();
+                const fileSheet = page.getByRole('menu', { name: 'File', exact: true });
+                await fileSheet.waitFor();
+                for (const name of ['Repair PDF and Save', 'Optimize PDF…']) {
+                    const entry = fileSheet.getByRole('menuitem', { name, exact: true });
+                    expect(await entry.count(), `${name} visible in More tools -> File at ${viewport.width}px`).toBe(1);
+                    expect(await entry.getAttribute('aria-disabled'), `${name} disabled at ${viewport.width}px`).toBe('true');
+                    expect(await entry.isDisabled(), `${name} button disabled at ${viewport.width}px`).toBe(true);
+                }
+                await page.keyboard.press('Escape');
+                await sheet.waitFor();
+                await page.keyboard.press('Escape');
+                await sheet.waitFor({ state: 'hidden' });
+            }
             expect(problems).toEqual([]);
         } finally {
             await page.context().close();

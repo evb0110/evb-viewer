@@ -27,38 +27,32 @@
             </AppTooltip>
         </div>
 
-        <div
-            v-if="editable"
-            class="document-bookmarks-toolbar__actions"
-        >
-            <!-- Edit mode keeps the delete slot while nothing is selected, so
-                 selecting a bookmark never changes the toolbar's width or rows. -->
+        <div class="document-bookmarks-toolbar__actions">
             <span
-                v-if="isEditMode"
+                v-if="editable && isEditMode"
                 class="document-bookmarks-toolbar__slot"
-                :class="{ 'is-reserved': selectedDeleteCount === 0 }"
-                :inert="selectedDeleteCount === 0"
                 data-testid="bookmarks-remove-selected-slot"
             >
                 <AppTooltip
-                    :text="t('bookmarks.removeSelectedBookmarks', { count: selectedDeleteCount })"
+                    :text="removeSelectedLabel"
                     :delay-duration="800"
                 >
                     <AppButton
                         type="button"
                         class="document-bookmarks-toolbar__button"
-                        color="error"
+                        :color="selectedDeleteCount > 0 ? 'error' : 'neutral'"
                         variant="ghost"
                         size="sm"
                         square
                         icon="i-ph-trash"
-                        :aria-label="t('bookmarks.removeSelectedBookmarks', { count: selectedDeleteCount })"
+                        :disabled="selectedDeleteCount === 0"
+                        :aria-label="removeSelectedLabel"
                         @click="emit('remove-selected-bookmarks')"
                     />
                 </AppTooltip>
             </span>
             <AppTooltip
-                v-if="isEditMode"
+                v-if="editable && isEditMode"
                 :text="t('bookmarks.addTopLevel')"
                 :delay-duration="800"
             >
@@ -86,6 +80,7 @@
                     variant="ghost"
                     size="sm"
                     square
+                    :disabled="!editable"
                     :icon="isEditMode ? 'i-ph-pencil-simple-line' : 'i-ph-pencil'"
                     :aria-label="isEditMode ? t('bookmarks.exitEditMode') : t('bookmarks.enterEditMode')"
                     :aria-pressed="isEditMode"
@@ -117,6 +112,9 @@ const emit = defineEmits<{
     'remove-selected-bookmarks': [];
 }>();
 const { t } = useTypedI18n();
+const removeSelectedLabel = computed(() =>
+    selectedDeleteCount > 0 ? t('bookmarks.removeSelectedBookmarks', { count: selectedDeleteCount }) : t('bookmarks.removeBookmark'),
+);
 const displayModeOptions = computed<
     Array<{
         id: TDocumentBookmarkDisplayMode;
@@ -168,10 +166,6 @@ const displayModeOptions = computed<
 
 .document-bookmarks-toolbar__slot {
     display: inline-flex;
-}
-
-.document-bookmarks-toolbar__slot.is-reserved {
-    visibility: hidden;
 }
 
 .document-bookmarks-toolbar__button {

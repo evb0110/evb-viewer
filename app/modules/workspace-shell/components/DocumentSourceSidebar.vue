@@ -22,6 +22,14 @@
                 :section-title="sectionTitle"
                 @go-to-page="forwardThumbnailActivation"
             />
+            <template #footer>
+                <PdfSidebarPageNumbering
+                    v-if="source.pageCount > 0"
+                    :total-pages="source.pageCount"
+                    :selected-page-selection="null"
+                    is-djvu-mode
+                />
+            </template>
         </DocumentSidebarPagesPanel>
 
         <div
@@ -75,6 +83,7 @@ import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pa
 import type { IDocumentSearchSession } from '@app/modules/document-viewer/public/search';
 import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
 import { createDocumentSectionLookup, useDocumentBookmarkSession } from '@app/modules/document-viewer/public/bookmarks';
+import { PdfSidebarPageNumbering } from '@app/modules/pdf-viewer/public/component-exports/pdfSidebar';
 import AppSidebarShell from '@app/components/sidebar/AppSidebarShell.vue';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import DocumentBookmarkToolbar from '@app/components/document-viewer/DocumentBookmarkToolbar.vue';
