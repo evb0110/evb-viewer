@@ -1,5 +1,5 @@
 use super::{
-    Action, BusyKind, Command, NoteDraft, PilotEdit, SaveIntent, SaveReceipt, Tool, Viewer,
+    Action, BusyKind, Command, NoteDraft, Picker, PilotEdit, SaveIntent, SaveReceipt, Tool, Viewer,
 };
 use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
@@ -3846,7 +3846,7 @@ fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppC
         cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
     }
     // Protected Save As and Save a Copy probe off the window thread, settle cleanly if another
-    // view supersedes the chooser during the probe, and disarm retry when cancelled.
+    // view supersedes the chooser during the probe, and disarm retry while keeping protections.
     let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
     let source = cx.read(|cx| shared.read(cx).destination());
     let mut lanes = crate::jobs::files::testing::Guard::new(2, Duration::from_secs(60));
@@ -3875,9 +3875,16 @@ fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppC
     }
     view.update(cx, |viewer, cx| {
         viewer.save_refused(crate::engine::Error::new("io", "failed"), cx);
-        assert!(shared.read(cx).failed_save.is_some());
+        assert!(
+            shared
+                .read(cx)
+                .failed_save
+                .is_some_and(|f| f.owner.is_some())
+        );
         viewer.pick_save_as(None, None, cx);
-        assert_eq!(shared.read(cx).failed_save, None);
+        let doc = shared.read(cx);
+        assert!(doc.failed_save.is_some_and(|f| f.owner.is_none()));
+        assert!(doc.unresolved_copy);
     });
     cx.executor()
         .advance_clock(crate::store::reach::BRIEF + Duration::from_millis(100));
@@ -3885,11 +3892,14 @@ fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppC
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
+    click_save_status(cx);
     cx.read(|cx| {
         let doc = shared.read(cx);
-        assert_eq!(doc.failed_save, None);
-        assert!(!doc.unresolved_copy);
+        assert!(doc.failed_save.is_some_and(|f| f.owner.is_none()));
+        assert!(doc.unresolved_copy);
+        assert_eq!(view.read(cx).editor.last_publish_target, None);
     });
+    assert!(!cx.did_prompt_for_new_path() && !cx.did_prompt_for_paths());
     lanes.release();
     fs::remove_dir_all(dir).unwrap();
 }
@@ -4215,7 +4225,7 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
     let (release_b_check, wait_b_check) = futures::channel::oneshot::channel();
     super::CHOICE_GATE.with(|cell| *cell.borrow_mut() = Some(wait_b_check));
     b.update(cx, |viewer, cx| {
-        viewer.pick_save_as_from(rx_b, None, Some(receipt_b), cx);
+        viewer.pick_save_as_from(Picker::Ready(rx_b), None, Some(receipt_b), cx);
     });
     cx.run_until_parked();
 
@@ -4377,7 +4387,7 @@ fn an_older_save_that_fails_while_another_chooser_is_open_asks_nothing_over_it(
         });
         assert!(shared.read(cx).saving);
         b.update(cx, |viewer, cx| {
-            viewer.pick_save_as_from(rx_b, None, Some(receipt_b), cx);
+            viewer.pick_save_as_from(Picker::Ready(rx_b), None, Some(receipt_b), cx);
         });
     });
     cx.run_until_parked();
@@ -4809,14 +4819,14 @@ fn an_older_chooser_that_fails_leaves_the_newer_attempt_alone(cx: &mut gpui::Tes
                     SaveKind::SaveAs => {
                         let (tx, rx) = futures::channel::oneshot::channel();
                         a.update(cx, |viewer, cx| {
-                            viewer.pick_save_as_from(rx, None, Some(receipt_a), cx);
+                            viewer.pick_save_as_from(Picker::Ready(rx), None, Some(receipt_a), cx);
                         });
                         (Some(tx), None)
                     }
                     _ => {
                         let (tx, rx) = futures::channel::oneshot::channel();
                         a.update(cx, |viewer, cx| {
-                            viewer.save_new_copy_from(rx, Some(receipt_a), cx);
+                            viewer.save_new_copy_from(Picker::Ready(rx), Some(receipt_a), cx);
                         });
                         (None, Some(tx))
                     }
@@ -4836,14 +4846,14 @@ fn an_older_chooser_that_fails_leaves_the_newer_attempt_alone(cx: &mut gpui::Tes
                     SaveKind::SaveAs => {
                         let (tx, rx) = futures::channel::oneshot::channel();
                         b.update(cx, |viewer, cx| {
-                            viewer.pick_save_as_from(rx, None, None, cx);
+                            viewer.pick_save_as_from(Picker::Ready(rx), None, None, cx);
                         });
                         tx.send(Ok(Some(b_copy.clone()))).unwrap();
                     }
                     _ => {
                         let (tx, rx) = futures::channel::oneshot::channel();
                         b.update(cx, |viewer, cx| {
-                            viewer.save_new_copy_from(rx, None, cx);
+                            viewer.save_new_copy_from(Picker::Ready(rx), None, cx);
                         });
                         tx.send(Ok(Some(vec![b_folder.clone()]))).unwrap();
                     }

@@ -2535,71 +2535,20 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        let source = shared.read(cx).destination();
-        let directory = crate::output::folder(&source);
-        let plan = shared.read(cx).save_as_name_plan();
-        if let Some((Some(own), fallback)) = plan {
-            let (tx, destination) = futures::channel::oneshot::channel();
-            let turn = receipt.as_ref().map(|r| r.turn.clone());
-            self.pick_save_as_from(destination, changed, receipt, cx);
-            let chooser = shared.read(cx).current_chooser();
-            self.probe_before_prompt(
-                shared,
-                own,
-                fallback,
-                turn,
-                chooser,
-                tx,
-                move |name, cx| cx.prompt_for_new_path(&directory, Some(&name)),
-                cx,
-            );
-            return;
-        }
-        let name = plan.map(|(_, name)| name);
-        let destination = cx.prompt_for_new_path(&directory, name.as_deref());
-        self.pick_save_as_from(destination, changed, receipt, cx);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn probe_before_prompt<T: Send + 'static>(
-        &self,
-        shared: Entity<crate::workspace::document::SharedDocument>,
-        own: std::path::PathBuf,
-        fallback: String,
-        turn: Option<crate::assistant::scope::Turn>,
-        chooser: u64,
-        tx: futures::channel::oneshot::Sender<gpui::Result<Option<T>>>,
-        open: impl FnOnce(
-            String,
-            &mut App,
-        ) -> futures::channel::oneshot::Receiver<gpui::Result<Option<T>>>
-        + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            let name = resolve_copy_name(own, fallback, cx.background_executor()).await;
-            let current = this
-                .read_with(cx, |v, cx| {
-                    v.shared() == Some(&shared)
-                        && turn.as_ref().is_none_or(|t| v.agent_current(t, cx))
-                        && shared.read(cx).is_newest_chooser(chooser)
-                })
-                .unwrap_or(false);
-            if !current {
-                let _ = tx.send(Ok(None));
-                return;
+        let picker = match shared.read(cx).save_as_name_plan() {
+            Some((Some(own), fallback)) => Picker::AfterName(own, fallback),
+            plan => {
+                let directory = crate::output::folder(&shared.read(cx).destination());
+                let name = plan.map(|(_, name)| name);
+                Picker::Ready(cx.prompt_for_new_path(&directory, name.as_deref()))
             }
-            let rx = cx.update(|cx| open(name, cx));
-            if let Ok(choice) = rx.await {
-                let _ = tx.send(choice);
-            }
-        })
-        .detach();
+        };
+        self.pick_save_as_from(picker, changed, receipt, cx);
     }
 
     fn pick_save_as_from(
         &mut self,
-        destination: futures::channel::oneshot::Receiver<gpui::Result<Option<std::path::PathBuf>>>,
+        picker: Picker<std::path::PathBuf>,
         changed: Option<std::path::PathBuf>,
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
@@ -2612,6 +2561,7 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
+        let directory = crate::output::folder(&shared.read(cx).destination());
         let mut chooser = shared.update(cx, |doc, cx| doc.open_chooser(&self.tab.id, cx));
         self.editor.busy = Some(BusyKind::Picker);
         // Asked again after a refusal, which stays on view.
@@ -2620,10 +2570,21 @@ impl Viewer {
         }
         self.sync_loading_delays(cx);
         cx.spawn(async move |this, cx| {
-            let choice = destination
-                .await
-                .map_err(|e| Error::new("dialog", e))
-                .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
+            let destination = match picker {
+                Picker::Ready(rx) => Some(rx),
+                Picker::AfterName(own, fallback) => {
+                    let name = resolve_copy_name(own, fallback, cx.background_executor()).await;
+                    chooser_current(&this, &shared, receipt.as_ref(), chooser, cx)
+                        .then(|| cx.update(|cx| cx.prompt_for_new_path(&directory, Some(&name))))
+                }
+            };
+            let choice = match destination {
+                Some(rx) => rx
+                    .await
+                    .map_err(|e| Error::new("dialog", e))
+                    .and_then(|value| value.map_err(|e| Error::new("dialog", e))),
+                None => Ok(None),
+            };
             let closed = std::time::SystemTime::now();
             let choice = match &receipt {
                 Some(r) if this.read_with(cx, |v, cx| r.stale(v, cx)).unwrap_or(true) => Ok(None),
@@ -2733,71 +2694,16 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return self.settle_close(false, cx);
         };
-        let prompt = gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
+        let picker = match shared.read(cx).save_as_name_plan() {
+            Some((Some(own), fallback)) => Picker::AfterName(own, fallback),
+            _ => Picker::Ready(cx.prompt_for_paths(new_copy_prompt())),
         };
-        let (own, fallback) = Self::new_copy_name_plan(shared.read(cx));
-        if let Some(own) = own {
-            let (tx, folder) = futures::channel::oneshot::channel();
-            let (name_tx, name_rx) = futures::channel::oneshot::channel();
-            let turn = receipt.as_ref().map(|r| r.turn.clone());
-            self.save_new_copy_from_channel(folder, Some(name_rx), fallback.clone(), receipt, cx);
-            let chooser = shared.read(cx).current_chooser();
-            self.probe_before_prompt(
-                shared,
-                own,
-                fallback,
-                turn,
-                chooser,
-                tx,
-                move |name, cx| {
-                    let _ = name_tx.send(name);
-                    cx.prompt_for_paths(prompt)
-                },
-                cx,
-            );
-            return;
-        }
-        let folder = cx.prompt_for_paths(prompt);
-        self.save_new_copy_from_channel(folder, None, fallback, receipt, cx);
+        self.save_new_copy_from(picker, receipt, cx);
     }
 
-    fn new_copy_name_plan(
-        shared: &crate::workspace::document::SharedDocument,
-    ) -> (Option<std::path::PathBuf>, String) {
-        if let Some(plan) = shared.save_as_name_plan() {
-            return plan;
-        }
-        let name = shared
-            .destination()
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "document.pdf".into());
-        (None, name)
-    }
-
-    #[cfg(test)]
     fn save_new_copy_from(
         &mut self,
-        folder: futures::channel::oneshot::Receiver<gpui::Result<Option<Vec<std::path::PathBuf>>>>,
-        receipt: Option<SaveReceipt>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(shared) = self.shared().cloned() else {
-            return self.settle_close(false, cx);
-        };
-        let (_, name) = Self::new_copy_name_plan(shared.read(cx));
-        self.save_new_copy_from_channel(folder, None, name, receipt, cx);
-    }
-
-    fn save_new_copy_from_channel(
-        &mut self,
-        folder: futures::channel::oneshot::Receiver<gpui::Result<Option<Vec<std::path::PathBuf>>>>,
-        name_rx: Option<futures::channel::oneshot::Receiver<String>>,
-        fallback: String,
+        picker: Picker<Vec<std::path::PathBuf>>,
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
@@ -2808,13 +2714,36 @@ impl Viewer {
             return self.settle_close(false, cx);
         };
         let chooser = shared.update(cx, |document, cx| document.open_chooser(&self.tab.id, cx));
+        let fallback = {
+            let shared = shared.read(cx);
+            shared
+                .save_as_name_plan()
+                .map(|(_, name)| name)
+                .or_else(|| {
+                    let file = shared.destination();
+                    Some(file.file_name()?.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| "document.pdf".into())
+        };
         self.editor.busy = Some(BusyKind::Picker);
         self.sync_loading_delays(cx);
         cx.spawn(async move |this, cx| {
-            let folder = match folder.await {
-                Ok(Ok(chosen)) => Ok(chosen.and_then(|mut folders| folders.pop())),
-                Ok(Err(error)) => Err(Error::new("dialog", error)),
-                Err(error) => Err(Error::new("dialog", error)),
+            let (folder, name) = match picker {
+                Picker::Ready(rx) => (Some(rx), fallback),
+                Picker::AfterName(own, fallback) => {
+                    let name = resolve_copy_name(own, fallback, cx.background_executor()).await;
+                    let rx = chooser_current(&this, &shared, receipt.as_ref(), chooser, cx)
+                        .then(|| cx.update(|cx| cx.prompt_for_paths(new_copy_prompt())));
+                    (rx, name)
+                }
+            };
+            let folder = match folder {
+                Some(rx) => match rx.await {
+                    Ok(Ok(chosen)) => Ok(chosen.and_then(|mut folders| folders.pop())),
+                    Ok(Err(error)) => Err(Error::new("dialog", error)),
+                    Err(error) => Err(Error::new("dialog", error)),
+                },
+                None => Ok(None),
             };
             if !this
                 .read_with(cx, |viewer, _| viewer.shared() == Some(&shared))
@@ -2839,9 +2768,6 @@ impl Viewer {
                 if receipt.as_ref().is_some_and(|r| r.stale(viewer, cx)) {
                     viewer.settle_close(false, cx);
                 } else {
-                    let name = name_rx
-                        .and_then(|mut rx| rx.try_recv().ok().flatten())
-                        .unwrap_or(fallback);
                     viewer.new_copy_folder_chosen(chooser, folder, name, receipt.take(), cx);
                 }
                 viewer.resume_ocr_save(cx);
@@ -3270,6 +3196,35 @@ impl Viewer {
         })
         .detach();
     }
+}
+
+enum Picker<T> {
+    Ready(futures::channel::oneshot::Receiver<gpui::Result<Option<T>>>),
+    AfterName(std::path::PathBuf, String),
+}
+
+fn new_copy_prompt() -> gpui::PathPromptOptions {
+    gpui::PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: None,
+    }
+}
+
+fn chooser_current(
+    this: &gpui::WeakEntity<Viewer>,
+    shared: &Entity<crate::workspace::document::SharedDocument>,
+    receipt: Option<&SaveReceipt>,
+    chooser: u64,
+    cx: &gpui::AsyncApp,
+) -> bool {
+    this.read_with(cx, |v, cx| {
+        v.shared() == Some(shared)
+            && receipt.is_none_or(|r| !r.stale(v, cx))
+            && shared.read(cx).is_newest_chooser(chooser)
+    })
+    .unwrap_or(false)
 }
 
 /// Resolves a free `(copy)` filename beside `own` off the window thread, falling back on a silent drive.
