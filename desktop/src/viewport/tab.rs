@@ -3870,6 +3870,9 @@ pub(super) mod tests {
             viewer.accept(opened, cx);
         };
 
+        // The page its row in Recent Files names.
+        let row = |cx: &gpui::App| session::opening_page(&session::recent_entries(cx)[0], cx);
+
         // Leave the book on page 4 at a custom zoom while the setting is still missing (OFF).
         view.update_in(cx, |viewer, _, cx| {
             open_plain(viewer, cx);
@@ -3893,6 +3896,7 @@ pub(super) mod tests {
             assert_eq!(viewer.page, 1);
             assert_eq!(viewer.zoom, Zoom::FitWidth);
             assert!(session::reading_views(cx).is_none());
+            assert_eq!(row(cx), None);
             viewer.close(cx);
         });
         cx.run_until_parked();
@@ -3913,6 +3917,7 @@ pub(super) mod tests {
             viewer.zoom = Zoom::FitWidth;
             open_plain(viewer, cx);
             assert_eq!(viewer.page, 4);
+            assert_eq!(row(cx), Some((4, 6)));
             assert_eq!(viewer.zoom, Zoom::Manual(1.5));
             viewer.close(cx);
         });
@@ -3934,6 +3939,7 @@ pub(super) mod tests {
             open_plain(viewer, cx);
             assert_eq!(viewer.page, 1);
             assert_eq!(viewer.zoom, Zoom::FitWidth);
+            assert_eq!(row(cx), None);
             viewer.close(cx);
         });
     }
