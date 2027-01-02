@@ -2977,6 +2977,9 @@ export default {
             timeout: 'OCR-bewerking verlopen na 30 minuten',
             start: 'Kan OCR niet starten',
             noPdfData: 'Geen PDF-gegevens of -pad in antwoord',
+            checkSource:
+                'Het originele pdf-bestand kon niet worden gelezen om de kopie te controleren. Zorg dat het beschikbaar is en probeer het opnieuw.',
+            checkCopy: 'De nieuwe kopie is niet door de controle gekomen. Het origineel is ongewijzigd. Probeer het opnieuw.',
             createSearchablePdf: 'Kan doorzoekbare PDF niet maken',
             documentChanged: 'Het document is tijdens de OCR gewijzigd, daarom zijn de resultaten niet toegepast. Voer OCR opnieuw uit.',
             fileChanged:

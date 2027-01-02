@@ -7,7 +7,8 @@ import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createMirrorClient, mirrorDrillPrefix, parseMirrorChannelArgs, resolveMirrorChannel } from './publish-release-mirror.mjs';
 import { assertReleaseRecordSize } from './desktopReleaseFiles.mjs';
-import { isReleaseTagForChannel } from './releaseTag.mjs';
+import { parseChecksumManifest } from './release-checksums.mjs';
+import { MAC_ONLY_MARKER, isReleaseTagForChannel } from './releaseTag.mjs';
 import { androidAssetNames, verifyAndroidBlobBytes, verifySignedAndroidManifest } from './androidReleaseArtifacts.mjs';
 import {
     DEFAULT_UPDATES_MIRROR_METADATA_URL,
@@ -370,12 +371,14 @@ async function verifyMirrorObjects({
     };
 }
 
-/** @param {string} tag @param {{repository?: string, channel?: string, drillRunId?: string, fetchFn?: typeof fetch, delayFn?: TDelay, env?: NodeJS.ProcessEnv, createMirrorClientFn?: typeof createMirrorClient}} [options] */
+/** @param {string} tag @param {{repository?: string, channel?: string, common?: string, sums?: {name: string, sha256: string}[], drillRunId?: string, fetchFn?: typeof fetch, delayFn?: TDelay, env?: NodeJS.ProcessEnv, createMirrorClientFn?: typeof createMirrorClient}} [options] */
 async function verify(
     tag,
     {
         repository = process.env.GITHUB_REPOSITORY,
         channel: requestedChannel,
+        common,
+        sums,
         drillRunId,
         fetchFn = fetch,
         delayFn = wait,
@@ -390,31 +393,56 @@ async function verify(
     if (tag !== '--latest' || drillRunId !== undefined) {
         mirrorUrls(tag, drillRunId);
     }
+    if (
+        common !== undefined &&
+        (drillRunId !== undefined || tag === '--latest' || !isReleaseTagForChannel(common, 'stable') || !sums?.length)
+    ) {
+        throw new Error('Mac-only verification requires a stable tag, a stable common fallback tag, and checksums');
+    }
     let requireAndroid = false;
     if (!drillRunId) {
         // An anonymous call shares its runner's address-wide limit of 60 an hour; a token has its own.
         const token = env.GH_TOKEN || env.GITHUB_TOKEN;
-        const response = await readPublic(
-            { fetchFn, delayFn },
-            `https://api.github.com/repos/${repository}/releases/latest`,
-            token ? { headers: { authorization: `Bearer ${token}` } } : undefined,
-        );
+        const auth = token ? { headers: { authorization: `Bearer ${token}` } } : undefined;
+        const response = await readPublic({ fetchFn, delayFn }, `https://api.github.com/repos/${repository}/releases/latest`, auth);
         const releaseText = await response.text();
         assertReleaseRecordSize(`GitHub latest release record`, releaseText);
         const release = JSON.parse(releaseText);
         if (!isReleaseTagForChannel(release.tag_name, 'stable') || release.draft === true || release.prerelease === true) {
             throw new Error('GitHub latest is not a published stable release');
         }
-        if (tag !== '--latest' && release.tag_name !== tag) {
-            throw new Error(`GitHub latest release is ${release.tag_name ?? 'missing'}, expected ${tag}`);
+        const expectedLatest = common ?? tag;
+        if (expectedLatest !== '--latest' && release.tag_name !== expectedLatest) {
+            throw new Error(`GitHub latest release is ${release.tag_name ?? 'missing'}, expected ${expectedLatest}`);
         }
-        tag = release.tag_name;
-        requireAndroid = hasAndroidPackage(release.assets ?? [], tag, false);
+        if (common) {
+            if ((release.assets ?? []).some((/** @type {{name?: unknown}} */ asset) => asset.name === MAC_ONLY_MARKER)) {
+                throw new Error(`GitHub latest release ${common} must not carry ${MAC_ONLY_MARKER}`);
+            }
+            const tagResponse = await readPublic(
+                { fetchFn, delayFn },
+                `https://api.github.com/repos/${repository}/releases/tags/${encodeURIComponent(tag)}`,
+                auth,
+            );
+            const tagText = await tagResponse.text();
+            assertReleaseRecordSize(`GitHub release ${tag} record`, tagText);
+            const macRelease = JSON.parse(tagText);
+            if (macRelease.tag_name !== tag || macRelease.draft === true || macRelease.prerelease === true) {
+                throw new Error(`GitHub release ${tag} is not a published stable release`);
+            }
+            if (!(macRelease.assets ?? []).some((/** @type {{name?: unknown}} */ asset) => asset.name === MAC_ONLY_MARKER)) {
+                throw new Error(`GitHub release ${tag} is missing ${MAC_ONLY_MARKER}`);
+            }
+        } else {
+            tag = release.tag_name;
+            requireAndroid = hasAndroidPackage(release.assets ?? [], tag, false);
+        }
     }
     return verifyMirrorObjects({
         tag,
         channel,
         requireAndroid,
+        ...(common && sums ? { common, sums } : {}),
         ...(drillRunId ? { drillRunId } : {}),
         fetchFn,
         delayFn,
@@ -428,11 +456,31 @@ export { verify, verifyMirrorObjects };
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
     try {
         const { args, channel } = parseMirrorChannelArgs(process.argv.slice(2));
-        const [tag, drillFlag, runId] = args;
-        if (!tag || !(args.length === 1 || (args.length === 3 && drillFlag === '--drill' && runId))) {
-            throw new Error('Usage: verifyReleaseMirror.mjs <release tag|--latest> [--channel stable] [--drill <run id>]');
+        const usage =
+            'Usage: verifyReleaseMirror.mjs <release tag|--latest> [--channel stable] [--drill <run id>] [--common <tag> --checksums <file>]';
+        let tag;
+        let runId;
+        let common;
+        let checksumsPath;
+        for (let index = 0; index < args.length; index += 1) {
+            const value = args[index] ?? '';
+            if (value === '--drill' && !runId && index + 1 < args.length) {
+                runId = args[(index += 1)];
+            } else if (value === '--common' && !common && index + 1 < args.length) {
+                common = args[(index += 1)];
+            } else if (value === '--checksums' && !checksumsPath && index + 1 < args.length) {
+                checksumsPath = args[(index += 1)];
+            } else if (!tag && (!value.startsWith('--') || value === '--latest')) {
+                tag = value;
+            } else {
+                throw new Error(usage);
+            }
         }
-        const result = await verify(tag, { channel, ...(runId ? { drillRunId: runId } : {}) });
+        if (!tag || Boolean(common) !== Boolean(checksumsPath) || (common && (runId || tag === '--latest'))) {
+            throw new Error(usage);
+        }
+        const sums = checksumsPath ? parseChecksumManifest(await readFile(checksumsPath, 'utf8')) : undefined;
+        const result = await verify(tag, { channel, ...(runId ? { drillRunId: runId } : {}), ...(common && sums ? { common, sums } : {}) });
         process.stdout.write(
             result.publicRoute
                 ? `Public GitHub and updater mirror both serve ${tag}.\n`
