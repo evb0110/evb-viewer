@@ -144,7 +144,7 @@ impl Installer for Mac {
             previous,
         );
         *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
-        // The app that opened this copy waits for its first page.
+        // The app that opened this copy waits for its usable start.
         let awaited = || {
             macos::start_is_awaited(bundle, &self.dir).unwrap_or_else(|error| {
                 log::warn!("asked again later: {error}");

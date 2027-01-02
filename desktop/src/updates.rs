@@ -344,7 +344,7 @@ trait Installer: Send + Sync {
     fn setup_runs(&self) -> bool {
         false
     }
-    /// Whether an open handoff ends without a usable page. Then nothing is
+    /// Whether an open handoff ends without a usable start. Then nothing is
     /// confirmed, and only [`Updates::look_again`] reads it after the start.
     fn ends_by_itself(&self) -> bool {
         false
@@ -1493,7 +1493,7 @@ impl Updates {
         })
     }
 
-    /// Work for a background thread at the first drawn page or Start page. Only
+    /// Work for a background thread once the app shows that it is usable. Only
     /// after it does an update give up the version it replaced.
     pub fn confirm_start(&mut self) -> Option<Confirmation> {
         self.usable = true;
@@ -1546,7 +1546,7 @@ impl Updates {
         Some(report)
     }
 
-    /// Instead of [`Self::confirm_start`] in an app that quits before a usable page.
+    /// Instead of [`Self::confirm_start`] in an app that quits before it is usable.
     pub fn report_start(&self) -> Result<(), String> {
         match &self.unconfirmed {
             Some((installer, running)) => installer.report(running),
@@ -1558,22 +1558,6 @@ impl Updates {
         self.health
             .as_ref()
             .map(|h| h.store.record_launch(&h.ticket))
-    }
-
-    pub fn record_session_inspected(
-        &self,
-        documents: u32,
-    ) -> Option<Result<CandidateStatus, HealthError>> {
-        self.health
-            .as_ref()
-            .map(|h| h.store.record_session_inspected(&h.ticket, documents))
-    }
-
-    /// Ordinary quit or Event::Exit, only once exit is irrevocable.
-    pub fn record_clean_shutdown(&self) -> Option<Result<CandidateStatus, HealthError>> {
-        self.health
-            .as_ref()
-            .map(|h| h.store.record_clean_shutdown(&h.ticket))
     }
 }
 
