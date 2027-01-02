@@ -960,7 +960,7 @@ impl Viewer {
                 // Respect manual rail scrolling without yanking back once the cooldown ends.
                 self.rail.followed = self.page;
                 self.rail.follow_settle_task = None;
-            } else if !self.quiet.moving(now) {
+            } else if previous.is_none() || !self.quiet.moving(now) {
                 let page_idx = self.page.wrapping_sub(1);
                 if page_idx < self.rail.page_count
                     && let Some(next_scroll) = resolve_reveal_scroll_top(

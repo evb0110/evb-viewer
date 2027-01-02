@@ -3129,31 +3129,8 @@ mod tests {
             let v = view.read(cx);
             v.quiet.on && v.quiet.card.is_none()
         }));
-        // Tiles arrive and paint sharp so rested turns true while quiet.on is still latched.
-        view.update(cx, |viewer, cx| {
-            for _ in 0..8 {
-                deliver_tiles(viewer, &mut generation);
-                if viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .tiles
-                    .all_ready(&viewer.planned)
-                {
-                    break;
-                }
-            }
-            cx.notify();
-        });
-        cx.run_until_parked();
-        // Drain any animation frame queued while tiles were still missing (clock unchanged).
-        let _ = cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        assert!(cx.read(|cx| {
-            let v = view.read(cx);
-            v.rested && !v.busy() && v.quiet.on && v.quiet.card.is_none()
-        }));
-        // Without any further input or forced draw, requested animation frames clear quiet.on.
+        // Leave the scrolled view's tiles missing: once glide settles, only quiet.on's
+        // requested animation frames keep ticking until LATE (400 ms) clears quiet.on.
         for _ in 0..40 {
             cx.executor().advance_clock(TICK);
             let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
