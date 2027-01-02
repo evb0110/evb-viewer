@@ -253,4 +253,100 @@ describe('optimized copy adoption', () => {
             },
         });
     });
+
+    function createAdoptionFailureHarness() {
+        const previousWorkingPath = requireDocumentRef('browser://documents/work.pdf');
+        const originalSignedPath = requireDocumentRef('browser://documents/signed-original.pdf');
+        const saveAsPath = requireDocumentRef('browser://documents/signed-copy.pdf');
+        const nextWorkingPath = requireDocumentRef('browser://documents/work-copy.pdf');
+        const cleanupFile = vi.fn(async () => undefined);
+        const writeOptimized = vi.fn<TPreparedPdfOptimizeCandidateSave>(async () => savedResult());
+        setBrowserPlatformApi(
+            createPlatformApiFixture({
+                overrides: {
+                    documentFiles: {
+                        savePdfAs: vi.fn(async () => saveAsPath),
+                        prepareOptimizedPdfCandidate: vi.fn(async () => READY),
+                        prepareSaveOptimizedPdfCandidate: vi.fn(async () => writeOptimized),
+                    },
+                    documentWorkingCopy: {
+                        createWorkingCopyFromPath: vi.fn(async () => nextWorkingPath),
+                        cleanupFile,
+                    },
+                },
+            }),
+        );
+
+        const workingCopyPath = ref(previousWorkingPath);
+        const originalPath = ref(originalSignedPath);
+        const requiresSaveAsOnFirstSave = ref(true);
+        const documentRevisionToken = ref<string | null>('rev-1');
+        const persistence = createDocumentPersistence(
+            cast({
+                workingCopyPath,
+                originalPath,
+                requiresSaveAsOnFirstSave,
+                documentRevisionToken,
+                pdfSrc: ref<null | Blob>(null),
+                pdfReloadSrc: ref<null | Blob>(null),
+                pdfData: ref<Uint8Array | null>(null),
+                lastSaveMode: ref(null),
+                isActiveWorkingCopy: (path: string) => workingCopyPath.value === path,
+            }),
+            cast({
+                captureHistoryCleanState: () => vi.fn(async () => undefined),
+                readPdfStateFromPath: vi.fn(async () => ({ pdfData: new Uint8Array([37, 80, 68, 70]), pdfSrc: new Blob() })),
+                refreshDocumentRevisionToken: vi.fn(async () => {
+                    throw new Error('revision lookup failed');
+                }),
+                deferPdfConformanceProfile: vi.fn(),
+                toPdfBlob: () => new Blob(),
+            }),
+        );
+
+        const { deps } = createDeps({
+            workingCopyPath,
+            originalPath,
+            documentRevisionToken: cast(documentRevisionToken),
+            saveWorkingCopyAs: persistence.saveWorkingCopyAs,
+            optimizeWorkingCopyAsCopy: persistence.optimizeWorkingCopyAsCopy,
+        });
+        return {
+            service: useWorkspaceSaveServiceForTest(deps),
+            previousWorkingPath,
+            originalSignedPath,
+            nextWorkingPath,
+            workingCopyPath,
+            originalPath,
+            requiresSaveAsOnFirstSave,
+            cleanupFile,
+        };
+    }
+
+    it('keeps original path, Save As protection, and working copy when Save As adoption fails', async () => {
+        const harness = createAdoptionFailureHarness();
+
+        await expect(harness.service.handleSaveAs()).resolves.toBe(false);
+        expect(harness.workingCopyPath.value).toBe(harness.previousWorkingPath);
+        expect(harness.originalPath.value).toBe(harness.originalSignedPath);
+        expect(harness.requiresSaveAsOnFirstSave.value).toBe(true);
+        expect(harness.cleanupFile).toHaveBeenCalledWith(harness.nextWorkingPath);
+        expect(harness.cleanupFile).not.toHaveBeenCalledWith(harness.previousWorkingPath);
+    });
+
+    it('keeps original path, Save As protection, and working copy when Optimize Copy adoption fails', async () => {
+        const harness = createAdoptionFailureHarness();
+
+        const session = await prepareReadyCandidate(harness.service);
+        await expect(harness.service.saveOptimizedPdfCandidate(session)).resolves.toStrictEqual({
+            outcome: 'saved',
+            result: savedResult(),
+            adoptionFailed: true,
+        });
+        expect(harness.workingCopyPath.value).toBe(harness.previousWorkingPath);
+        expect(harness.originalPath.value).toBe(harness.originalSignedPath);
+        expect(harness.requiresSaveAsOnFirstSave.value).toBe(true);
+        expect(harness.cleanupFile).toHaveBeenCalledWith(harness.nextWorkingPath);
+        expect(harness.cleanupFile).not.toHaveBeenCalledWith(harness.previousWorkingPath);
+    });
 });

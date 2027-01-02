@@ -474,6 +474,53 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
         );
     }
 
+    /** Switches the document to `savedPath` only once committing the saved working copy succeeds. */
+    async function adoptSavedWorkingCopy(
+        savedPath: TDocumentRef,
+        previousWorkingPath: TDocumentRef,
+        savedWorkingPath: TDocumentRef,
+        requestedSaveMode: TPdfSaveMode,
+        commit: () => ReturnType<typeof commitPersistedPdfState>,
+    ): Promise<IPdfPersistResult> {
+        const previousRevisionToken = state.documentRevisionToken.value;
+        let adopted = false;
+        try {
+            const committed = await commit();
+            if (!committed) {
+                return createStalePersistResult(requestedSaveMode, true);
+            }
+            adopted = true;
+            state.originalPath.value = savedPath;
+            state.requiresSaveAsOnFirstSave.value = false;
+            state.lastSaveMode.value = requestedSaveMode;
+            return { ...createPersistResult(true, requestedSaveMode, true, savedPath), ...committed };
+        } finally {
+            if (previousWorkingPath !== savedWorkingPath) {
+                if (!adopted && state.isActiveWorkingCopy(savedWorkingPath)) {
+                    state.workingCopyPath.value = previousWorkingPath;
+                    state.documentRevisionToken.value = previousRevisionToken;
+                }
+                const cleanupPath = !adopted && state.isActiveWorkingCopy(previousWorkingPath) ? savedWorkingPath : previousWorkingPath;
+                if (!state.isActiveWorkingCopy(cleanupPath)) {
+                    void runDetached(() => getDocumentWorkingCopyCapability().cleanupFile(cleanupPath), {
+                        category: 'background-diagnostic',
+                        scope: 'workspace',
+                        message: adopted
+                            ? 'Failed to cleanup previous saved working copy'
+                            : 'Failed to cleanup unadopted saved working copy',
+                    });
+                }
+                if (!adopted && !state.isActiveWorkingCopy(previousWorkingPath) && !state.isActiveWorkingCopy(savedWorkingPath)) {
+                    void runDetached(() => getDocumentWorkingCopyCapability().cleanupFile(savedWorkingPath), {
+                        category: 'background-diagnostic',
+                        scope: 'workspace',
+                        message: 'Failed to cleanup stale saved working copy',
+                    });
+                }
+            }
+        }
+    }
+
     /** The document continues from an optimized copy saved at `savedPath`. */
     async function adoptOptimizedCopy(
         savedPath: TDocumentRef,
@@ -512,24 +559,9 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             state.workingCopyPath.value = nextWorkingPath;
             savedWorkingPath = nextWorkingPath;
         }
-        try {
-            state.originalPath.value = savedPath;
-            state.requiresSaveAsOnFirstSave.value = false;
-            const committed = await commitPersistedPdfState(undefined, savedWorkingPath, markClean);
-            if (!committed) {
-                return createStalePersistResult(requestedSaveMode, true);
-            }
-            state.lastSaveMode.value = requestedSaveMode;
-            return { ...createPersistResult(true, requestedSaveMode, true, savedPath), ...committed };
-        } finally {
-            if (previousWorkingPath !== savedWorkingPath) {
-                void runDetached(() => getDocumentWorkingCopyCapability().cleanupFile(previousWorkingPath), {
-                    category: 'background-diagnostic',
-                    scope: 'workspace',
-                    message: 'Failed to cleanup previous saved working copy',
-                });
-            }
-        }
+        return adoptSavedWorkingCopy(savedPath, previousWorkingPath, savedWorkingPath, requestedSaveMode, () =>
+            commitPersistedPdfState(undefined, savedWorkingPath, markClean),
+        );
     }
 
     async function trySavePdfNativeMutations(
@@ -963,24 +995,25 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                             }
                             savedWorkingPath = nextWorkingPath;
                         }
-                        state.originalPath.value = savedPath;
-                        state.requiresSaveAsOnFirstSave.value = false;
-                        // The window now shows the file it wrote, which may hold more than it showed (a changed original
-                        // under its edits, a repair or an optimization), as a page operation's result does. A Save As
-                        // that kept the working copy and its revision published the bytes on screen, which stay.
-                        const keepsLoadedSource =
-                            opts?.preserveLoadedSource === true &&
-                            savedWorkingPath === previousWorkingPath &&
-                            (await getDocumentFilesCapability().getDocumentRevision(savedWorkingPath)).token ===
-                                revisionOptions?.expectedDocumentRevisionToken;
-                        const committed = await commitPersistedPdfState(data, savedWorkingPath, markClean, {
-                            preserveLoadedSource: keepsLoadedSource,
-                        });
-                        if (!committed) {
-                            return createStalePersistResult(requestedSaveMode, true);
-                        }
-                        state.lastSaveMode.value = requestedSaveMode;
-                        return { ...createPersistResult(true, requestedSaveMode, true, savedPath), ...committed };
+                        return await adoptSavedWorkingCopy(
+                            savedPath,
+                            previousWorkingPath,
+                            savedWorkingPath,
+                            requestedSaveMode,
+                            async () => {
+                                // The window now shows the file it wrote, which may hold more than it showed (a changed original
+                                // under its edits, a repair or an optimization), as a page operation's result does. A Save As
+                                // that kept the working copy and its revision published the bytes on screen, which stay.
+                                const keepsLoadedSource =
+                                    opts?.preserveLoadedSource === true &&
+                                    savedWorkingPath === previousWorkingPath &&
+                                    (await getDocumentFilesCapability().getDocumentRevision(savedWorkingPath)).token ===
+                                        revisionOptions?.expectedDocumentRevisionToken;
+                                return commitPersistedPdfState(data, savedWorkingPath, markClean, {
+                                    preserveLoadedSource: keepsLoadedSource,
+                                });
+                            },
+                        );
                     }
                     return createCancelledPersistResult(requestedSaveMode);
                 } catch (error) {
@@ -988,14 +1021,6 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                         throw new SavePublicationError(error, { externalWriteCommitted: true });
                     }
                     throw error;
-                } finally {
-                    if (savedPath && state.workingCopyPath.value !== previousWorkingPath) {
-                        void runDetached(() => getDocumentWorkingCopyCapability().cleanupFile(previousWorkingPath), {
-                            category: 'background-diagnostic',
-                            scope: 'workspace',
-                            message: 'Failed to cleanup previous saved working copy',
-                        });
-                    }
                 }
             },
             opts?.expectedWorkingPath,
