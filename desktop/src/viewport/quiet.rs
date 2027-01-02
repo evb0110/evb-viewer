@@ -2944,7 +2944,8 @@ mod tests {
     }
 
     /// What left the glass keeps one copy, so a large window has room for two old views: the
-    /// page just passed and the view the motion began at. Four tiles come in each frame.
+    /// page just passed and the view the motion began at. Four tiles come in each frame. The
+    /// last time the view is whole at the turn and none come after it: what shows was kept.
     #[gpui::test]
     fn a_large_window_keeps_the_page_just_passed_and_the_start(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("two-old-views", cx);
@@ -2978,7 +2979,7 @@ mod tests {
                 (missing, drawn)
             })
         };
-        for (on, back) in [(3, 1), (8, 8)] {
+        for (on, back, tiles) in [(3, 1, 4), (8, 8, 4), (3, 3, 0)] {
             view.update(cx, |viewer, cx| {
                 let doc = viewer.document.as_mut().unwrap();
                 doc.tiles.close(&mut viewer.ledger);
@@ -3003,13 +3004,22 @@ mod tests {
             for _ in 0..40 {
                 frame(0.0, usize::MAX, cx);
             }
-            let (mut missing, mut drawn) = (0, Vec::new());
-            for way in [vec![1.0; on * 6], vec![-1.0; back * 6]].concat() {
-                let (gone, came) = frame(way, 4, cx);
-                missing = gone;
+            let (mut missing, mut drawn) = (Vec::new(), Vec::new());
+            let mut steps = [vec![(1.0, 4); on * 6], vec![(-1.0, tiles); back * 6]].concat();
+            if tiles == 0 {
+                steps[on * 6 - 1].1 = usize::MAX;
+            }
+            for (way, tiles) in steps {
+                let (gone, came) = frame(way, tiles, cx);
+                missing.push(gone);
                 drawn.extend(came);
             }
-            assert_eq!(missing, 0, "missing at the end of {on} on, {back} back");
+            let end = missing.last();
+            assert_eq!(end, Some(&0), "missing at the end of {on} on, {back} back");
+            if tiles == 0 {
+                let passed = &missing[on * 6..][..8];
+                assert_eq!(passed, [0; 8], "missing in the views just passed");
+            }
             if back == 1 {
                 let once: std::collections::HashSet<_> = drawn.iter().collect();
                 assert_eq!(drawn.len(), once.len(), "drawn twice");
