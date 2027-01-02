@@ -36,9 +36,13 @@ pub enum Job {
     DjvuRead(crate::djvu_read::DjvuReadOptions),
     Fingerprint,
     Ocr(crate::ocr::OcrOptions),
+    #[cfg(not(target_family = "wasm"))]
     OcrPages(crate::ocr::OcrOptions),
+    #[cfg(not(target_family = "wasm"))]
     OcrWrite(crate::ocr::OcrWriteOptions),
+    #[cfg(not(target_family = "wasm"))]
     OcrLanguage([u32; 2]),
+    #[cfg(not(target_family = "wasm"))]
     OcrScanLanguage([u32; 2]),
     Optimize(evb_pdf_page_ops::optimization::OptimizeOptions),
     PdfOperation(PdfOptions),
@@ -173,9 +177,13 @@ pub enum Outcome {
     DjvuRead(crate::djvu_read::DjvuReadReport),
     Fingerprint(Fingerprint),
     Ocr(crate::ocr::OcrReport),
+    #[cfg(not(target_family = "wasm"))]
     OcrPages(crate::ocr::OcrReport),
+    #[cfg(not(target_family = "wasm"))]
     OcrWrite(crate::ocr::OcrReport),
+    #[cfg(not(target_family = "wasm"))]
     OcrLanguage(crate::ocr::LanguageEvidence),
+    #[cfg(not(target_family = "wasm"))]
     OcrScanLanguage(crate::ocr::LanguageEvidence),
     Optimize(evb_pdf_page_ops::optimization::Report),
     PdfOperation(PdfReport),

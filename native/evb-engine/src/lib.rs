@@ -257,13 +257,12 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         Job::DjvuRead(_) => String::from("djvu-read"),
         Job::Fingerprint
-        | Job::OcrLanguage(_)
-        | Job::OcrWrite(_)
-        | Job::OcrScanLanguage(_)
         | Job::PdfOperation(_)
         | Job::PdfStructure(_)
         | Job::Optimize(_)
         | Job::ImagesToPdf(_) => "result".to_string(),
+        #[cfg(not(target_family = "wasm"))]
+        Job::OcrLanguage(_) | Job::OcrWrite(_) | Job::OcrScanLanguage(_) => "result".to_string(),
         Job::DjvuToPdf(options) if options.resumable == Some(false) => "result".to_string(),
         Job::ImageExport(options) if options.is_print() => "result".to_string(),
         Job::Ocr(options) if options.select_only == Some(true) => "result".to_string(),
@@ -272,8 +271,9 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
         {
             "result".to_string()
         }
+        #[cfg(not(target_family = "wasm"))]
+        Job::OcrPages(_) => identity(&host, request, control)?,
         Job::Ocr(_)
-        | Job::OcrPages(_)
         | Job::ScanDetect(_)
         | Job::ScanConvert(_)
         | Job::DjvuToPdf(_)
@@ -332,18 +332,24 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
                 sha256: hex(hash)?,
             })
         }
+        #[cfg(not(target_family = "wasm"))]
         Job::OcrScanLanguage(pages) => Outcome::OcrScanLanguage(ocr::scan_language(&host, *pages)?),
+        #[cfg(not(target_family = "wasm"))]
         Job::OcrLanguage(pages) => Outcome::OcrLanguage(ocr::suggest_language(&host, *pages)?),
-        Job::Ocr(options) | Job::OcrPages(options) => {
+        Job::Ocr(options) => {
             if request.inputs.len() != options.models.len() + 1 {
                 return Err("Each OCR model needs one input after the PDF".into());
             }
-            if matches!(request.job, Job::Ocr(_)) {
-                Outcome::Ocr(ocr::run(&host, options)?)
-            } else {
-                Outcome::OcrPages(ocr::recognize(&host, options, false)?)
-            }
+            Outcome::Ocr(ocr::run(&host, options)?)
         }
+        #[cfg(not(target_family = "wasm"))]
+        Job::OcrPages(options) => {
+            if request.inputs.len() != options.models.len() + 1 {
+                return Err("Each OCR model needs one input after the PDF".into());
+            }
+            Outcome::OcrPages(ocr::recognize(&host, options, false)?)
+        }
+        #[cfg(not(target_family = "wasm"))]
         Job::OcrWrite(options) => {
             if request.inputs.len() != options.pages.len() + 1 {
                 return Err("Each finished page needs one input after the PDF".into());

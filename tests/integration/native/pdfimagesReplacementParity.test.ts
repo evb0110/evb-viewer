@@ -10,7 +10,7 @@ import { PDFDocument, PDFName, PDFNumber, PDFRawStream } from 'pdf-lib';
 import * as v from 'valibot';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { runEngine } from '@scripts/lib/runEngine';
-import { scalePdfSourceDpiForUserUnit } from '@pdf-core/popplerPageGeometry';
+import { scalePdfSourceDpiForUserUnit } from '@tests/helpers/pdfRasterTestGeometry';
 import { resolveExternalPdfOracle } from '../../helpers/externalPdfOracle';
 
 const execFileAsync = promisify(execFile);

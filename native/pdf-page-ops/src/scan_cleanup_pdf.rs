@@ -9539,31 +9539,6 @@ impl<'a> ScanSource<'a> {
         )?;
         Ok((if append.is_empty() { full } else { append }, report))
     }
-    pub fn overlay(&self, output: &[u8], plan: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
-        let mut full = vec![];
-        let mut append = vec![];
-        let target = ScanInput::Bytes(output);
-        let (_, report) = crate::overlay_sources::overlay_text_to_sink(
-            || target,
-            output.len() as u64,
-            || self.data,
-            self.len,
-            || target,
-            plan,
-            &mut full,
-            |at, revision| {
-                if append.is_empty() {
-                    append.extend_from_slice(output);
-                }
-                if append.len() as u64 != at {
-                    return Err("Scan overlay append offset mismatch".into());
-                }
-                append.extend_from_slice(revision);
-                Ok(revision.to_vec())
-            },
-        )?;
-        Ok((if append.is_empty() { full } else { append }, report))
-    }
     pub fn visibility(&self, pages: &[u32]) -> Result<Vec<u8>> {
         crate::visibility::ocr_text_visibility_from_source(self.data, self.len, pages, false)
     }

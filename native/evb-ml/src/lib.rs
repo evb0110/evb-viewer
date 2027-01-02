@@ -2720,13 +2720,6 @@ pub fn upsample_bilinear_2x_into(input: &[f32], c: usize, h: usize, w: usize, ou
     }
 }
 
-/// Exact bilinear 2x upsampling matching PyTorch `align_corners=False`.
-pub fn upsample_bilinear_2x(input: &[f32], c: usize, h: usize, w: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; c * (h * 2) * (w * 2)];
-    upsample_bilinear_2x_into(input, c, h, w, &mut out);
-    out
-}
-
 pub fn dec_stage(
     low: &[f32],
     skip: &[f32],
@@ -4037,8 +4030,6 @@ mod tests {
         let skip = det_f32_vec(c_skip * (low_h * 2) * (low_w * 2), 402);
 
         let up_ref = ref_upsample_bilinear_2x(&low, c_low, low_h, low_w);
-        let up_got = upsample_bilinear_2x(&low, c_low, low_h, low_w);
-        assert_f32_bits_eq(&up_got, &up_ref, "upsample_bilinear_2x");
 
         let mut up_into = vec![-123.0f32; up_ref.len() + 17];
         upsample_bilinear_2x_into(&low, c_low, low_h, low_w, &mut up_into[..up_ref.len()]);
@@ -4330,11 +4321,12 @@ mod tests {
         }
         assert_f32_bits_eq(&mp_got, &mp_want, "maxpool2d_2x2 3x6x22");
 
-        // `upsample_bilinear_2x` across 8-wide AVX2 (`last_pair = 18 = 2*8 + 2`), 4-wide NEON, and tail.
+        // `upsample_bilinear_2x_into` across 8-wide AVX2 (`last_pair = 18 = 2*8 + 2`), 4-wide NEON, and tail.
         let up_in = det_f32_vec(2 * 5 * 19, 902);
-        let up_got = upsample_bilinear_2x(&up_in, 2, 5, 19);
+        let mut up_got = vec![0.0f32; 2 * 10 * 38];
+        upsample_bilinear_2x_into(&up_in, 2, 5, 19, &mut up_got);
         let up_want = ref_upsample_bilinear_2x(&up_in, 2, 5, 19);
-        assert_f32_bits_eq(&up_got, &up_want, "upsample_bilinear_2x 2x5x19");
+        assert_f32_bits_eq(&up_got, &up_want, "upsample_bilinear_2x_into 2x5x19");
 
         // `add_3tap_row_1oc` and `add_1x1_4oc` across 8-wide AVX2, 4-wide NEON, and scalar tail.
         let in_row = det_f32_vec(19, 903);

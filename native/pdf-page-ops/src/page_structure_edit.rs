@@ -6,7 +6,9 @@ use crate::internal_destinations::{
 use crate::resource_pruning::{objects_reached_by_pages, prune_removed_page_resources};
 
 mod attachments;
-pub(crate) use attachments::{listed_attachments, restore_attachments, write_attachment};
+pub(crate) use attachments::restore_attachments;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use attachments::{listed_attachments, write_attachment};
 mod calculation;
 mod form_actions;
 
@@ -93,6 +95,7 @@ impl Default for ExtractOptions {
 #[derive(Clone, Copy)]
 pub(crate) enum PageStructureEdit<'a> {
     Delete(&'a [u32]),
+    #[cfg(not(target_family = "wasm"))]
     DeleteAndPruneBookmarks(&'a [u32]),
     Extract {
         pages: &'a [u32],
@@ -401,22 +404,24 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
         document_index: 0,
         page_id: *page_id,
     };
-    let mut subset = match edit {
-        PageStructureEdit::Delete(pages) | PageStructureEdit::DeleteAndPruneBookmarks(pages) => {
-            let (raw_sources, docs, page_lists) = single("deletePages")?;
-            let removed =
-                validate_browser_page_numbers(pages, "deletePages", page_count, true, false)?;
-            if removed.len() == source_pages.len() {
-                return Err("deletePages: cannot delete every page".into());
-            }
-            let kept = source_pages
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| !removed.contains(&(*index as u32 + 1)))
-                .map(|(_, page_id)| primary(page_id))
-                .collect::<Vec<_>>();
-            page_subset(raw_sources, docs, page_lists, &kept, edit)?
+    let delete_pages = |pages: &[u32]| -> Result<PageSubset> {
+        let (raw_sources, docs, page_lists) = single("deletePages")?;
+        let removed = validate_browser_page_numbers(pages, "deletePages", page_count, true, false)?;
+        if removed.len() == source_pages.len() {
+            return Err("deletePages: cannot delete every page".into());
         }
+        let kept = source_pages
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !removed.contains(&(*index as u32 + 1)))
+            .map(|(_, page_id)| primary(page_id))
+            .collect::<Vec<_>>();
+        page_subset(raw_sources, docs, page_lists, &kept, edit)
+    };
+    let mut subset = match edit {
+        PageStructureEdit::Delete(pages) => delete_pages(pages)?,
+        #[cfg(not(target_family = "wasm"))]
+        PageStructureEdit::DeleteAndPruneBookmarks(pages) => delete_pages(pages)?,
         PageStructureEdit::Extract { pages, .. } | PageStructureEdit::Reorder(pages) => {
             let reorder = matches!(edit, PageStructureEdit::Reorder(_));
             let label = if reorder {
@@ -832,6 +837,7 @@ fn page_subset<S: ByteSource>(
             .iter()
             .copied()
             .collect(),
+        #[cfg(not(target_family = "wasm"))]
         PageStructureEdit::DeleteAndPruneBookmarks(pages) => pages
             .iter()
             .map(|&page| source_page_lists[0][page as usize - 1])
@@ -883,7 +889,16 @@ fn page_subset<S: ByteSource>(
                 &mut remap_dest,
                 |id| retained.get(&id).map(|_| id),
                 |node| {
-                    matches!(edit, PageStructureEdit::DeleteAndPruneBookmarks(_)) && marked(node)
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        matches!(edit, PageStructureEdit::DeleteAndPruneBookmarks(_))
+                            && marked(node)
+                    }
+                    #[cfg(target_family = "wasm")]
+                    {
+                        let _ = node;
+                        false
+                    }
                 },
             )?;
             if let (PageStructureEdit::Insert { .. }, Some(tree)) = (edit, &mut tree) {

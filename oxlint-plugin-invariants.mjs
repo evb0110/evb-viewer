@@ -243,7 +243,6 @@ export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
     'app/platform/browser/nativeWasmThreadedTool.ts',
     'packages/contracts/nativeWasmThreadHost.ts',
     'packages/wasm-runtime/nativeWasmTool.ts',
-    'scripts/benchmark-wasm-engines.mjs',
     'scripts/lib/wasm-binary-abi.mjs',
 ]);
 

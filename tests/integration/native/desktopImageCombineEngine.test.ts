@@ -11,7 +11,7 @@ import * as v from 'valibot';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runEngine } from '@scripts/lib/runEngine';
 import { combineToPdf, convertIndirectDjvu } from '@tests/helpers/enginePdf';
-import { encodeMultiPageTiffHeader } from '@pdf-core/tiffEncoding';
+import { createMultiPageRgbaTiff } from '@tests/helpers/tiffFixture';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import golden from '../../../native/protocol-fixtures/images-to-pdf.json';
 
@@ -219,34 +219,10 @@ async function createBookmarkedFillablePdf(filePath: string, title: string, fiel
 }
 
 function createTwoFrameTiffBytes(): Buffer {
-    const frames = [
+    return createMultiPageRgbaTiff([
         { width: 140, height: 100, rgba: [40, 120, 210, 255] },
         { width: 100, height: 100, rgba: [30, 160, 80, 255] },
-    ] as const;
-    const payloads = frames.map(({ width, height, rgba }) => {
-        const bytes = Buffer.alloc(width * height * 4);
-        for (let offset = 0; offset < bytes.length; offset += 4) {
-            bytes.set(rgba, offset);
-        }
-        return bytes;
-    });
-    const { header, firstDataOffset, totalByteLength } = encodeMultiPageTiffHeader(
-        frames.map((frame, index) => ({
-            width: frame.width,
-            height: frame.height,
-            dataLength: payloads[index]!.byteLength,
-            dpiX: 72,
-            dpiY: 72,
-        })),
-    );
-    const tiff = Buffer.alloc(totalByteLength);
-    tiff.set(header, 0);
-    let offset = firstDataOffset;
-    for (const payload of payloads) {
-        tiff.set(payload, offset);
-        offset += payload.byteLength;
-    }
-    return tiff;
+    ]);
 }
 
 async function createTitledCroppedAnnotatedPdf(filePath: string, title: string, markerText: string) {

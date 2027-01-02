@@ -50,6 +50,7 @@ pub(crate) trait SourcePdfPageOpsExt<S: ByteSource>: Sized {
     /// Loads only what the files attached to the document need, without their streams.
     /// A damaged object stays absent, so that the other files can be read.
     /// With `pages`, also what their annotations name.
+    #[cfg(not(target_family = "wasm"))]
     fn open_attachments(bytes: S, len: u64, pages: bool) -> Result<Self>;
 
     fn open_for_annotations_tolerant(
@@ -259,6 +260,7 @@ fn load_annotation_object<S: ByteSource + ?Sized>(
 }
 
 /// Loads what the paper clips on pages and the links to embedded files name.
+#[cfg(not(target_family = "wasm"))]
 fn load_page_files<S: ByteSource + ?Sized>(target: &mut TargetedLoader<'_, '_, S>) -> Result<()> {
     let _ = target.load_page_tree_all(false);
     let mut open = Vec::new();
@@ -336,6 +338,7 @@ fn failed_annotation_objects<S: ByteSource + ?Sized>(
 }
 
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
+    #[cfg(not(target_family = "wasm"))]
     fn open_attachments(bytes: S, len: u64, pages: bool) -> Result<Self> {
         let parts = {
             let (reader, index) = open_report_index(&bytes, len)?;

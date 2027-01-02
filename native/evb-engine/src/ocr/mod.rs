@@ -10,8 +10,11 @@ mod deskew;
 mod preprocess;
 mod raster;
 mod recognize;
+#[cfg(not(target_family = "wasm"))]
 mod suggest;
+#[cfg(not(target_family = "wasm"))]
 pub use suggest::LanguageEvidence;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use suggest::{inspect as suggest_language, scan as scan_language};
 
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
@@ -265,6 +268,7 @@ pub struct OcrOptions {
 }
 
 /// Writes finished pages of an `ocr-pages` job onto the PDF in `inputs[0]`.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1011,6 +1015,7 @@ fn layer_bytes(checkpoint: OcrCheckpoint) -> Result<Vec<u8>> {
 
 /// Runs an `ocr-write` job: recognizes nothing. Only pages that this engine build read come here:
 /// the host keeps no others for it.
+#[cfg(not(target_family = "wasm"))]
 pub fn write(host: &impl Host, options: &OcrWriteOptions) -> Result<OcrReport> {
     let finished = |index: usize| -> Result<OcrCheckpoint> {
         let len = host.input_len(index + 1)?;
