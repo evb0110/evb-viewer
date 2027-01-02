@@ -7877,6 +7877,39 @@ mod tests {
         }
     }
 
+    /// What a motion passes gives way before the view it began at, and the room stays the same.
+    #[test]
+    fn the_view_a_motion_began_at_goes_last() {
+        let bytes = key(1, 1, 1.0, 0).bytes();
+        let view = |page: u32| -> Vec<TileKey> {
+            let tiles = 0..8;
+            tiles.map(|x| key(1, page, 1.0, x * 512)).collect()
+        };
+        let run = |share: u64, rests: bool| {
+            let mut ledger = limited(bytes * share / 2, 2, 1);
+            let mut tiles = Tiles::<u32>::default();
+            let mut peak = 0;
+            for page in 2..=10 {
+                for frame in 0..6 {
+                    tiles.plan_ahead(view(page), view(page + 1), &mut ledger);
+                    settle(&mut tiles, &mut ledger, u64::from(page) * 10 + frame);
+                    peak = peak.max(ledger.used());
+                }
+                if rests && page == 2 {
+                    tiles.rest_at(&view(page));
+                }
+                let ahead = view(page + 1);
+                assert!(tiles.all_ready(&ahead), "nothing read ahead after {page}");
+            }
+            let whole = tiles.all_ready(&view(2));
+            ends_empty(&mut tiles, &mut ledger);
+            (whole, peak)
+        };
+        let ((gone, before), (stays, after)) = (run(200, false), run(200, true));
+        assert!(!gone && stays && after <= before, "{before} {after}");
+        assert!(!run(48, true).0, "the rows ahead need its room here");
+    }
+
     #[test]
     fn abandoned_lease_release_triggers_replan_for_deferred_primary_ahead_once() {
         let tile_bytes = key(1, 1, 1.0, 0).bytes();
