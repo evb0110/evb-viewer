@@ -1433,11 +1433,17 @@ impl<I> Tiles<I> {
             } else {
                 u8::from(key.page == 1)
             };
+            // Read for this place and not shown yet: that is no old view.
+            let unseen = *painted == 0
+                && target_plan
+                    .iter()
+                    .any(|seen| seen.page.abs_diff(key.page) <= 1);
             (
                 *stand_in,
                 *same_active_scale,
                 *wanted,
                 returned_to,
+                unseen,
                 *painted,
             )
         });
@@ -7777,6 +7783,43 @@ mod tests {
             PageReveal::Shell
         ));
 
+        ends_empty(&mut tiles, &mut ledger);
+    }
+
+    /// A reader goes a little on and back. What was read for one way is there for the other.
+    #[test]
+    fn a_view_moved_to_and_fro_asks_for_each_row_once() {
+        let view = |page: u32| -> Vec<TileKey> {
+            let tiles = 0..8;
+            tiles.map(|x| key(1, page, 1.0, x * 512)).collect()
+        };
+        let mut ledger = limited(200 * PADDED_512_BYTES, 2, 1);
+        let mut tiles = Tiles::<u32>::default();
+        // A scroll fills the room, then a jump goes back to its start.
+        for page in (10..=18).chain([10]) {
+            for _ in 0..6 {
+                let request = tiles.frame * 100 + 100;
+                tiles.plan_ahead(view(page), view(page + 1), &mut ledger);
+                settle(&mut tiles, &mut ledger, request);
+            }
+        }
+        let mut asked = HashMap::<TileKey, u32>::new();
+        for turn in 0..40 {
+            let ahead = view(if turn % 2 == 0 { 9 } else { 11 });
+            tiles.plan_ahead(view(10), ahead, &mut ledger);
+            assert!(tiles.visible_work_done(), "the view itself is there");
+            for request in [90_000 + turn * 2, 90_001 + turn * 2] {
+                let Some(key) = tiles.next_ahead_request(request, &ledger) else {
+                    break;
+                };
+                *asked.entry(key.clone()).or_default() += 1;
+                arrive(&mut tiles, request, &key, 1, &mut ledger);
+            }
+            paint(&mut tiles, &mut ledger);
+        }
+        let again = asked.values().filter(|times| **times > 1).count();
+        assert_eq!(again, 0, "asked for again, of {}", asked.len());
+        assert!(tiles.all_ready(&view(9)) && tiles.all_ready(&view(11)));
         ends_empty(&mut tiles, &mut ledger);
     }
 
