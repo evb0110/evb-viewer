@@ -860,7 +860,13 @@ fn a_draft_with_bytes_of_its_own_opens_on_them_when_the_pdf_has_another_time() {
 /// gone or has other bytes now. The drafts are on the copy, so the document opens; half a copy is no copy.
 #[test]
 fn drafts_on_the_copy_of_a_takeover_open_without_the_old_file() {
-    for (now, whole) in [("gone", true), ("changed", true), ("gone", false)] {
+    for (now, whole) in [
+        ("gone", true),
+        ("changed", true),
+        ("gone", false),
+        ("online-only", true),
+        ("online-only", false),
+    ] {
         let copy = Copy::new();
         let source = copy.base.join("Book-clean.pdf");
         fs::write(&source, b"%PDF-1.4\n").unwrap();
@@ -903,14 +909,27 @@ fn drafts_on_the_copy_of_a_takeover_open_without_the_old_file() {
         hooks::clear();
         drop(document);
         assert_eq!(fs::read(dir.join("r1.pdf")).unwrap(), b"%PDF-1.4\n");
-        if now == "gone" {
+        let _online =
+            (now == "online-only").then(|| crate::application::online::FakeOnline::mark(&source));
+        if now == "gone" || now == "online-only" {
             fs::remove_file(&source).unwrap();
         } else {
             fs::write(&source, b"%PDF-1.4\nanother one\n").unwrap();
         }
         if !whole {
             fs::write(dir.join("r1.pdf"), b"%PDF").unwrap();
-            copy.refuses_only("taken");
+            if now == "online-only" {
+                let open = DocumentDirectory::open(&store, "taken").unwrap();
+                assert!(open.state().current.is_none());
+            } else {
+                copy.refuses_only("taken");
+            }
+            continue;
+        }
+        if now == "online-only" {
+            let open = DocumentDirectory::open(&store, "taken").unwrap();
+            assert!(open.state().current.is_some());
+            assert_eq!(open.read(0, 9).unwrap(), b"%PDF-1.4\n");
             continue;
         }
         copy.open().unwrap();
