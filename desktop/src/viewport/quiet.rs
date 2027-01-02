@@ -2894,10 +2894,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Eight views on and eight back in one motion, as fast as their tiles come.
-    #[gpui::test]
-    fn a_motion_back_to_its_start_finds_that_view_whole(cx: &mut TestAppContext) {
-        let (dir, view, cx) = editable_tab("rested-view", cx);
+    /// Eight views on and eight back in one motion, as fast as their tiles come. It begins
+    /// where a jump ended, or where a short scroll `after` it did.
+    fn there_and_back(name: &str, after: bool, cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab(name, cx);
         let mut generation = 1000;
         let draw = |viewer: &mut Viewer, generation: &mut u64, cx: &mut Context<Viewer>| {
             next(viewer, cx);
@@ -2909,7 +2909,7 @@ mod tests {
             doc.tiles.frame_painted(&mut viewer.ledger);
             next(viewer, cx);
         };
-        let (began, height) = view.update(cx, |viewer, cx| {
+        view.update(cx, |viewer, cx| {
             let doc = viewer.document.as_mut().unwrap();
             doc.tiles.close(&mut viewer.ledger);
             doc.tiles.frame_painted(&mut viewer.ledger);
@@ -2919,8 +2919,22 @@ mod tests {
             viewer.zoom = super::super::Zoom::Manual(4.04);
             viewer.jump(3);
             draw(viewer, &mut generation, cx);
-            (viewer.planned.clone(), viewer.viewport.1)
         });
+        if after {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.scroll_by(0.0, viewer.viewport.1 / 2.0);
+                    draw(viewer, &mut generation, cx);
+                    let _ = viewer.painted(viewer.planned.clone(), false, window, cx);
+                    assert!(viewer.rested && viewer.quiet.moving(cx.background_executor().now()));
+                });
+            });
+            // The view is drawn, so the window asks for no more frames.
+            cx.executor().advance_clock(REST + TICK);
+            cx.run_until_parked();
+        }
+        let (began, height) =
+            view.update(cx, |viewer, _| (viewer.planned.clone(), viewer.viewport.1));
         for way in [[1.0; 8], [-1.0; 8]].concat() {
             view.update(cx, |viewer, cx| draw(viewer, &mut generation, cx));
             cx.executor().advance_clock(Duration::from_millis(100));
@@ -2935,6 +2949,16 @@ mod tests {
             assert!(viewer.document.as_ref().unwrap().tiles.all_ready(&began));
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_motion_back_to_its_start_finds_that_view_whole(cx: &mut TestAppContext) {
+        there_and_back("rested-view", false, cx);
+    }
+
+    #[gpui::test]
+    fn a_view_left_alone_after_a_scroll_is_a_start_too(cx: &mut TestAppContext) {
+        there_and_back("scrolled-view", true, cx);
     }
 
     #[gpui::test]
