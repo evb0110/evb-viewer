@@ -32,6 +32,7 @@ import {
     type TBrowserFilePickerDescriptionKey,
 } from '@app/platform/browser-api/browserFileAccepts';
 import { ensureDocxExtension, ensurePdfExtension, isSupportedBrowserOpenFileName } from '@app/platform/browser-api/browserFileName';
+import { compareNaturalFileNames } from '@app/utils/supportedDocumentPaths';
 import { browserOptimizeMethods } from '@app/platform/browser-api/browserOptimizeMethods';
 import { notifyDocumentPickerSelection } from '@app/utils/documentPickerSelection';
 import {
@@ -283,13 +284,15 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
 
     async function openPickedBatch(pickedFiles: IPickedBrowserFile[]) {
         assertSupportedPickedFiles(pickedFiles);
+        const ordered =
+            pickedFiles.length > 1 ? [...pickedFiles].sort((a, b) => compareNaturalFileNames(a.file.name, b.file.name)) : pickedFiles;
         notifyDocumentPickerSelection({
-            fileName: pickedFiles.length === 1 ? (pickedFiles[0]?.file.name ?? null) : null,
-            fileCount: pickedFiles.length,
+            fileName: ordered.length === 1 ? (ordered[0]?.file.name ?? null) : null,
+            fileCount: ordered.length,
         });
         const refs: string[] = [];
         try {
-            for (const picked of pickedFiles) {
+            for (const picked of ordered) {
                 const ref = await browserDocumentStore.registerFile(picked.file, {
                     kind: 'source',
                     retention: 'transient',

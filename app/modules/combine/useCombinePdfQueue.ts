@@ -1,4 +1,5 @@
 import type { Ref } from 'vue';
+import { compareNaturalFileNames } from '@app/utils/supportedDocumentPaths';
 
 export const useCombinePdfQueue = <T>(options: {
     files: Ref<T[]>;
@@ -13,16 +14,19 @@ export const useCombinePdfQueue = <T>(options: {
         if (options.isMutationLocked.value) {
             return;
         }
-        const nextFiles = [...files.value];
+        const accepted: File[] = [];
         let rejected = 0;
         for (const file of Array.from(fileList)) {
             if (!options.isSupported(file)) {
                 rejected += 1;
                 continue;
             }
-            nextFiles.push(options.toQueueItem(file));
+            accepted.push(file);
         }
-        files.value = nextFiles;
+        if (accepted.length > 1) {
+            accepted.sort((a, b) => compareNaturalFileNames(a.name, b.name));
+        }
+        files.value = [...files.value, ...accepted.map((file) => options.toQueueItem(file))];
         lastRejectedCount.value = rejected;
     }
     function clearFiles() {
