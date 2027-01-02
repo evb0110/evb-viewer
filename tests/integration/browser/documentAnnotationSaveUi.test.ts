@@ -643,4 +643,80 @@ describe('browser document lifecycle UI', () => {
             await context.close();
         }
     });
+
+    it('shows one warning notice when deleting a page of a signed PDF and does not pile up notices across five deletions', async () => {
+        const pdf = await PDFDocument.create();
+        const font = await pdf.embedFont(StandardFonts.Helvetica);
+        for (let number = 1; number <= 6; number += 1) {
+            pdf.addPage([612, 792]).drawText(`Signed contract page ${String(number)}`, {
+                x: 40,
+                y: 740,
+                font,
+                size: 16,
+            });
+        }
+        const sig = pdf.context.register(
+            pdf.context.obj({
+                Type: 'Sig',
+                Filter: 'Adobe.PPKLite',
+                SubFilter: 'adbe.pkcs7.detached',
+                ByteRange: [0, 10, 20, 30],
+                Contents: PDFHexString.of('01020304'),
+            }),
+        );
+        const widget = pdf.context.register(
+            pdf.context.obj({
+                Type: 'Annot',
+                Subtype: 'Widget',
+                FT: 'Sig',
+                T: PDFString.of('Signature1'),
+                Rect: [40, 680, 240, 710],
+                P: pdf.getPage(0).ref,
+                V: sig,
+            }),
+        );
+        pdf.getPage(0).node.set(PDFName.of('Annots'), pdf.context.obj([widget]));
+        pdf.catalog.set(PDFName.of('AcroForm'), pdf.context.obj({ Fields: [widget], SigFlags: 3 }));
+        const source = Buffer.from(await pdf.save({ useObjectStreams: false }));
+
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const page = await context.newPage();
+        const problems = collectConsoleProblems(page);
+        try {
+            await openPdfFromChooser(page, {
+                name: 'signed-six-pages.pdf',
+                mimeType: 'application/pdf',
+                buffer: source,
+            });
+            await settleActiveOpen(page);
+            await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
+
+            const thumb1 = page.locator('.workspace-host[data-workspace-active="true"] [data-thumbnail-page="1"]');
+            if (!(await thumb1.isVisible())) {
+                await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            }
+            const pagesTab = page.getByRole('tab', { name: 'Pages', exact: true });
+            if (await pagesTab.isVisible()) {
+                await pagesTab.click();
+            }
+            await thumb1.waitFor({ state: 'visible', timeout: 15_000 });
+
+            const warningToasts = page.locator('.app-toast--warning');
+            for (let deleted = 1; deleted <= 5; deleted += 1) {
+                await thumb1.click({ button: 'right' });
+                await page.getByRole('menuitem', { name: 'Delete Pages', exact: true }).click();
+                await expect
+                    .poll(() => page.locator('.workspace-host[data-workspace-active="true"] [data-thumbnail-page]').count())
+                    .toBe(6 - deleted);
+                if (deleted === 1) {
+                    await warningToasts.first().waitFor({ state: 'visible', timeout: 15_000 });
+                    expect(await warningToasts.first().innerText()).toContain('Digital signatures were removed. Verify the originals.');
+                }
+                expect(await warningToasts.count()).toBeLessThanOrEqual(1);
+            }
+            expect(problems).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
 });

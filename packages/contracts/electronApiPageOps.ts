@@ -1,3 +1,4 @@
+import type { FormAction } from '@contracts/engine.generated';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
@@ -78,6 +79,24 @@ export interface IPageIdentityDelta {
     ranges?: TPageIdentityRangeOperation[];
 }
 
+export const PAGE_OPS_FORM_ACTION_KEYS = {
+    calculation: 'pageOps.calculationDisabled',
+    formatting: 'pageOps.formattingDisabled',
+    validation: 'pageOps.validationDisabled',
+    submit: 'pageOps.submitDisabled',
+    reset: 'pageOps.resetDisabled',
+    button: 'pageOps.buttonDisabled',
+    signature: 'pageOps.signatureRemoved',
+    xfa: 'pageOps.xfaRemoved',
+    script: 'pageOps.scriptDisabled',
+    visibility: 'pageOps.visibilityDisabled',
+    keystroke: 'pageOps.keystrokeDisabled',
+    import: 'pageOps.importDisabled',
+    field: 'pageOps.fieldDetached',
+    tags: 'pageOps.tagsRemoved',
+} as const satisfies Readonly<Record<FormAction, string>>;
+export type TPageOpsLossKey = (typeof PAGE_OPS_FORM_ACTION_KEYS)[FormAction] | 'pageOps.attachmentsDamaged';
+
 /** A page operation either commits a revision of the working copy or is canceled. */
 export type IPageOpsResult =
     | {
@@ -85,6 +104,7 @@ export type IPageOpsResult =
           pageCount?: number;
           documentRevision: IDocumentRevisionInfo;
           pageIdentityDelta?: IPageIdentityDelta;
+          readonly losses?: readonly TPageOpsLossKey[];
       }
     | {
           success: false;
@@ -102,6 +122,7 @@ export interface IPageOpsExtractResult {
     success: boolean;
     canceled?: boolean;
     destPath?: TDocumentRef;
+    readonly losses?: readonly TPageOpsLossKey[];
 }
 
 export function getPageIdentityDeltaNextPageCount(delta: IPageIdentityDelta) {

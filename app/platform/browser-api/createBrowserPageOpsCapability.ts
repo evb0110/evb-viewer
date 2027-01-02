@@ -1,10 +1,12 @@
 import type { FileOperation } from '@contracts/engine.generated';
-import type {
-    IPageIdentityDelta,
-    IPageOpsMutationOptions,
-    TPageIdentityDeltaPage,
-    TPageOpsPageSelection,
-    TPageOpsRotationAngle,
+import {
+    PAGE_OPS_FORM_ACTION_KEYS,
+    type IPageIdentityDelta,
+    type IPageOpsMutationOptions,
+    type TPageIdentityDeltaPage,
+    type TPageOpsLossKey,
+    type TPageOpsPageSelection,
+    type TPageOpsRotationAngle,
 } from '@contracts/electronApiPageOps';
 import type { IPageOpsCapability } from '@contracts/pageOpsPlatformFeature';
 import {
@@ -63,6 +65,27 @@ const PAGE_STRUCTURE_OP = {
     merge: 'mergePages',
 } as const satisfies Record<TPageStructureEdit['kind'], FileOperation>;
 
+const PAGE_STRUCTURE_LOSSES_SCHEMA = v.object({
+    damagedAttachments: v.optional(v.array(v.number())),
+    disabledActions: v.optional(v.array(v.object({ action: v.string() }))),
+});
+const PAGE_OPS_LOSS_KEY_MAP = new Map<string, TPageOpsLossKey>(Object.entries(PAGE_OPS_FORM_ACTION_KEYS));
+
+function readPageStructureLosses(data: unknown): readonly TPageOpsLossKey[] | undefined {
+    const parsed = v.safeParse(PAGE_STRUCTURE_LOSSES_SCHEMA, data);
+    if (!parsed.success) {
+        return undefined;
+    }
+    const keys = new Set<TPageOpsLossKey>(parsed.output.damagedAttachments?.length ? ['pageOps.attachmentsDamaged'] : []);
+    for (const { action } of parsed.output.disabledActions ?? []) {
+        const key = PAGE_OPS_LOSS_KEY_MAP.get(action);
+        if (key) {
+            keys.add(key);
+        }
+    }
+    return keys.size > 0 ? [...keys] : undefined;
+}
+
 interface ISaveBytesResult {
     canceled: boolean;
     fileName: string;
@@ -79,6 +102,7 @@ interface IStoredPageMutationResult {
     success: true;
     pageCount: number;
     pageIdentityDelta?: IPageIdentityDelta;
+    readonly losses?: readonly TPageOpsLossKey[];
 }
 
 interface ICreateBrowserPageOpsOptions {
@@ -220,9 +244,11 @@ async function runPageStructure(edit: TPageStructureEdit, sources: Blob[], outpu
         },
     );
     const data = output === null && result.output ? await blobToUint8Array(result.output) : undefined;
+    const losses = readPageStructureLosses(result.report.data);
     return {
         pageCount: result.report.pageCount,
         ...(data ? { data } : {}),
+        ...(losses ? { losses } : {}),
     };
 }
 
@@ -231,18 +257,18 @@ async function runPageStructure(edit: TPageStructureEdit, sources: Blob[], outpu
  * document's own revision, which a working copy requires.
  */
 export async function writePageStructureDocument(ref: string, edit: TPageStructureEdit, sources: Blob[], signal?: AbortSignal) {
-    let pageCount = 0;
+    let written: { pageCount: number; losses?: readonly TPageOpsLossKey[] } = { pageCount: 0 };
     await browserDocumentStore.rewrite(
         ref,
         (await browserDocumentStore.getDocumentRevision(ref)).token,
         async (_empty, output) => {
             const result = await runPageStructure(edit, sources, output, signal);
-            pageCount = result.pageCount;
+            written = { pageCount: result.pageCount, ...(result.losses ? { losses: result.losses } : {}) };
             return result.data;
         },
         { imported: true },
     );
-    return pageCount;
+    return written;
 }
 
 export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOptions): IPageOpsCapability {
@@ -390,7 +416,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         }
     }
 
-    /** Rewrites the working copy with `edit` over its bytes and `extraSources`; returns the new page count. */
+    /** Rewrites the working copy with `edit` over its bytes and `extraSources`; returns the new page count and losses. */
     async function rewriteWorkingCopy(
         operation: IActivePageOperation,
         mutationOptions: IPageOpsMutationOptions | undefined,
@@ -398,19 +424,19 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         extraSources: Blob[] = [],
     ) {
         assertBrowserPageOpsSource(operation.workingCopyPath, 'Rewriting pages');
-        let pageCount = 0;
+        let written: { pageCount: number; losses?: readonly TPageOpsLossKey[] } = { pageCount: 0 };
         await browserDocumentStore.rewrite(
             operation.workingCopyPath,
             mutationOptions?.expectedDocumentRevisionToken,
             async (source, output) => {
                 const result = await runPageStructure(edit, [source, ...extraSources], output, operation.controller.signal);
                 beginPageOperationCommit(operation);
-                pageCount = result.pageCount;
+                written = { pageCount: result.pageCount, ...(result.losses ? { losses: result.losses } : {}) };
                 return result.data;
             },
         );
         await options.clearSearchCaches();
-        return pageCount;
+        return written;
     }
 
     async function deletePages(
@@ -422,7 +448,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         const selectedPages = materializePageSelection(pages, totalPages, 'Deleting pages');
         return serializeWorkingCopyMutation(operation, mutationOptions, async (revision) => ({
             success: true,
-            pageCount: await rewriteWorkingCopy(operation, revision, { kind: 'delete', pages: selectedPages }),
+            ...(await rewriteWorkingCopy(operation, revision, { kind: 'delete', pages: selectedPages })),
             pageIdentityDelta: createDeletePageIdentityDelta(totalPages, selectedPages),
         }));
     }
@@ -430,7 +456,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
     async function reorderPages(operation: IActivePageOperation, newOrder: number[], mutationOptions: IPageOpsMutationOptions | undefined) {
         return serializeWorkingCopyMutation(operation, mutationOptions, async (revision) => ({
             success: true,
-            pageCount: await rewriteWorkingCopy(operation, revision, { kind: 'reorder', pages: newOrder }),
+            ...(await rewriteWorkingCopy(operation, revision, { kind: 'reorder', pages: newOrder })),
             pageIdentityDelta: createReorderPageIdentityDelta(newOrder.length, newOrder),
         }));
     }
@@ -446,11 +472,11 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         return serializeWorkingCopyMutation(operation, mutationOptions, async (revision) => {
             const insertion = await readPages();
             try {
-                const pageCount = await rewriteWorkingCopy(operation, revision, { kind: 'insert', afterPage }, [insertion.blob]);
+                const written = await rewriteWorkingCopy(operation, revision, { kind: 'insert', afterPage }, [insertion.blob]);
                 return {
                     success: true,
-                    pageCount,
-                    pageIdentityDelta: createInsertPageIdentityDelta(totalPages, afterPage, pageCount - totalPages),
+                    ...written,
+                    pageIdentityDelta: createInsertPageIdentityDelta(totalPages, afterPage, written.pageCount - totalPages),
                 };
             } finally {
                 await insertion.release();
@@ -571,13 +597,14 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 saveHandle: saveTarget.handle ?? null,
             });
             let published = false;
+            let losses: readonly TPageOpsLossKey[] | undefined;
             try {
-                await writePageStructureDocument(
+                ({ losses } = await writePageStructureDocument(
                     destPath,
                     { kind: 'extract', pages: selectedPages },
                     [await browserDocumentStore.readableBlob(workingCopyPath)],
                     operation.controller.signal,
-                );
+                ));
                 beginPageOperationCommit(operation);
                 const output = await browserDocumentStore.readableBlob(destPath);
                 if (saveTarget.handle) {
@@ -610,6 +637,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
             return {
                 success: true,
                 destPath,
+                ...(losses ? { losses } : {}),
             };
         }),
         reorder: withUserCancel((operation, _workingCopyPath: string, newOrder: number[], mutationOptions?: IPageOpsMutationOptions) =>
