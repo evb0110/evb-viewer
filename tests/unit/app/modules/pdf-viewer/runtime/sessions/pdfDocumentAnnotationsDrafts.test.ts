@@ -530,6 +530,50 @@ describe('writer annotations shared by linked views', () => {
         await previous;
         expect(annotations.application.value.listCommentSummaries().map((comment) => comment.text)).toEqual(['Current revision']);
     });
+    it.each([false, true])(
+        'keeps current rotated-page painting and failure state when a superseded read settles late (newer failed: %s)',
+        async (newerFailed) => {
+            const workingCopyPath = shallowRef(requireDocumentRef('/managed/working.pdf'));
+            const revision = shallowRef(initialRevision);
+            const annotations = createPdfDocumentAnnotations({
+                workingCopyPath,
+                source: computed(() => ({ kind: 'path' as const, path: workingCopyPath.value, size: 1 })),
+                documentRevisionToken: revision,
+            });
+            const document = shallowRef<TPdfDocumentView['pdfDocument']['value']>(cast<TPdfDocumentView['pdfDocument']['value']>({}));
+            let version = 1;
+            const resource = cast<TPdfDocumentView>({
+                pdfDocument: document,
+                activeLoadPlan: { rotationDelta: 90, pagesToInvalidate: [1] },
+                captureFence: () => ({
+                    loadToken: 1,
+                    documentVersion: version,
+                    documentRevision: revision.value,
+                    openSurfaceGeneration: 1,
+                }),
+            });
+            const stale = Promise.withResolvers<IPdfAnnotationParseResult>();
+            parsePdfAnnotations.mockReturnValueOnce(stale.promise);
+            const staleRead = annotations.feedStoreFromWriterParse(resource, shallowRef(null));
+
+            revision.value = nextRevision;
+            document.value = cast<TPdfDocumentView['pdfDocument']['value']>({});
+            version += 1;
+            if (newerFailed) {
+                parsePdfAnnotations.mockRejectedValueOnce(new Error('current revision parse failed'));
+            } else {
+                parsePdfAnnotations.mockResolvedValueOnce(parsed('Rotated revision', nextRevision));
+            }
+            expect(await annotations.feedStoreFromWriterParse(resource, shallowRef(null))).toBe(!newerFailed);
+            expect(annotations.paintsPage(resource, 0)).toBe(true);
+            expect(annotations.parseFailed.value).toBe(newerFailed);
+
+            stale.reject(new DOMException('Aborted', 'AbortError'));
+            expect(await staleRead).toBe(false);
+            expect(annotations.paintsPage(resource, 0)).toBe(true);
+            expect(annotations.parseFailed.value).toBe(newerFailed);
+        },
+    );
 });
 describe('comment list draft overlay and canonical caching', () => {
     const sampleRect: IAnnotationMarkerRect = {

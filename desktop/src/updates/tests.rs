@@ -691,6 +691,23 @@ fn retry_keeps_the_offer_but_rechecks_it_before_install() {
     probe.uncharged();
 }
 
+/// The timer asks also beside an offer that waits for the reader.
+#[test]
+fn a_standing_offer_stays_until_a_quiet_check_has_an_answer() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = offered(&probe, &server);
+    let stands = |app: &Updates, version| matches!(app.state(), State::Available(offer, _) if offer.tag == release(version));
+    server.set(LATEST, Response::status(502));
+    let job = app.check_quietly().unwrap();
+    assert!(stands(&app, VERSION));
+    assert_eq!(app.finish(job.run()), Event::Stale);
+    assert!(stands(&app, VERSION));
+    publish(&server, NEWER);
+    let job = app.check_quietly().unwrap();
+    assert_eq!(app.finish(job.run()), Event::Available);
+    assert!(stands(&app, NEWER));
+}
+
 #[test]
 fn a_release_replaced_before_download_needs_another_click() {
     let (probe, server) = (Probe::new(), feed());
@@ -798,18 +815,18 @@ fn regular_check_keeps_verified_bytes_until_the_feed_changes_and_respects_skip()
         if offline {
             server.set(LATEST, Response::status(502));
         }
-        let job = app.check().unwrap();
+        let job = app.check_quietly().unwrap();
         assert_eq!(app.finish(job.run()), Event::Stale);
         assert_eq!(app.state(), &State::Ready(release(VERSION)));
     }
     publish(&server, NEWER);
-    let job = app.check().unwrap();
+    let job = app.check_quietly().unwrap();
     assert_eq!(app.finish(job.run()), Event::Available);
     let job = app.download(|_| {}).unwrap();
     assert!(app.download(|_| {}).is_none());
     assert_eq!(app.finish(job.run()), Event::Ready);
     assert_eq!(app.state(), &State::Ready(release(NEWER)));
-    let job = app.check().unwrap();
+    let job = app.check_quietly().unwrap();
     let result = job.run();
     app.dismiss_offer();
     assert_eq!(app.finish(result), Event::Stale);
@@ -1335,13 +1352,10 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
             .unwrap()
             .installation_applied
     );
-    assert!(candidate.record_launch().unwrap().unwrap().legacy_cleared);
-    candidate.record_session_inspected(2).unwrap().unwrap();
-    candidate.record_clean_shutdown().unwrap().unwrap();
-    drop(candidate);
-    let later = probe.start(&server, "0.1.631-nightly.20261220.2");
+    let launch = candidate.record_launch().unwrap().unwrap();
+    assert!(launch.legacy_cleared);
     assert_eq!(
-        later.record_launch().unwrap().unwrap().candidate,
+        launch.candidate,
         CandidateStatus::Tracked(CandidateHealth::Healthy)
     );
 }
@@ -1667,7 +1681,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     );
 }
 
-/// The app calls `confirm_start` at its first drawn page or Start page.
+/// The app calls `confirm_start` once it is usable.
 #[test]
 fn an_update_is_confirmed_only_when_asked_even_if_updates_are_unavailable() {
     let probe = Probe::new();
@@ -1691,7 +1705,7 @@ fn an_update_is_confirmed_only_when_asked_even_if_updates_are_unavailable() {
     }
 }
 
-/// What the app does when it quits before a usable page, such as minimised.
+/// What the app does when it quits before it is usable.
 #[test]
 fn normal_quits_without_a_page_are_no_failed_starts() {
     let (probe, server) = (Probe::new(), feed());
@@ -1709,7 +1723,6 @@ fn normal_quits_without_a_page_are_no_failed_starts() {
         app.report_start().unwrap();
         assert_eq!(probe.reported.load(Ordering::SeqCst), start + 1);
         app.record_launch().unwrap().unwrap();
-        app.record_clean_shutdown().unwrap().unwrap();
     }
 }
 
@@ -2655,7 +2668,7 @@ fn a_check_leaves_the_result_to_the_look_that_tells_it() {
     assert_eq!(app.finish(job.run()), Event::Available);
 }
 
-/// Neither a copy that still waits for its first page nor an app or an image that
+/// Neither a copy that still waits for its usable start nor an app or an image that
 /// did not open is a setup at work or an installation that is not complete.
 #[test]
 fn the_own_copy_of_a_user_never_waits_for_a_setup() {

@@ -620,7 +620,7 @@ fn update_restart_prompt_and_held_bring_window_to_front_and_use_attention_fallba
             sender,
             ledger: Ledger::new(checkpoints.clone()),
         });
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));

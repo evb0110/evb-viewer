@@ -242,13 +242,7 @@ impl Viewer {
         let total = self.pages().len() as u32;
         let explicit = opening.0.map(|page| page + 1);
         let effective = (total > 0).then(|| explicit.unwrap_or(1));
-        let label = effective.map(|page| {
-            let labels = self.document.as_ref().map(|doc| &doc.labels);
-            match labels.and_then(|l| l.label(page as usize)) {
-                Some(logical) if logical != page.to_string() => format!("{logical} ({page})"),
-                _ => page.to_string(),
-            }
-        });
+        let label = effective.map(|page| self.page_labels().printed_page(page as usize));
         let dirty = self
             .document
             .as_ref()

@@ -34,6 +34,8 @@ function areEntryFieldsEqual(left: IPdfBookmarkEntry, right: IPdfBookmarkEntry) 
         normalizePageIndex(left.pageIndex) === normalizePageIndex(right.pageIndex) &&
         normalizePageYRatio(left.pageYRatio) === normalizePageYRatio(right.pageYRatio) &&
         isEqual(left.originalDestination, right.originalDestination) &&
+        isEqual(left.originalAction, right.originalAction) &&
+        isEqual(left.originalNamedDest, right.originalNamedDest) &&
         normalizeNamedDest(left.namedDest) === normalizeNamedDest(right.namedDest) &&
         (left.bold === true) === (right.bold === true) &&
         (left.italic === true) === (right.italic === true) &&

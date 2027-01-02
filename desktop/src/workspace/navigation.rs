@@ -174,7 +174,8 @@ impl History {
         }
     }
 
-    /// A replacement leaf has no connection to the deleted sheet's PDF point.
+    /// A replacement leaf has no connection to the deleted sheet's PDF point. A page whole again has
+    /// the points of both halves.
     pub fn follow(&mut self, map: &crate::history::pages::PageMap) {
         for anchor in self
             .back
@@ -185,7 +186,7 @@ impl History {
         {
             anchor.page = map.locate((anchor.page - 1) as u32) as usize + 1;
             let sheet = (anchor.sheet - 1) as u32;
-            anchor.sheet = map.map(sheet).unwrap_or_else(|| {
+            anchor.sheet = map.shown_on(sheet).unwrap_or_else(|| {
                 anchor.point = None;
                 map.locate(sheet)
             }) as usize
@@ -320,6 +321,22 @@ mod tests {
             mode: ViewMode::Single,
             total,
         }
+    }
+
+    #[test]
+    fn a_place_on_a_second_half_stays_where_it_is_on_the_whole_page() {
+        let mut history = History::default();
+        let place = |page| Position {
+            page,
+            sheet: page,
+            point: Some([300., 200.]),
+            inside: [true; 2],
+        };
+        history.back = vec![(place(4), Distance::Any), (place(5), Distance::Any)];
+        let split = crate::history::pages::PageMap::split(5, &[2]).unwrap();
+        history.follow(&split.invert());
+        let now: Vec<_> = history.back.iter().map(|(place, _)| *place).collect();
+        assert_eq!(now, [place(3), place(4)]);
     }
 
     #[test]
