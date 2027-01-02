@@ -225,7 +225,8 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         metadata,
         reportFailure: reportRecoveryFailure,
     });
-    const hasPendingUnsavedChanges = computed(
+    const textReview = useTextReview(computed(() => controller.snapshot.value.identity.documentInstanceId));
+    const hasSaveableUnsavedChanges = computed(
         () =>
             pdfViewerRef.value?.hasCanonicalAnnotationChanges?.() === true ||
             annotations.annotationNoteWindows.value.some((note) => note.dirty) ||
@@ -236,6 +237,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             metadata.bookmarkState.bookmarksDirty.value ||
             metadata.openingPageState.openingPageDirty.value,
     );
+    const hasPendingUnsavedChanges = computed(() => hasSaveableUnsavedChanges.value || textReview.hasDirtyDrafts.value);
 
     // Close and window close end the document's jobs so no reader holds their decision (#1598),
     // while Save republishes a released revision inside its own document operation lease turn.
@@ -280,7 +282,8 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 },
                 flushSettings: saveSettings,
             },
-            hasPendingUnsavedChanges,
+            hasPendingUnsavedChanges: hasSaveableUnsavedChanges,
+            hasUnappliedEdits: textReview.hasDirtyDrafts,
             optimizePdfOnSaveAs: computed(() => appSettings.value.optimizePdfOnSaveAs),
             annotations: {
                 dirty: annotations.annotationDirty,
@@ -407,7 +410,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         },
     });
     const printableSource = createPrintableSourceDataResolver({
-        hasPendingUnsavedChanges,
+        hasPendingUnsavedChanges: hasSaveableUnsavedChanges,
         pdfViewerRef,
         save: saveService,
         workingCopyPath: file.workingCopyPath,
@@ -444,6 +447,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         canSave: computed(() => !isMoving.value && saveService.canSave.value),
         isSaving,
         isSavingAs,
+        hasSaveableUnsavedChanges,
         hasPendingUnsavedChanges,
         // An agent's Save learns the revision it committed, not whichever is current afterwards.
         handleSave: driver.handleSave,
@@ -451,7 +455,6 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         optimizeDialog: useDocumentWorkspaceOptimizeDialog(saveService, controller.readMutationFrontier),
     };
 
-    const textReview = useTextReview(file.workingCopyPath);
     const docx = useDocxExport();
     let docxExportCancellationVersion = 0;
     function cancelDocxExport() {
@@ -485,7 +488,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             multiPageTiffTarget: computed(() => driver.activeDocumentDriver.value?.operations.export.multiPageTiffTarget ?? null),
         },
         totalPages,
-        hasUnsavedChanges: hasPendingUnsavedChanges,
+        hasUnsavedChanges: hasSaveableUnsavedChanges,
         ensureWorkingCopyFreshForRead: saveService.saveForExternalRead,
         runWithDocumentOperationLease: runExclusive,
     });
@@ -556,7 +559,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         workingCopyPath: file.workingCopyPath,
         printPath: computed(() => driver.activeDocumentDriver.value?.operations.print.path ?? null),
         fileName: file.fileName,
-        hasPendingUnsavedChanges,
+        hasPendingUnsavedChanges: hasSaveableUnsavedChanges,
         hasPendingPrintSerializationChanges: annotations.hasUnsavedAnnotationChanges,
         ensurePrintReady: async () => !annotations.hasOpenAnnotationNotes.value || annotations.persistAllAnnotationNotes(),
         ...printableSource,
@@ -687,6 +690,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 textBoxDrafts: [...pdfDocumentAnnotations.textBoxDrafts],
                 noteDrafts: annotations.getAnnotationNoteDraftsChangeSignature(),
                 metadata: metadata.captureRecovery(),
+                textReviewDirty: textReview.hasDirtyDrafts.value,
             }),
         isDirty: () => hasPendingUnsavedChanges.value,
         edit: () => editState.value,

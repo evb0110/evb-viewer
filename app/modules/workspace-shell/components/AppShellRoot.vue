@@ -217,6 +217,8 @@
         <DirtyTabCloseDialog
             :open="dirtyTabCloseDialogOpen"
             :target-name="dirtyTabCloseTargetName"
+            :can-save="dirtyTabCloseCanSave"
+            :has-review-drafts="dirtyTabCloseHasReviewDrafts"
             @update:open="handleDirtyTabCloseDialogOpenUpdate"
             @discard="resolveDirtyTabCloseDialog('discard')"
             @save="resolveDirtyTabCloseDialog('save')"
@@ -633,15 +635,30 @@ const {
     getSession: getDocumentSession,
     workspaceRefs,
 } = documentSessions;
-const { dirtyTabCloseDialogOpen, dirtyTabCloseTargetName, requestDirtyTabCloseConfirmation, resolveDirtyTabCloseDialog } =
-    useDirtyTabCloseDialog({ getSession: getDocumentSession });
+const documentContexts = provideDocumentContextRegistry();
+const {
+    dirtyTabCloseDialogOpen,
+    dirtyTabCloseTargetName,
+    dirtyTabCloseCanSave,
+    dirtyTabCloseHasReviewDrafts,
+    requestDirtyTabCloseConfirmation,
+    resolveDirtyTabCloseDialog,
+} = useDirtyTabCloseDialog({
+    getSession: getDocumentSession,
+    getDirtyCloseKind: (session) => {
+        const context = documentContexts.get(session);
+        return {
+            canSave: context?.save.hasSaveableUnsavedChanges.value ?? true,
+            hasReviewDrafts: context?.textReview.hasDirtyDrafts.value ?? false,
+        };
+    },
+});
 const changeWorkspaceLayout = createWorkspaceLayoutChange({
     setWorkspaceLayoutResizing: (value) => {
         isEditorLayoutChanging.value = value;
     },
     documentSessionsByTabId,
 });
-const documentContexts = provideDocumentContextRegistry();
 const hasUnloadBlockingSession = () =>
     Object.values(documentSessionsByTabId.value).some(
         (session) =>

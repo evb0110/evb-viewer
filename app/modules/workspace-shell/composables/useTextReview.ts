@@ -1,5 +1,4 @@
 import type { IDocumentTextCatalogPage } from '@contracts/documentTextCatalog';
-import type { TDocumentRef } from '@contracts/documentRef';
 import { reviewedPage, createReviewLayout, type IReviewParagraph } from '@app/utils/textReview';
 
 interface IReviewChange {
@@ -10,9 +9,17 @@ interface IReviewChange {
 function change(paragraph: IReviewParagraph): IReviewChange {
     return { index: paragraph.id, text: paragraph.text, direction: paragraph.direction };
 }
-export function useTextReview(path: Readonly<Ref<TDocumentRef | null>>) {
+export function useTextReview(documentKey: Readonly<Ref<string | null>>) {
     const drafts = shallowReactive(new Map<string, ReturnType<typeof createDraft>>());
-    watch(path, () => drafts.clear(), { flush: 'sync' });
+    watch(documentKey, () => drafts.clear(), { flush: 'sync' });
+    const hasDirtyDrafts = computed(() => {
+        for (const draft of drafts.values()) {
+            if (draft.paragraphs.some((p) => p.text !== p.source || p.direction !== 'auto')) {
+                return true;
+            }
+        }
+        return false;
+    });
 
     function createDraft(page: IDocumentTextCatalogPage) {
         const { paragraphs, regions } = reactive(createReviewLayout(page));
@@ -50,6 +57,7 @@ export function useTextReview(path: Readonly<Ref<TDocumentRef | null>>) {
         return draft;
     }
     return {
+        hasDirtyDrafts,
         draft: (page: IDocumentTextCatalogPage) => drafts.get(page.contentDigest) ?? createDraft(page),
         committed(page: IDocumentTextCatalogPage, updated: IDocumentTextCatalogPage | null) {
             // Undoing the PDF mutation must show the original text again.

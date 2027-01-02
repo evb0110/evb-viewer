@@ -322,6 +322,7 @@ const statusBar = usePageStatusBar({
     knownFileSizeBytes: file.djvuSourceSizeBytes,
     isDocumentVisualPending: presentation.isOpeningDocumentForDisplay,
     canSave: saveService.canSave,
+    hasUnsavedChanges: save.hasPendingUnsavedChanges,
     hasSaveFailure: saveService.hasSaveFailure,
     isAnySaving: saveService.isAnySaving,
     isWaitingForOriginalCheck: documentContext.isWaitingForOriginalCheck,

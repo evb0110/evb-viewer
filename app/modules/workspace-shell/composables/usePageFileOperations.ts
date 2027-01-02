@@ -34,6 +34,7 @@ export interface IPageFileOperationsDeps {
     isDocumentOperationInProgress?: Ref<boolean> | ComputedRef<boolean>;
     hasSaveFailure?: Ref<boolean> | ComputedRef<boolean>;
     annotationNoteWindows: Ref<IAnnotationNoteWindowViewModel[]>;
+    hasSaveableUnsavedChanges?: ComputedRef<boolean>;
     hasPendingUnsavedChanges: ComputedRef<boolean>;
     annotationDirty: Ref<boolean>;
     isDirty: Ref<boolean>;
@@ -72,6 +73,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         isDocumentOperationInProgress,
         hasSaveFailure,
         annotationNoteWindows,
+        hasSaveableUnsavedChanges,
         hasPendingUnsavedChanges,
         annotationDirty,
         isDirty,
@@ -191,16 +193,24 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             BrowserLogger.debug(RECENT_OPEN_LOG_SECTION, 'Switch allowed: no pending changes');
             return true;
         }
+        if (hasSaveableUnsavedChanges && !hasSaveableUnsavedChanges.value) {
+            return (await resolveDirtySwitchDecision()) === 'discard';
+        }
 
         BrowserLogger.debug(RECENT_OPEN_LOG_SECTION, 'Pending changes detected, triggering save before switch');
         try {
             const saveResult = await handleSave(holder);
-            const canProceed = saveResult !== false && !hasPendingPersistenceChanges();
-            if (!canProceed) {
+            const saveableRemaining = hasSaveableUnsavedChanges ? hasSaveableUnsavedChanges.value : hasPendingPersistenceChanges();
+            if (saveResult === false || saveableRemaining) {
                 logPendingChangesAfterSave();
                 notifySaveFailure();
+                return false;
             }
-            return canProceed;
+            if (hasPendingPersistenceChanges()) {
+                // Save wrote the PDF changes, while unapplied Text Review edits remain: ask without Save.
+                return (await resolveDirtySwitchDecision()) === 'discard';
+            }
+            return true;
         } catch (saveError) {
             const failure = BrowserLogger.error(
                 RECENT_OPEN_LOG_SECTION,
