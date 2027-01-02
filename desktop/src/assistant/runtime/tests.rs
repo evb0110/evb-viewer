@@ -429,6 +429,96 @@ fn an_entry_changed_by_hand_is_named_when_external_mcp_goes_off(cx: &mut gpui::T
     cx.update(shutdown);
 }
 
+/// Custom Codex options and comments survive Enable, Repair, and Disable without turning External MCP off.
+#[cfg(unix)]
+#[gpui::test]
+fn custom_codex_options_and_comments_survive_enable_repair_and_disable(
+    cx: &mut gpui::TestAppContext,
+) {
+    let rig = Rig::new("", cx);
+    rig.ask(cx);
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+
+    // Add custom timeouts + comment to the live matching entry: Disable must keep it.
+    let customized_matching = rig.codex_config().replace(
+        "args = [\"--mcp-proxy\"]",
+        "# keep custom timeout\nargs = [\"--mcp-proxy\"]\ntool_timeout_sec = 180",
+    );
+    std::fs::write(
+        rig.codex_home.path().join("config.toml"),
+        &customized_matching,
+    )
+    .unwrap();
+    cx.update(end_external);
+    cx.run_until_parked();
+    rig.assert_off(cx);
+    assert_eq!(rig.codex_config(), customized_matching);
+    let off_notice = cx.read(|cx| cx.global::<Assistant>().guide.error.clone().unwrap());
+    assert!(
+        off_notice.starts_with("External MCP is off") && off_notice.contains("evb_viewer_dev"),
+        "{off_notice}"
+    );
+
+    // Re-enable with the customized matching entry still present: must keep it untouched and succeed.
+    rig.ask(cx);
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    assert_eq!(rig.codex_config(), customized_matching);
+    assert!(rig.stored() && external_answers_health(cx));
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert_eq!(guide.registration, Some(Registration::Configured));
+        assert!(guide.error.is_none(), "{:?}", guide.error);
+    });
+
+    // Make the customized entry stale, then trigger Repair: must leave config.toml untouched,
+    // keep External MCP running, and show the localized explanation.
+    let customized_stale = customized_matching.replace("--mcp-proxy", "--custom-wrapper");
+    std::fs::write(rig.codex_home.path().join("config.toml"), &customized_stale).unwrap();
+    rig.window
+        .update(cx, |_, window, cx| repair(window, cx))
+        .unwrap();
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    assert_eq!(rig.codex_config(), customized_stale);
+    assert!(rig.stored() && external_answers_health(cx));
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert_eq!(guide.registration, Some(Registration::Mismatched));
+        let error = guide.error.as_deref().unwrap_or("");
+        assert!(
+            error.contains("evb_viewer_dev") && error.contains("unchanged"),
+            "{error}"
+        );
+    });
+
+    // Broken TOML with a synthetic secret value on the failing line: Repair must leave it
+    // untouched and never copy raw TOML source text into guide.error.
+    let broken = "[mcp_servers.evb_viewer_dev\nEVB_MCP_TOKEN = \"SYNTHETIC_SECRET_NEVER_LEAK\"\n";
+    std::fs::write(rig.codex_home.path().join("config.toml"), broken).unwrap();
+    rig.window
+        .update(cx, |_, window, cx| repair(window, cx))
+        .unwrap();
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    assert_eq!(rig.codex_config(), broken);
+    assert!(rig.stored() && external_answers_health(cx));
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert_eq!(guide.registration, Some(Registration::Mismatched));
+        let error = guide.error.as_deref().unwrap_or("");
+        assert!(
+            error.contains("evb_viewer_dev")
+                && error.contains("unchanged")
+                && !error.contains("SYNTHETIC_SECRET_NEVER_LEAK")
+                && !error.contains("[mcp_servers.evb_viewer_dev"),
+            "{error}"
+        );
+    });
+    cx.update(shutdown);
+}
+
 /// The search for Codex can take seconds. Its question comes in the window that asked, or not at all.
 #[cfg(unix)]
 #[gpui::test]

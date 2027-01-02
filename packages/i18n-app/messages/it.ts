@@ -2565,6 +2565,8 @@ export default {
         agentMcpEntryLeft: 'L’MCP esterno è disattivato, ma la sua voce è ancora nelle impostazioni di Codex: {error}',
         agentMcpEntryKept:
             'L’MCP esterno è disattivato, ma la voce «{name}» nelle impostazioni di Codex non è più come l’ha creata EVB Viewer, quindi è ancora lì.',
+        agentMcpEntryPreserved:
+            'EVB Viewer ha lasciato invariata la voce Codex «{name}» perché non è una voce standard di EVB Viewer o non è stato possibile verificarla. Aggiornala manualmente usando la guida alla configurazione.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configurazione automatica di Codex',
@@ -2605,12 +2607,13 @@ export default {
         downloadingDescription: 'Download di {version}: {percent}%',
         readyNotice: 'La versione {version} è pronta',
         waitsForSave: 'Riavvio dopo il salvataggio delle modifiche.',
+        waitsForNumbering: 'Riavvio dopo che avrai applicato o cancellato quanto inserito in «Numera pagine».',
         waitsForWork: 'Riavvio al termine del lavoro in corso.',
         waitsForDialog: 'Riavvio alla chiusura della finestra di dialogo o del menu.',
         waitsForDraft: 'Riavvio dopo l’invio o la cancellazione del messaggio all’Assistant.',
         waitsForFullscreen: 'Riavvio all’uscita dallo schermo intero.',
         waitsForCombine: 'Riavvio quando l’elenco dei file da unire è vuoto.',
-        waitsForPause: 'Riavvio dopo dieci minuti di pausa.',
+        waitsForPause: 'Riavvio dopo una breve pausa.',
         restartNow: 'Riavvia ora',
         readyTitle: 'Aggiornamento pronto da installare',
         readyDescription: 'La versione {version} è stata scaricata. Riavvia ora per installarla.',
