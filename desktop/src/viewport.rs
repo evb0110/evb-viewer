@@ -4955,6 +4955,9 @@ impl Viewer {
             self.generation += 1;
             self.planned = wanted;
         }
+        if !driven && let Some(document) = self.document.as_mut() {
+            document.tiles.rest_at(&viewport_wanted);
+        }
         let retry = self.document.as_ref().is_some_and(|document| {
             // Retired tiles gave their bytes back, or another window joined
             // and this one must shed down to its share.
