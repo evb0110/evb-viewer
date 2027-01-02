@@ -213,8 +213,8 @@ import { createBrowserSafeId } from '@app/utils/browserSafe';
 const emit = defineEmits<{
     close: [];
     'open-result': [result: TOpenFileResult];
-    /** Whether a combine or its result's open is under way. */
-    'running-change': [running: boolean];
+    /** Whether a combine or its result's open is under way, with its cancel/discard action while stoppable. */
+    'running-change': [running: boolean, cancel?: () => void];
 }>();
 
 function closePage() {
@@ -278,6 +278,7 @@ const {
     pendingCombinedResult,
     queueMutationLocked,
     canCancel,
+    closeCancel,
     combine: combineFiles,
     cancel: cancelCombine,
     savePendingAs,
@@ -475,7 +476,7 @@ function handleReorder(fromIndex: number, toIndex: number) {
     announceReorder(toIndex);
 }
 
-watch(queueMutationLocked, (busy) => emit('running-change', busy), { immediate: true });
+watch([queueMutationLocked, closeCancel], ([busy, onCancel]) => emit('running-change', busy, onCancel), { immediate: true });
 onBeforeUnmount(() => {
     cancelCombine();
     emit('running-change', false);

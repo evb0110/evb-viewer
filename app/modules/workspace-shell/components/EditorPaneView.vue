@@ -47,7 +47,7 @@
                 :settings-presentation="startPresentationByTabId[tab.id]?.settings"
                 @update:start-section="emit('update-tab-start-section', tab.id, $event)"
                 @save-settings-presentation="emit('save-tab-settings-presentation', tab.id, $event)"
-                @update:start-busy="emit('update-tab-start-busy', tab.id, $event)"
+                @update:start-busy="(busy, cancel) => emit('update-tab-start-busy', tab.id, busy, cancel)"
                 @open-in-new-tab="emit('open-in-new-tab', $event, pane.paneId)"
                 @request-close-tab="emit('request-close-tab', pane.paneId, tab.id)"
             />
@@ -113,7 +113,7 @@ const emit = defineEmits<{
     'tab-context-command': [paneId: string, tabId: string, command: TTabContextCommand];
     'update-tab-start-section': [tabId: string, section: TStartSection];
     'save-tab-settings-presentation': [tabId: string, settings: ISettingsPresentation];
-    'update-tab-start-busy': [tabId: string, busy: boolean];
+    'update-tab-start-busy': [tabId: string, busy: boolean, cancel?: () => void];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult, paneId: string];
     'request-close-tab': [paneId: string, tabId: string];
 }>();

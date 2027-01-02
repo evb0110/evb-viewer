@@ -516,7 +516,8 @@ onDeactivated(() => {
 });
 const startPresentationByTabId = ref<Record<string, IStartPresentation>>({});
 // Start tabs running a combine: unmounting one would cancel the run.
-const startBusyTabIds = shallowRef<ReadonlySet<string>>(new Set());
+const startBusyCancelByTabId = shallowRef<ReadonlyMap<string, (() => void) | undefined>>(new Map());
+const startBusyTabIds = computed<ReadonlySet<string>>(() => new Set(startBusyCancelByTabId.value.keys()));
 const isStartupOpenClaimPending = ref(true);
 const { browserInstallUrl, dismissBrowserInstallHint, handleBrowserInstallHintClick, showBrowserInstallHint } = useBrowserInstallHint();
 const isFullscreen = ref(false);
@@ -542,8 +543,8 @@ watch(
             const tabIds = new Set(nextTabs.map((tab) => tab.id));
             nextOrder = nextOrder.filter((candidate) => tabIds.has(candidate));
             startPresentationByTabId.value = pruneStartPresentationByTabId(startPresentationByTabId.value, nextTabs);
-            if ([...startBusyTabIds.value].some((tabId) => !tabIds.has(tabId))) {
-                startBusyTabIds.value = new Set([...startBusyTabIds.value].filter((tabId) => tabIds.has(tabId)));
+            if ([...startBusyCancelByTabId.value.keys()].some((tabId) => !tabIds.has(tabId))) {
+                startBusyCancelByTabId.value = new Map([...startBusyCancelByTabId.value].filter(([tabId]) => tabIds.has(tabId)));
             }
         }
         if (nextOrder !== tabActivationOrder.value) {
@@ -676,6 +677,7 @@ const {
     documentSessionsByTabId,
     documentContexts,
     isTabStartBusy: (tabId) => startBusyTabIds.value.has(tabId),
+    cancelTabStartBusy: (tabId) => startBusyCancelByTabId.value.get(tabId),
     workspaceRestoreTracker,
     getPaneById,
     getTabById,
@@ -862,14 +864,14 @@ function saveTabSettingsPresentation(tabId: string, settings: ISettingsPresentat
     }
 }
 
-function setTabStartBusy(tabId: string, busy: boolean) {
-    const next = new Set(startBusyTabIds.value);
+function setTabStartBusy(tabId: string, busy: boolean, cancel?: () => void) {
+    const next = new Map(startBusyCancelByTabId.value);
     if (busy) {
-        next.add(tabId);
+        next.set(tabId, cancel);
     } else {
         next.delete(tabId);
     }
-    startBusyTabIds.value = next;
+    startBusyCancelByTabId.value = next;
 }
 
 function isTabEmpty(tabId: string) {

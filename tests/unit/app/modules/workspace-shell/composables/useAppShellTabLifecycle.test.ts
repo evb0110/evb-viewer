@@ -95,6 +95,7 @@ function createLifecycle(options: {
     sessions: Record<string, IWorkspaceDocumentController>;
     documentContexts?: ReadonlyMap<IWorkspaceDocumentController, IDocumentActivityHolder>;
     isTabStartBusy?: (tabId: string) => boolean;
+    cancelTabStartBusy?: (tabId: string) => (() => void) | undefined;
     activePaneId?: Ref<string | null>;
     activeTabId?: Ref<string | null>;
     decision?: TDirtyCloseDecision;
@@ -115,6 +116,7 @@ function createLifecycle(options: {
         documentSessionsByTabId,
         documentContexts: options.documentContexts,
         isTabStartBusy: options.isTabStartBusy,
+        cancelTabStartBusy: options.cancelTabStartBusy,
         workspaceRestoreTracker: {
             start: vi.fn(),
             finish: vi.fn(),
@@ -333,10 +335,14 @@ describe('useAppShellTabLifecycle', () => {
         expect(workspace.handleCloseFileFromUi).toHaveBeenCalledOnce();
     });
 
-    it('waits before closing a Start tab that is combining files and closes once combining finishes', async () => {
+    it('waits before closing a Start tab that is combining files, offers Cancel in the toast, and closes once canceled', async () => {
         toastAdd.mockClear();
         toastRemove.mockClear();
-        const startBusy = ref(new Set(['tab-combine']));
+        toastUpdate.mockClear();
+        const cancelCombine = vi.fn(() => {
+            startBusyCancel.value = new Map();
+        });
+        const startBusyCancel = ref(new Map<string, (() => void) | undefined>([['tab-combine', cancelCombine]]));
         const session1 = createDocumentSession('tab-1');
         const session2 = createWorkspaceDocumentController({ tabId: 'tab-combine' });
         const panes = ref<IEditorPaneState[]>([createPane('pane-1', 'tab-combine', ['tab-1', 'tab-combine'])]);
@@ -345,23 +351,29 @@ describe('useAppShellTabLifecycle', () => {
             panes,
             tabs,
             sessions: { 'tab-1': session1, 'tab-combine': session2 },
-            isTabStartBusy: (tabId) => startBusy.value.has(tabId),
+            isTabStartBusy: (tabId) => startBusyCancel.value.has(tabId),
+            cancelTabStartBusy: (tabId) => startBusyCancel.value.get(tabId),
         });
 
         const closing = lifecycle.handleCloseTab('pane-1', 'tab-combine');
         await Promise.resolve();
 
         expect(closeTab).not.toHaveBeenCalled();
-        expect(toastAdd).toHaveBeenCalledWith(
-            expect.objectContaining({
-                title: 'combinePdf.combining',
-                description: 'notifications.closingWhenFinished',
-            }),
+        const toastOptions = toastAdd.mock.calls[0]?.[0] as {
+            title?: string;
+            description?: string;
+            actions?: Array<{ label: string; onClick: () => void }>;
+        };
+        expect(toastOptions.title).toBe('combinePdf.title');
+        expect(toastOptions.description).toBe('notifications.closingWhenFinished');
+        expect(toastOptions.actions?.[0]?.label).toBe(
+            `notifications.cancelBlockingActivity:${JSON.stringify({ activity: 'combinePdf.title' })}`,
         );
 
-        startBusy.value = new Set();
+        toastOptions.actions![0]!.onClick();
         await closing;
 
+        expect(cancelCombine).toHaveBeenCalledOnce();
         expect(toastRemove).toHaveBeenCalledOnce();
         expect(closeTab).toHaveBeenCalledWith('pane-1', 'tab-combine');
     });

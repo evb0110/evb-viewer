@@ -32,6 +32,7 @@ interface IUseAppShellTabLifecycleOptions {
     documentSessionsByTabId: Ref<Record<string, IWorkspaceDocumentController>>;
     documentContexts?: ReadonlyMap<IWorkspaceDocumentController, IDocumentActivityHolder> | undefined;
     isTabStartBusy?: ((tabId: string) => boolean) | undefined;
+    cancelTabStartBusy?: ((tabId: string) => (() => void) | undefined) | undefined;
     workspaceRestoreTracker: IWorkspaceRestoreTrackerLike;
     getPaneById: (paneId: string | null | undefined) => IEditorPaneState | null;
     getTabById: (tabId: string | null | undefined) => ITab | null;
@@ -204,10 +205,18 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
 
     function describeTabBlockingActivity(tabId: string) {
         const session = getDocumentSession(tabId);
-        return (
-            describeBlockingActivity(session, getDocumentActivity(session), t) ??
-            (options.isTabStartBusy?.(tabId) ? { label: t('combinePdf.combining') } : null)
-        );
+        const activity = describeBlockingActivity(session, getDocumentActivity(session), t);
+        if (activity) {
+            return activity;
+        }
+        if (!options.isTabStartBusy?.(tabId)) {
+            return null;
+        }
+        const cancel = options.cancelTabStartBusy?.(tabId);
+        return {
+            label: t('combinePdf.title'),
+            ...(cancel ? { cancel } : {}),
+        };
     }
 
     function notifyTabBusy(tabId: string) {

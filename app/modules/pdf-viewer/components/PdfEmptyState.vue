@@ -402,7 +402,7 @@ const emit = defineEmits<{
     'update:start-section': [section: TStartSection];
     'save-settings-presentation': [settings: ISettingsPresentation];
     /** Whether this Start runs a combine, which its tab must stay mounted for. */
-    'update:busy': [busy: boolean];
+    'update:busy': [busy: boolean, cancel?: () => void];
     'open-file': [];
     'open-recent': [file: IRecentFile, follow: (opening: Promise<unknown>) => void];
     'remove-recent': [file: IRecentFile];
@@ -425,14 +425,17 @@ const recentSearch = ref('');
 // combine, so the other sections wait until it ends; the page's Cancel is the
 // way out.
 const isCombineRunning = ref(false);
+let currentCombineCancel: (() => void) | undefined;
 
 // Reported as it changes, including when the page unmounts with its tab.
-function handleCombineRunningChange(running: boolean) {
-    if (running === isCombineRunning.value) {
+function handleCombineRunningChange(running: boolean, cancel?: () => void) {
+    const nextCancel = running ? cancel : undefined;
+    if (running === isCombineRunning.value && nextCancel === currentCombineCancel) {
         return;
     }
     isCombineRunning.value = running;
-    emit('update:busy', running);
+    currentCombineCancel = nextCancel;
+    emit('update:busy', running, nextCancel);
 }
 
 useBackDismissal(

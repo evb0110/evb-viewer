@@ -181,7 +181,7 @@ const emit = defineEmits<{
     'tab-context-command': [paneId: string, tabId: string, command: TTabContextCommand];
     'update-tab-start-section': [tabId: string, section: TStartSection];
     'save-tab-settings-presentation': [tabId: string, settings: ISettingsPresentation];
-    'update-tab-start-busy': [tabId: string, busy: boolean];
+    'update-tab-start-busy': [tabId: string, busy: boolean, cancel?: () => void];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult, paneId?: string];
     'request-close-tab': [paneId: string, tabId: string];
     'update-split-ratio': [splitId: string, ratio: number];
@@ -216,8 +216,8 @@ function handleUpdateTabStartSection(tabId: string, section: TStartSection) {
     emit('update-tab-start-section', tabId, section);
 }
 
-function handleUpdateTabStartBusy(tabId: string, busy: boolean) {
-    emit('update-tab-start-busy', tabId, busy);
+function handleUpdateTabStartBusy(tabId: string, busy: boolean, cancel?: () => void) {
+    emit('update-tab-start-busy', tabId, busy, cancel);
 }
 
 function handleOpenInNewTab(result: TDocumentRef | TOpenFileResult, paneId?: string) {

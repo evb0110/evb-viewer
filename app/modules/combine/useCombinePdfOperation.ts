@@ -206,6 +206,14 @@ export const useCombinePdfOperation = <
         }
     });
 
+    const canCancel = ref(isCombineCancellationSupported());
+    const closeCancel = computed<(() => void) | undefined>(() => {
+        if (isCombining.value) {
+            return phase.value === 'combining' && canCancel.value ? cancel : undefined;
+        }
+        return pendingCombinedResult.value !== null ? discardPendingResult : undefined;
+    });
+
     return {
         phase,
         isCombining,
@@ -214,7 +222,8 @@ export const useCombinePdfOperation = <
         combineFailure,
         pendingCombinedResult,
         queueMutationLocked: computed(() => isCombining.value || pendingCombinedResult.value !== null),
-        canCancel: ref(isCombineCancellationSupported()),
+        canCancel,
+        closeCancel,
         combine,
         cancel,
         savePendingAs,

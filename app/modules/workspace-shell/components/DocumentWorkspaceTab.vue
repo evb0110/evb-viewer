@@ -54,7 +54,7 @@
                 :open-combine-result="(result) => withWorkspace((workspace) => workspace.handleOpenFileWithResult(result))"
                 @update:start-section="emit('update:start-section', $event)"
                 @save-settings-presentation="emit('save-settings-presentation', $event)"
-                @update:busy="emit('update:start-busy', $event)"
+                @update:busy="(busy, cancel) => emit('update:start-busy', busy, cancel)"
                 @open-file="openPicked(() => getDocumentPickerCapability().openDocumentDialog())"
                 @open-recent="openRecentFile"
                 @remove-recent="removeRecentFile"
@@ -128,7 +128,7 @@ const { documentSession, isRenderActive, tabId } = defineProps<{
 const emit = defineEmits<{
     'update:start-section': [section: TStartSection];
     'save-settings-presentation': [settings: ISettingsPresentation];
-    'update:start-busy': [busy: boolean];
+    'update:start-busy': [busy: boolean, cancel?: () => void];
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult];
     'request-close-tab': [];
 }>();

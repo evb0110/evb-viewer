@@ -165,7 +165,7 @@ import { useBackDismissal } from '@app/composables/androidBackStack';
 import { createBrowserSafeId } from '@app/utils/browserSafe';
 
 const props = defineProps<{ visible: boolean; openResult: (result: TOpenFileResult) => Promise<boolean> }>();
-const emit = defineEmits<{ close: []; 'running-change': [running: boolean] }>();
+const emit = defineEmits<{ close: []; 'running-change': [running: boolean, cancel?: () => void] }>();
 const { t } = useTypedI18n();
 const { isCompactViewport } = useCompactViewport();
 const input = useTemplateRef<HTMLInputElement>('input');
@@ -183,6 +183,7 @@ const {
     combineError,
     pendingCombinedResult,
     queueMutationLocked,
+    closeCancel,
     savePendingAs,
     discardPendingResult,
     cancel,
@@ -192,7 +193,7 @@ const {
     emitOpenResult: () => emit('close'),
     translate: t,
 });
-watch(queueMutationLocked, (running) => emit('running-change', running), { flush: 'sync' });
+watch([queueMutationLocked, closeCancel], ([running, onCancel]) => emit('running-change', running, onCancel), { flush: 'sync' });
 useBackDismissal(
     () => props.visible && isCompactViewport.value && !queueMutationLocked.value,
     () => emit('close'),

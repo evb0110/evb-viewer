@@ -811,4 +811,89 @@ describe('mounted Combine PDF page state machine', () => {
             host.remove();
         }
     });
+
+    it('emits a cancel callback while combining and a discard callback when a combined result stays pending', async () => {
+        const events: Array<{ running: boolean; cancel: (() => void) | undefined }> = [];
+        const host = document.createElement('div');
+        document.body.append(host);
+        mocks.combinePdfFiles
+            .mockImplementationOnce(
+                ({ signal }: { signal?: AbortSignal }) =>
+                    new Promise((_resolve, reject) => {
+                        signal?.addEventListener('abort', () => reject(new CombinePdfError('canceled')), { once: true });
+                    }),
+            )
+            .mockResolvedValueOnce({
+                kind: 'pdf',
+                workingPath: requireDocumentRef('/tmp/pending-combined.pdf'),
+                originalPath: requireDocumentRef('/tmp/pending-combined.pdf'),
+                isGenerated: true,
+            });
+        const app = createApp({
+            render: () =>
+                h(CombinePdfPage, {
+                    openResult: async () => false,
+                    onRunningChange: (running: boolean, cancel?: () => void) => {
+                        events.push({ running, cancel });
+                    },
+                }),
+        });
+        app.component(
+            'AppToolPageShell',
+            defineComponent({
+                setup:
+                    (_, { slots }) =>
+                    () =>
+                        h('div', slots.default?.()),
+            }),
+        );
+        app.component('AppProgressBar', defineComponent({ setup: () => () => h('div') }));
+        app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
+        app.component(
+            'AppButton',
+            defineComponent({
+                props: { label: { type: String, default: '' }, disabled: Boolean, loading: Boolean },
+                emits: ['click'],
+                setup:
+                    (props, { emit }) =>
+                    () =>
+                        h('button', { type: 'button', disabled: props.disabled, 'data-label': props.label, onClick: () => emit('click') }),
+            }),
+        );
+        app.component('AppSwitch', defineComponent({ setup: () => () => h('input', { type: 'checkbox' }) }));
+        app.mount(host);
+        try {
+            const input = host.querySelector('input[type="file"]') as HTMLInputElement;
+            Object.defineProperty(input, 'files', {
+                value: [new File([new Uint8Array([1, 2, 3])], 'a.pdf', { type: 'application/pdf' })],
+                configurable: true,
+            });
+            input.dispatchEvent(new Event('change'));
+            await flushUpdates();
+
+            (host.querySelector('button[data-label="combinePdf.combineCountAction"]') as HTMLButtonElement).click();
+            await flushUpdates();
+            const combiningEvent = events.at(-1);
+            expect(combiningEvent?.running).toBe(true);
+            expect(typeof combiningEvent?.cancel).toBe('function');
+
+            combiningEvent!.cancel!();
+            await flushUpdates();
+            expect(events.at(-1)).toEqual({ running: false, cancel: undefined });
+
+            (host.querySelector('button[data-label="combinePdf.combineCountAction"]') as HTMLButtonElement).click();
+            await flushUpdates();
+            const pendingEvent = events.at(-1);
+            expect(pendingEvent?.running).toBe(true);
+            expect(typeof pendingEvent?.cancel).toBe('function');
+
+            pendingEvent!.cancel!();
+            await flushUpdates();
+            expect(events.at(-1)).toEqual({ running: false, cancel: undefined });
+            expect(mocks.cleanupFile).toHaveBeenCalledWith('/tmp/pending-combined.pdf');
+        } finally {
+            app.unmount();
+            host.remove();
+        }
+    });
 });
