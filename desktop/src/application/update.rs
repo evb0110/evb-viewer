@@ -759,7 +759,9 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     if !supported(cx) {
         return;
     }
-    // Match the two-minute startup delay and six-hour poll with ±12% jitter.
+    // The first look comes two minutes after the start, then one about every hour.
+    // One that finds nothing newer asks only the website. GitHub answers 60
+    // anonymous questions an hour for all computers behind one address.
     cx.spawn(async move |cx| {
         let mut delay = if check_now {
             Duration::ZERO
@@ -788,7 +790,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
             }
             let mut seed = [128];
             let _ = getrandom::fill(&mut seed);
-            delay = Duration::from_secs_f64(21_600. * (0.88 + 0.24 * f64::from(seed[0]) / 255.));
+            delay = Duration::from_secs_f64(3_600. * (0.88 + 0.24 * f64::from(seed[0]) / 255.));
         }
     })
     .detach();
