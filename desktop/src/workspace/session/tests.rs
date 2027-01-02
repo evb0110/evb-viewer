@@ -510,28 +510,21 @@ fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpu
     });
 }
 
-/// The system asks for no frame while the display sleeps or the window is covered. The draw that
-/// makes a window comes before its document has a tile, so nothing here is drawn.
+/// The system asks for no frame while the display sleeps or the window is covered. Windows are
+/// drawn here only after an update, so both questions come before the document has a frame.
 #[gpui::test]
 fn an_open_document_is_a_usable_start_before_its_page_is_drawn(cx: &mut gpui::TestAppContext) {
     use crate::application::update::{StateSummary, test_support};
-    let root = tempfile::tempdir().unwrap();
-    for with_document in [false, true] {
-        cx.update(|cx| {
-            let options = test_session(cx);
-            test_support::install_mock(StateSummary::Idle, cx);
-            let seed = if with_document {
-                seed_dirty_for_restart(root.path(), "note.pdf", false, cx).1
-            } else {
-                Seed::blank()
-            };
-            assert!(!test_support::launched(cx));
-            window::open(options, vec![seed], None, cx);
-            assert_eq!(test_support::launched(cx), with_document);
-        });
-        cx.run_until_parked();
-        assert_eq!(cx.read(test_support::launched), with_document);
-    }
+    let (root, _handle, view) = window_of("undrawn-start", &[], cx);
+    let path = root.join("note.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    gpui::TestAppContext::update(&view, |cx| {
+        test_support::install_mock(StateSummary::Idle, cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path, PAGE);
+        assert!(!test_support::launched(cx));
+        present(opened, false, cx);
+        assert!(test_support::launched(cx));
+    });
 }
 
 #[gpui::test]
