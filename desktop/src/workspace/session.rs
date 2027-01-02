@@ -1577,7 +1577,7 @@ pub(crate) fn save_log_for_period(
                     let title = strings.text("status.saved").to_owned();
                     let label = strings.text("status.showInFolder").to_owned();
                     let action = ui::ToastAction::new("log-reveal", label, move |_, cx| {
-                        let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+                        crate::shell::reveal::reveal_in_folder(&path, cx);
                     })
                     .icon("ph:folder-open");
                     let item = ui::ToastItem::new("log-saved", ui::ToastTone::Success, title)

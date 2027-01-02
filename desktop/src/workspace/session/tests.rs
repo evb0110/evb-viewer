@@ -9455,7 +9455,7 @@ fn opening_a_moved_export_shows_its_filename_in_a_notice(cx: &mut gpui::TestAppC
     let path = root.join("moved.pdf");
     std::fs::rename(&path, root.join("elsewhere.pdf")).unwrap();
     view.update(|_, cx| {
-        let _ = crate::shell::reveal::open_saved_file(&path, cx);
+        crate::shell::reveal::open_saved_file(&path, cx);
     });
     view.run_until_parked();
     let notices = handle
