@@ -1526,7 +1526,7 @@ fn stable_uses_the_mirror_only_while_github_cannot_be_reached() {
         landing(&release.server, LATEST, LATER);
         assert!(matches!(
             updater.check(&request),
-            Err(Refusal::Unavailable(_))
+            Err(Refusal::RateLimited(_))
         ));
     }
 }
@@ -2028,7 +2028,7 @@ fn an_image_that_the_release_does_not_vouch_for_is_not_offered() {
     release.block_github(503);
     assert!(matches!(
         updater.check(&stable(&running)),
-        Err(Refusal::Unavailable(_))
+        Err(Refusal::RateLimited(_))
     ));
 
     // Only the Mac has one.
