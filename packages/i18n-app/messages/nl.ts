@@ -1066,6 +1066,8 @@ export default {
         closeStopsCombine: 'Sluiten stopt het samenvoegen.',
         keepJobRunning: 'Laten doorgaan',
         closeAndStopJob: 'Sluiten en stoppen',
+        closeDiscardsOptimize: 'De geoptimaliseerde kopie van ‘{name}’ is nog niet opgeslagen en wordt verworpen.',
+        closeDiscardsNumbering: 'De paginanummers die bij ‘Pagina’s nummeren’ zijn ingevoerd, zijn nog niet toegepast en worden verworpen.',
         transferErrors: {
             targetWindowsUnavailable: 'De andere vensters konden niet worden weergegeven.',
             sourceChanged: 'Het document is gewijzigd tijdens het verplaatsen van het tabblad.',

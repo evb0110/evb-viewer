@@ -568,7 +568,7 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
     };
 
     // 1. Finish Optimize while hidden behind its toast: restart, move, and sleep must wait,
-    //    without pretending a running job exists for manual close.
+    //    and manual close prompts before discarding it (Cancel keeps it parked).
     view.update(|window, cx| {
         viewer.update(cx, |v, cx| {
             v.finish_hidden_optimize_for_test(copy_one, window, cx);
@@ -579,12 +579,14 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
             );
             assert_eq!(
                 v.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
-                Decision::Ready,
-                "finished copy must not pretend to be a running job"
+                Decision::Prompted,
+                "manual close must ask before discarding a finished copy"
             );
+            assert_eq!(v.dialog_kind(), Some("confirm-close"));
         });
     });
-    assert_eq!(view.read(restart_hold_key), "updates.waitsForOptimize");
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
     ready("0.2.6", &mut view);
     says("updates.waitsForOptimize", &mut view);
     assert!(quiet(900., &mut view).is_empty());
@@ -640,4 +642,472 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
     assert_eq!(quiet(3., &mut view), [Command::Install]);
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn close_quit_and_restart_ask_for_optimize_copy_and_numbering_table(cx: &mut gpui::TestAppContext) {
+    use crate::workspace::close::{Changes, Confirmations, Decision, Job, JobKind, Scope};
+    let root = crate::store::testing::scratch("order-c-close-table");
+    let open_clean = |tag: &str, cx: &mut gpui::TestAppContext| {
+        let dir = root.join(tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("book.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let copy = dir.join("candidate.pdf");
+        std::fs::copy(&path, &copy).unwrap();
+        cx.update(|cx| {
+            let opt = test_session(cx);
+            let opened = cx.global::<Session>().readers.inert_pdf_catalog(
+                path.clone(),
+                PAGE,
+                serde_json::json!({}),
+            );
+            window::open(opt, vec![Seed::opened(Ok(opened))], None, cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx).last().copied().unwrap());
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        let viewer = view.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone());
+        view.update(|window, cx| {
+            window.activate_window();
+            crate::application::present_for_test(cx);
+            let session = cx.global_mut::<Session>();
+            session.settled = true;
+            session.writer = None;
+            // Seed page labels on open (matching a real PDF metadata read) so later
+            // Number Pages input does not bump `edits.generation()` after Optimize finishes.
+            viewer.update(cx, |v, cx| v.seed_labels_for_test(cx));
+        });
+        view.run_until_parked();
+        (dir, copy, handle, view, viewer)
+    };
+
+    #[derive(Clone, Copy)]
+    enum Case {
+        Optimize,
+        Numbering,
+        Both,
+        BothDirty,
+    }
+    let scopes = [Scope::Tab, Scope::Window, Scope::Quit, Scope::UpdateRestart];
+    let cases = [Case::Optimize, Case::Numbering, Case::Both, Case::BothDirty];
+    for (si, scope) in scopes.into_iter().enumerate() {
+        for (ci, case) in cases.into_iter().enumerate() {
+            let tag = format!("s{si}-c{ci}");
+            let (_, copy, handle, mut view, viewer) = open_clean(&tag, cx);
+            let has_opt = !matches!(case, Case::Numbering);
+            let has_num = !matches!(case, Case::Optimize);
+            let has_dirty = matches!(case, Case::BothDirty);
+            let visible_opt = matches!(case, Case::Optimize) && scope == Scope::Tab;
+            view.update(|window, cx| {
+                viewer.update(cx, |v, cx| {
+                    if has_opt {
+                        v.finish_optimize_for_test(copy.clone(), visible_opt, window, cx);
+                    }
+                    if has_num {
+                        v.enter_unapplied_numbering_for_test("A-", window, cx);
+                    }
+                    if has_dirty {
+                        // An unsaved sticky note makes the tab dirty without invalidating the PDF revision.
+                        let note =
+                            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400")
+                                .unwrap();
+                        v.restore_note_for_test(note, cx);
+                        v.type_note_for_test("draft", cx);
+                    }
+                });
+            });
+            view.run_until_parked();
+
+            // Trigger the close / quit / clicked restart (on App, outside window update).
+            let restart_ready = std::rc::Rc::new(std::cell::Cell::new(None));
+            let trigger = |ready: &std::rc::Rc<std::cell::Cell<Option<bool>>>,
+                           view: &mut gpui::VisualTestContext| {
+                match scope {
+                    Scope::Tab => {
+                        let tab_id = view.read(|cx| {
+                            handle
+                                .read(cx)
+                                .unwrap()
+                                .owned_tabs()
+                                .next()
+                                .unwrap()
+                                .0
+                                .clone()
+                        });
+                        view.cx.update(|cx| {
+                            let _ =
+                                handle.update(cx, |w, window, cx| w.close_tab(&tab_id, window, cx));
+                        });
+                    }
+                    Scope::Window => {
+                        view.cx.update(|cx| {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(crate::shell::commands::CloseWindow),
+                                    cx,
+                                );
+                            });
+                        });
+                    }
+                    Scope::Quit => view.cx.update(quit),
+                    Scope::UpdateRestart => {
+                        let ready = ready.clone();
+                        view.cx.update(|cx| {
+                            test_support::install_mock(StateSummary::Idle, cx);
+                            test_support::set_check_origin(Origin::Manual, cx);
+                            begin_update_restart(move |res, _| ready.set(Some(res.is_ok())), cx);
+                        });
+                    }
+                }
+                view.run_until_parked();
+            };
+
+            trigger(&restart_ready, &mut view);
+            let (title, body, rows) = view.read(|cx| {
+                assert_eq!(
+                    viewer.read(cx).dialog_kind(),
+                    Some("confirm-close"),
+                    "{tag}"
+                );
+                viewer
+                    .read(cx)
+                    .confirm_close_copy_for_test(cx)
+                    .expect("confirm-close copy")
+            });
+            view.read(|cx| {
+                let s = &cx.global::<Settings>().active.strings;
+                let expected_title = match scope {
+                    Scope::Tab => s.text("tabs.confirmCloseDirtyTitle"),
+                    Scope::Window | Scope::Quit | Scope::UpdateRestart => {
+                        s.text("tabs.confirmCloseWindowDirtyTitle")
+                    }
+                };
+                assert_eq!(title, expected_title, "{tag}: title");
+                let opt_line = s
+                    .text("tabs.closeDiscardsOptimize")
+                    .replace("{name}", "\u{2068}book.pdf\u{2069}");
+                let num_line = s.text("tabs.closeDiscardsNumbering");
+                assert_eq!(
+                    body.contains(&opt_line),
+                    has_opt,
+                    "{tag}: opt sentence in {body:?}"
+                );
+                assert_eq!(
+                    body.contains(num_line),
+                    has_num,
+                    "{tag}: num sentence in {body:?}"
+                );
+                if has_dirty {
+                    assert_eq!(rows.len(), 3, "{tag}: Cancel / Save changes / Discard");
+                    assert_eq!(rows[1], s.text("status.saveChanges"), "{tag}");
+                } else {
+                    assert_eq!(rows.len(), 2, "{tag}: Cancel / Discard");
+                    assert_eq!(rows[1], s.text("tabs.discardChanges"), "{tag}");
+                }
+            });
+
+            // Cancel keeps tab, window, copy (parked as toast if it was open), and numbering intact.
+            view.simulate_keystrokes("escape");
+            view.run_until_parked();
+            view.read(|cx| {
+                assert_eq!(workspaces(cx).len(), 1, "{tag}: Cancel keeps window");
+                assert_eq!(
+                    viewer.read(cx).dialog_kind(),
+                    None,
+                    "{tag}: Cancel closes ConfirmClose"
+                );
+                assert_eq!(
+                    viewer.read(cx).has_unapplied_numbering(cx),
+                    has_num,
+                    "{tag}: Cancel keeps numbering"
+                );
+                if has_opt {
+                    assert!(
+                        viewer.read(cx).is_eviction_protected(cx),
+                        "{tag}: Cancel keeps Optimize copy"
+                    );
+                }
+            });
+
+            // Re-trigger and choose Discard: closes cleanly in ONE question.
+            trigger(&restart_ready, &mut view);
+            assert_eq!(
+                view.read(|cx| viewer.read(cx).dialog_kind()),
+                Some("confirm-close"),
+                "{tag}: re-prompt"
+            );
+            let keys = if has_dirty {
+                "down down enter"
+            } else {
+                "down enter"
+            };
+            view.simulate_keystrokes(keys);
+            view.run_until_parked();
+            match scope {
+                Scope::Tab => {
+                    // Closing the last tab closes or resets the window without a second dialog.
+                    assert!(
+                        view.read(|cx| workspaces(cx).is_empty()
+                            || handle
+                                .read(cx)
+                                .is_ok_and(|w| w.active_viewer().is_none_or(|v| v != &viewer))),
+                        "{tag}: Discard closes tab"
+                    );
+                }
+                Scope::Window | Scope::Quit => {
+                    assert_eq!(
+                        view.read(|cx| workspaces(cx).len()),
+                        0,
+                        "{tag}: Discard closes"
+                    );
+                }
+                Scope::UpdateRestart => {
+                    assert_eq!(
+                        restart_ready.get(),
+                        Some(true),
+                        "{tag}: Discard completes clicked update restart"
+                    );
+                    view.cx.update(clear_update_restart);
+                }
+            }
+            // Clean up any remaining window before next cell.
+            view.cx.update(|cx| {
+                for h in workspaces(cx) {
+                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+            view.run_until_parked();
+        }
+    }
+
+    // Extra checks:
+    // (a) Managed whiteboard with dirty edits + unapplied Number Pages must ask (not auto-save silently).
+    let (_wb_shared, wb_viewer) = open_unsaved_board(&root.join("wb"), cx);
+    let (_, mut wb_view) = first_window(cx);
+    wb_view.update(|window, cx| {
+        wb_viewer.update(cx, |v, cx| {
+            v.enter_unapplied_numbering_for_test("W-", window, cx);
+        });
+    });
+    wb_view.run_until_parked();
+    wb_view.cx.update(quit);
+    wb_view.run_until_parked();
+    wb_view.read(|cx| {
+        assert_eq!(wb_viewer.read(cx).dialog_kind(), Some("confirm-close"));
+        let (_, body, rows) = wb_viewer.read(cx).confirm_close_copy_for_test(cx).unwrap();
+        let s = &cx.global::<Settings>().active.strings;
+        assert!(body.contains(s.text("tabs.closeDiscardsNumbering")));
+        assert_eq!(rows[1], s.text("status.saveChanges"));
+    });
+    wb_view.simulate_keystrokes("escape");
+    wb_view.run_until_parked();
+    wb_view.cx.update(|cx| {
+        for h in workspaces(cx) {
+            let _ = h.update(cx, |_, window, _| window.remove_window());
+        }
+    });
+    wb_view.run_until_parked();
+
+    // (b) Confirmations by real identity (no counters):
+    // - Confirming running Optimize job `run` also covers the finished copy that same run produced.
+    // - Changing only Number Pages prefix re-prompts; cross-window move still allows Number Pages.
+    let (_, copy, h, mut view, viewer) = open_clean("identity", cx);
+    let tab_id = view.read(|cx| h.read(cx).unwrap().owned_tabs().next().unwrap().0.clone());
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            let run = v.finish_optimize_for_test(copy.clone(), false, window, cx);
+            let mut answers = Confirmations::default();
+            answers.record(&Changes {
+                jobs: vec![Job {
+                    document: 0,
+                    kind: JobKind::Optimize,
+                    run,
+                }],
+                ..Default::default()
+            });
+            assert_eq!(
+                v.may_close(Scope::Tab, false, &answers, window, cx),
+                Decision::Ready,
+                "stopping a running Optimize job covers the copy that run became"
+            );
+            v.close_optimize();
+            v.enter_unapplied_numbering_for_test("P-", window, cx);
+        });
+    });
+    view.run_until_parked();
+    let num_answers = view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            assert!(
+                v.snapshot(cx).is_some(),
+                "cross-window move stays unchanged for Number Pages"
+            );
+            let first = v.unapplied_numbering(cx).unwrap();
+            let mut num_answers = Confirmations::default();
+            num_answers.record(&Changes {
+                numbering: Some((tab_id.clone(), first)),
+                ..Default::default()
+            });
+            assert_eq!(
+                v.may_close(Scope::Tab, false, &num_answers, window, cx),
+                Decision::Ready
+            );
+            v.enter_unapplied_numbering_for_test("Q-", window, cx);
+            num_answers
+        })
+    });
+    view.run_until_parked();
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            assert_eq!(
+                v.may_close(Scope::Tab, false, &num_answers, window, cx),
+                Decision::Prompted,
+                "changing only the Number Pages prefix must re-prompt"
+            );
+        });
+    });
+    view.cx.update(|cx| {
+        for h in workspaces(cx) {
+            let _ = h.update(cx, |_, window, _| window.remove_window());
+        }
+    });
+    view.run_until_parked();
+
+    // (c) A committed PDF edit (`doc.dirty() == true`) ends a finished Optimize copy via
+    //     `invalidate_optimize`, so ConfirmClose names Number Pages and does NOT name Optimize.
+    let (_, copy, h, mut view, viewer) = open_clean("committed-edit", cx);
+    let tab_id = view.read(|cx| h.read(cx).unwrap().owned_tabs().next().unwrap().0.clone());
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.finish_optimize_for_test(copy.clone(), false, window, cx);
+            v.enter_unapplied_numbering_for_test("C-", window, cx);
+        });
+    });
+    view.run_until_parked();
+    let shared = view.read(|cx| viewer.read(cx).shared().cloned().unwrap());
+    view.update(|_, cx| {
+        shared.update(cx, |doc, cx| {
+            add_note(doc.edits.as_mut().unwrap(), PAGE, [30., 150.], "committed");
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    view.read(|cx| {
+        assert!(shared.read(cx).dirty());
+        assert!(
+            !viewer
+                .read(cx)
+                .view_jobs(cx)
+                .any(|(_, slot)| matches!(slot, crate::viewport::ViewSlot::OptimizeReady(_))),
+            "a committed edit must end the finished Optimize copy"
+        );
+    });
+    view.cx.update(|cx| {
+        let _ = h.update(cx, |w, window, cx| w.close_tab(&tab_id, window, cx));
+    });
+    view.run_until_parked();
+    view.read(|cx| {
+        assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close"));
+        let (_, body, rows) = viewer.read(cx).confirm_close_copy_for_test(cx).unwrap();
+        let s = &cx.global::<Settings>().active.strings;
+        let opt_line = s
+            .text("tabs.closeDiscardsOptimize")
+            .replace("{name}", "\u{2068}book.pdf\u{2069}");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], s.text("status.saveChanges"));
+        assert!(body.contains(s.text("tabs.closeDiscardsNumbering")));
+        assert!(
+            !body.contains(&opt_line),
+            "invalidated Optimize copy must not be named in {body:?}"
+        );
+    });
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.cx.update(|cx| {
+        for h in workspaces(cx) {
+            let _ = h.update(cx, |_, window, _| window.remove_window());
+        }
+    });
+    view.run_until_parked();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn automatic_update_restart_holds_on_late_optimize_or_numbering_without_dialog(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("order-c-auto-race");
+    for late_optimize in [true, false] {
+        let dir = root.join(if late_optimize { "opt" } else { "num" });
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("book.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let copy = dir.join("candidate.pdf");
+        std::fs::copy(&path, &copy).unwrap();
+        cx.update(|cx| {
+            let opt = test_session(cx);
+            let opened = cx.global::<Session>().readers.inert_pdf_catalog(
+                path.clone(),
+                PAGE,
+                serde_json::json!({}),
+            );
+            window::open(opt, vec![Seed::opened(Ok(opened))], None, cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx).last().copied().unwrap());
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        let viewer = view.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone());
+        view.update(|window, cx| {
+            window.activate_window();
+            crate::application::present_for_test(cx);
+            let session = cx.global_mut::<Session>();
+            session.settled = true;
+            session.writer = None;
+            test_support::install_mock(StateSummary::Idle, cx);
+            test_support::set_check_origin(Origin::Auto, cx);
+        });
+        view.run_until_parked();
+
+        // Start automatic update restart while clean (restart_waits_for == None), then
+        // let a copy finish or a page number be typed before settle_update_restart runs.
+        let outcome = std::rc::Rc::new(std::cell::Cell::new(None));
+        view.cx.update(|cx| {
+            assert_eq!(restart_waits_for(Duration::from_secs(90), cx), None);
+            let outcome = outcome.clone();
+            begin_update_restart(move |res, _| outcome.set(Some(res)), cx);
+        });
+        view.update(|window, cx| {
+            viewer.update(cx, |v, cx| {
+                if late_optimize {
+                    v.finish_hidden_optimize_for_test(copy.clone(), window, cx);
+                } else {
+                    v.enter_unapplied_numbering_for_test("R-", window, cx);
+                }
+            });
+        });
+        view.run_until_parked();
+
+        let expected = if late_optimize {
+            "updates.waitsForOptimize"
+        } else {
+            "updates.waitsForNumbering"
+        };
+        assert_eq!(
+            outcome.get(),
+            Some(Err(expected)),
+            "automatic restart must hold with {expected}"
+        );
+        assert_eq!(
+            view.read(|cx| viewer.read(cx).dialog_kind()),
+            None,
+            "automatic restart must never open ConfirmClose"
+        );
+        view.cx.update(|cx| {
+            for h in workspaces(cx) {
+                let _ = h.update(cx, |_, window, _| window.remove_window());
+            }
+        });
+        view.run_until_parked();
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

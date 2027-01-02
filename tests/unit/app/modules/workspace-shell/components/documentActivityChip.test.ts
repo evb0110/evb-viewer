@@ -22,10 +22,14 @@ const IconStub = defineComponent({
 });
 const ButtonStub = defineComponent({
     inheritAttrs: false,
-    props: { label: { type: String, default: '' } },
+    props: {
+        label: { type: String, default: '' },
+        disabled: { type: Boolean, default: false },
+    },
     emits: ['click'],
     setup(props, { attrs, emit }) {
-        return () => h('button', { type: 'button', class: attrs.class, onClick: () => emit('click') }, props.label);
+        return () =>
+            h('button', { type: 'button', class: attrs.class, disabled: props.disabled, onClick: () => emit('click') }, props.label);
     },
 });
 const SlotStub = defineComponent({
@@ -196,6 +200,14 @@ describe('DocumentActivityChip', () => {
         open.mock.calls[0]![0].openDropdown('ocr');
         expect(paneView.openDropdown).toHaveBeenCalledExactlyOnceWith('ocr');
         expect(activatePane.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]!);
+        expect(cancel).toHaveBeenCalledOnce();
+
+        activity.value = [createActivity({ id: 'ocr', kind: 'ocr', open, cancelDisabled: true })];
+        await nextTick();
+        const disabledCancel = rows()[0]!.querySelector<HTMLButtonElement>('.document-activity-cancel')!;
+        expect(disabledCancel).not.toBeNull();
+        expect(disabledCancel.disabled).toBe(true);
+        disabledCancel.click();
         expect(cancel).toHaveBeenCalledOnce();
     });
 

@@ -558,4 +558,26 @@ describe('browser OCR lifecycle, staging, revision guards, and admission', () =>
             stop();
         }
     });
+
+    it('checks OCR panel language states via HEAD on Android without triggering GET verification', async () => {
+        vi.resetModules();
+        vi.stubGlobal('Worker', function Worker() {});
+        vi.doMock('@app/platform/androidShell', () => ({ isInstalledAndroidApp: () => true }));
+        const methods = new Set<string | undefined>();
+        vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+            methods.add(init?.method);
+            return new Response(null, { status: url === '/_evb/models/eng.traineddata' ? 200 : 404 });
+        });
+        try {
+            const { browserOcrCapability } = await import('@app/platform/browser-api/browserOcrCapability');
+            const languages = await browserOcrCapability.getLanguages();
+            expect([...methods]).toEqual(['HEAD']);
+            expect(languages.find((language) => language.code === 'eng')?.modelState).toBe('installed');
+            expect(languages.find((language) => language.code === 'fra')?.modelState).toBe('missing');
+        } finally {
+            vi.doUnmock('@app/platform/androidShell');
+            vi.unstubAllGlobals();
+            vi.resetModules();
+        }
+    });
 });

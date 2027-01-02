@@ -286,12 +286,14 @@ fn format_range(span: (u32, u32)) -> String {
     page_range::format_runs([span], "-", ", ", |n| n.to_string())
 }
 
-struct Numbering {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Numbering {
     scope: Scope,
     /// The page list's selection as one run, when it is contiguous.
     selection: Option<(u32, u32)>,
     range: String,
     style: usize,
+    prefix: String,
     /// The first page's number. Outside the style's range when `printed_as` asks for what the
     /// numbering cannot give.
     start: i64,
@@ -481,6 +483,7 @@ impl Viewer {
             selection: contiguous_selection(selected),
             range: state.range.read(cx).text().to_owned(),
             style: state.style,
+            prefix: state.prefix.read(cx).text().to_owned(),
             start: state.start.read(cx).value().unwrap_or(1.) as i64,
             printed_as: None,
             total,
@@ -495,13 +498,15 @@ impl Viewer {
         Some(numbering)
     }
 
-    /// Whether the form, open or not, holds choices the reader has neither applied nor cleared.
-    /// What the document or the selection does afterwards makes no new ones, and a form that looks
-    /// as it opens has nothing to lose.
-    pub(crate) fn has_unapplied_numbering(&self, cx: &App) -> bool {
-        let Some(state) = self.tab.sidebar.as_ref().and_then(|s| s.numbering.as_ref()) else {
-            return false;
-        };
+    /// The unapplied choices in the form, open or not, if the reader has neither applied nor
+    /// cleared them. What the document or the selection does afterwards makes no new ones, and a
+    /// form that looks as it opens has nothing to lose.
+    pub(crate) fn unapplied_numbering(&self, cx: &App) -> Option<Numbering> {
+        let state = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.numbering.as_ref())?;
         let selected = &self.rail.selection;
         let pages = (state.typed_for(selected))
             .is_some_and(|typed| !typed.applied && typed.scope != default_scope(selected));
@@ -511,7 +516,65 @@ impl Viewer {
                 || state.start.read(cx).value() != Some(1.)
                 || state.printed_as.is_some());
         // Without the labels there is neither Apply nor Clear.
-        (pages || labels) && self.numbering_snapshot(state, cx).is_some()
+        (pages || labels)
+            .then(|| self.numbering_snapshot(state, cx))
+            .flatten()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_unapplied_numbering(&self, cx: &App) -> bool {
+        self.unapplied_numbering(cx).is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_labels_for_test(&mut self, cx: &mut Context<Self>) {
+        let pages = self.pages().len() as u32;
+        if let Some(doc) = self.document.as_mut()
+            && let Some(edits) = doc.edits.as_mut()
+            && edits.metadata().labels.is_none()
+        {
+            let mut meta = edits.metadata().clone();
+            meta.labels = Some(metadata::normalize(&[], pages));
+            edits.import_metadata(meta.clone());
+            if let Some(shared) = self.shared().cloned() {
+                shared.update(cx, |shared, _| {
+                    if let Some(edits) = shared.edits.as_mut() {
+                        edits.import_metadata(meta);
+                    }
+                });
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enter_unapplied_numbering_for_test(
+        &mut self,
+        prefix: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler;
+        self.seed_labels_for_test(cx);
+        if self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.numbering.as_ref())
+            .is_none()
+        {
+            self.open_number_pages(window, cx);
+        }
+        let field = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.numbering.as_ref())
+            .expect("numbering form")
+            .prefix
+            .clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, prefix, window, cx);
+        });
     }
 
     fn apply_label_range(
@@ -1764,6 +1827,7 @@ mod tests {
                             selection: None,
                             range: format!("{first}-{last}"),
                             style,
+                            prefix: prefix.to_owned(),
                             start,
                             printed_as: None,
                             total,

@@ -3,8 +3,9 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp, defineComponent, h } from 'vue';
+import { computed, createApp, defineComponent, h, ref } from 'vue';
 import AboutPage from '@app/pages/about.vue';
+import PrivacyPage from '@app/pages/privacy.vue';
 
 const mocks = vi.hoisted(() => ({
     translations: {
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
+        locale: ref('en'),
         t: (key: string, params?: Record<string, string>) => {
             const message = mocks.translations[key] ?? key;
             return Object.entries(params ?? {}).reduce((translated, [name, value]) => translated.replace(`{${name}}`, value), message);
@@ -50,10 +52,10 @@ const NuxtLinkStub = defineComponent({
 const IconStub = defineComponent({ setup: () => () => h('span', { 'aria-hidden': 'true' }) });
 const activeUnmounts = new Set<() => void>();
 
-function mountPage() {
+function mountPage(component: typeof AboutPage | typeof PrivacyPage = AboutPage) {
     const host = document.createElement('div');
     document.body.append(host);
-    const app = createApp(AboutPage);
+    const app = createApp(component);
     app.component('NuxtLink', NuxtLinkStub);
     app.component('AppIcon', IconStub);
     app.component(
@@ -78,9 +80,10 @@ function mountPage() {
 const APP_VERSION = '1.2.3+0123456789ab';
 
 beforeEach(() => {
+    vi.stubGlobal('computed', computed);
     vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
     vi.stubGlobal('useHead', vi.fn());
-    vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: APP_VERSION } }));
+    vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: APP_VERSION, landingUrl: 'https://evb-viewer.com' } }));
 });
 
 afterEach(() => {
@@ -110,5 +113,25 @@ describe('About and Acknowledgements page', () => {
     it('labels the installed nightly build, independent of the user’s update preference', () => {
         vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: '1.2.3-nightly.20261215.3' } }));
         expect(mountPage().querySelector('.about-version small')?.textContent).toBe('updates.nightly');
+    });
+
+    it('links third-party notices to the packaged local notices file', () => {
+        const hosted = mountPage();
+        const noticesLink = hosted.querySelector<HTMLAnchorElement>('a[href="/licenses/THIRD-PARTY-NOTICES.txt"]');
+        expect(noticesLink).not.toBeNull();
+        expect(noticesLink?.textContent?.trim()).toBe('Third-party notices');
+        expect(noticesLink?.target).toBe('_blank');
+        expect(noticesLink?.relList.contains('noopener')).toBe(true);
+        expect(noticesLink?.relList.contains('noreferrer')).toBe(true);
+    });
+});
+
+describe('Privacy policy page', () => {
+    it('renders a back link to the viewer', () => {
+        const hosted = mountPage(PrivacyPage);
+        const backLink = hosted.querySelector<HTMLAnchorElement>('.privacy-back-link');
+        expect(backLink).not.toBeNull();
+        expect(backLink?.getAttribute('href')).toBe('/');
+        expect(backLink?.textContent?.trim()).toBe('Back to viewer');
     });
 });

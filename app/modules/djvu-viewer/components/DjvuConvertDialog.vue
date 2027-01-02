@@ -12,7 +12,11 @@
         </template>
 
         <template #body>
-            <div class="convert-body">
+            <form
+                :id="formId"
+                class="convert-body"
+                @submit.prevent="handleConvert"
+            >
                 <dl class="convert-info">
                     <div class="convert-info-row convert-file-row">
                         <dt class="convert-info-label">{{ t('djvu.convertDialog.file') }}</dt>
@@ -158,18 +162,15 @@
                     </AppCollapsible>
                 </div>
 
-                <div
-                    class="convert-option"
-                    :class="{ 'is-unavailable': !info?.hasBookmarks }"
-                >
+                <div class="convert-option">
                     <AppCheckbox
-                        :model-value="preserveBookmarks"
+                        :model-value="preserveBookmarks && info?.hasBookmarks === true"
                         :label="t('djvu.convertDialog.preserveBookmarks')"
                         :disabled="!info?.hasBookmarks"
                         @update:model-value="preserveBookmarks = $event === true"
                     />
                 </div>
-            </div>
+            </form>
         </template>
 
         <template #footer="{ close }">
@@ -181,12 +182,13 @@
                 @click="close"
             />
             <AppButton
+                type="submit"
+                :form="formId"
                 :label="t('common.convert')"
                 color="primary"
                 :class="isCompactViewport ? 'app-compact-action' : undefined"
                 :aria-busy="infoLoading"
                 :disabled="infoLoading || info === null"
-                @click="handleConvert"
             />
         </template>
     </AppModal>
@@ -220,6 +222,7 @@ import { getDocumentRefBaseName } from '@app/utils/documentRef';
 import { getDjvuCapability } from '@app/utils/getDjvuCapability';
 
 const { t, locale } = useTypedI18n();
+const formId = useId();
 
 const { djvuPath } = defineProps<{ djvuPath: TDocumentRef | null }>();
 
@@ -498,7 +501,7 @@ async function loadEstimates() {
 }
 
 function handleConvert() {
-    if (infoLoading.value || info.value === null) {
+    if (!open.value || infoLoading.value || info.value === null) {
         return;
     }
     const policy = selectedConversionPolicy.value;
@@ -542,10 +545,6 @@ function handleConvert() {
     --app-radio-label-weight: 400;
     --app-radio-description-size: var(--app-font-size-xs);
     --app-radio-description-line-height: var(--app-line-height-xs);
-}
-
-.convert-option.is-unavailable {
-    visibility: hidden;
 }
 
 .convert-info {

@@ -1063,6 +1063,8 @@ export default {
         closeStopsCombine: 'Al cerrar se deja de combinar.',
         keepJobRunning: 'Seguir',
         closeAndStopJob: 'Cerrar y detener',
+        closeDiscardsOptimize: 'La copia optimizada de «{name}» aún no está guardada y se descartará.',
+        closeDiscardsNumbering: 'Los números de página introducidos en «Numerar páginas» aún no se han aplicado y se descartarán.',
         transferErrors: {
             targetWindowsUnavailable: 'No se pudieron listar las otras ventanas.',
             sourceChanged: 'El documento cambió mientras se movía la pestaña.',

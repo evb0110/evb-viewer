@@ -13,7 +13,11 @@
         </template>
 
         <template #body>
-            <div class="print-layout">
+            <form
+                :id="formId"
+                class="print-layout"
+                @submit.prevent="handleSubmit"
+            >
                 <PdfPageScopeRadioGroup
                     v-model:scope="scope"
                     v-model:range-input="rangeInput"
@@ -88,7 +92,7 @@
                     class="print-caption print-status"
                     >{{ status }}</p
                 >
-            </div>
+            </form>
         </template>
 
         <template #footer>
@@ -100,11 +104,12 @@
                 @click="open = false"
             />
             <AppButton
+                type="submit"
+                :form="formId"
                 color="primary"
                 :class="isCompactViewport ? 'app-compact-action' : undefined"
                 class="print-submit"
                 :disabled="!canSubmit"
-                @click="handleSubmit"
             >
                 <span class="print-submit-content">
                     <AppIcon
@@ -174,6 +179,7 @@ const emit = defineEmits<{
 
 const { t } = useTypedI18n();
 
+const formId = useId();
 const summaryId = useId();
 
 // Option buttons shrink to their column and wrap a long name (some locales
@@ -351,8 +357,11 @@ const printSummary = computed(() =>
 const canSubmit = computed(() => totalPages > 0 && !isPreparing && (scope.value !== 'range' || rangeSelection.value !== null));
 
 function handleSubmit() {
+    if (!open.value || !canSubmit.value) {
+        return;
+    }
     const pageSelection = resolveScopedPageSelection();
-    if (!canSubmit.value || pageSelection === null) {
+    if (pageSelection === null) {
         rangeTouched.value = true;
         return;
     }

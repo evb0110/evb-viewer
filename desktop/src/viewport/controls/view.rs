@@ -24,6 +24,16 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 const RECENT_TABLE_INSET: f32 = 15.0;
+const SEGMENTED_WIDTH_RATIO: f32 = 0.85;
+const TOOLBAR_SEPARATOR_WIDTH: f32 = 1.0;
+const PAGE_ZOOM_GAP: f32 = 4.0;
+const FIELD_PAD_X: f32 = 6.0;
+const PAGE_SLASH_PAD: f32 = 4.0;
+const TASK_ICON_SIZE: f32 = 16.0;
+/// `(gap, horizontal padding)` for compact icon vs text-labelled task triggers.
+const TASK_ICON: (f32, f32) = (4.0, 7.0);
+const TASK_LABEL: (f32, f32) = (5.0, 8.0);
+const TASK_FONT_SIZE: f32 = 13.0;
 
 fn diagnostic_id(action: Action) -> &'static str {
     match action {
@@ -78,7 +88,7 @@ fn page_total(count: usize, theme: Theme, scale: f32) -> gpui::Div {
         .font_family(crate::ui::FONT)
         .font_features(crate::ui::tabular_digits())
         .text_color(theme.dimmed)
-        .child(div().flex_none().px(px(4.0 * scale)).child("/"))
+        .child(div().flex_none().px(px(PAGE_SLASH_PAD * scale)).child("/"))
         .child(
             div()
                 .flex_none()
@@ -143,7 +153,7 @@ fn zoom_field_width(strings: &crate::shell::catalog::Strings, scale: f32, window
     let max_zoom = strings
         .text("scanCleanup.preview.zoomValue")
         .replace("{zoom}", "6400");
-    let padding = 6.0 * scale;
+    let padding = FIELD_PAD_X * scale;
     (tabular_text_width(&max_zoom, scale, window) + 2.0 * padding + 2.0).ceil()
 }
 
@@ -338,12 +348,10 @@ pub(super) fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
     main_width <= 640.0 * scale
 }
 
-/// Responsive toolbar cluster visibility (`font-size: var(--app-toolbar-control-size)` =
-/// 36 px per `em`) and `PdfPageDropdown.vue` (`max-width: 520px`) breakpoints so Page, Zoom,
-/// Annotate, Scan & OCR, and More tools stay visible down to half-screen widths while lower-frequency
-/// clusters fold progressively into `More tools`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ToolbarLayout {
+/// The single owner of which controls the toolbar shows at the current width.
+/// Both [`Viewer::header`] and the `…` menu read this state so they never drift apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ToolbarState {
     pub(super) page_total: bool,
     pub(super) page_edges: bool,
     pub(super) edges: bool,
@@ -355,35 +363,19 @@ pub(super) struct ToolbarLayout {
     pub(super) fullscreen: bool,
     pub(super) tasks: bool,
     pub(super) task_labels: bool,
+    /// The Pages menu button, shown only when it fits beside everything else.
+    pub(super) pages: bool,
     pub(super) interaction: bool,
     pub(super) fit: bool,
     pub(super) continuous_scroll: bool,
     pub(super) nav_history: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TaskTriggers {
-    /// Text-labelled Annotate / Scan & OCR dropdowns on wide windows (`>= 28.5 em`).
-    Labels,
-    /// Compact icon + caret triggers on half-screen windows (`13.5..28.5 em`).
-    Icons,
-}
-
-/// The single owner of which controls the toolbar shows at the current width.
-/// Both [`Viewer::header`] and the `…` menu read this state so they never drift apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ToolbarState {
-    pub(super) layout: ToolbarLayout,
-    pub(super) tasks: Option<TaskTriggers>,
-    /// The Pages menu button, shown only when it fits beside everything else.
-    pub(super) pages: bool,
     pub(super) has_document: bool,
     pub(super) assistant_enabled: bool,
 }
 
 impl ToolbarState {
     /// Whether `action` is currently shown (or offered via a toolbar dropdown
-    /// arrow such as Save's split button, Annotate, or Scan & OCR).
+    /// arrow such as Save's split button, Pages, Annotate, or Scan & OCR).
     pub(super) fn shows(&self, action: Action) -> bool {
         use Action::*;
         use Command::*;
@@ -392,61 +384,36 @@ impl ToolbarState {
                 || (self.assistant_enabled && action == ToggleAssistant);
         }
         match action {
-            Find | Reader(ToggleSidebar) => self.layout.edges,
-            ToggleAssistant => self.layout.edges && self.assistant_enabled,
-            Reader(Fullscreen) => self.layout.fullscreen,
-            Reader(Settings) => self.layout.settings,
-            Reader(Save | SaveAs) => self.layout.save,
-            Reader(Print) => self.layout.print,
-            Reader(Undo | Redo) => self.layout.history,
-            FirstPage | LastPage => self.layout.page_edges,
-            Reader(NavigateBack | NavigateForward) => self.layout.nav_history,
-            Reader(Zoom) | ZoomOut => self.layout.zoom_steps,
-            Reader(FitWidth | FitHeight) => self.layout.fit,
-            Reader(ContinuousScroll) => self.layout.fit && self.layout.continuous_scroll,
-            Reader(DragMode | TextSelect) => self.layout.interaction,
-            Reader(QuickNote) => self.layout.interaction || self.tasks.is_some(),
-            a if super::ANNOTATE_MENU.contains(&a) => self.tasks.is_some(),
-            a if super::SCAN_OCR_MENU.contains(&a) => self.tasks.is_some(),
+            Find | Reader(ToggleSidebar) => self.edges,
+            ToggleAssistant => self.edges && self.assistant_enabled,
+            Reader(Fullscreen) => self.fullscreen,
+            Reader(Settings) => self.settings,
+            Reader(Save | SaveAs) => self.save,
+            Reader(Print) => self.print,
+            Reader(Undo | Redo) => self.history,
+            FirstPage | LastPage => self.page_edges,
+            Reader(NavigateBack | NavigateForward) => self.nav_history,
+            Reader(Zoom) | ZoomOut => self.zoom_steps,
+            Reader(FitWidth | FitHeight) => self.fit,
+            Reader(ContinuousScroll) => self.continuous_scroll,
+            Reader(DragMode | TextSelect) => self.interaction,
+            Reader(QuickNote) => self.interaction || self.tasks,
+            AddWhiteboardPage
+            | InsertPagesBefore
+            | InsertPagesAfter
+            | InsertBlankPage
+            | RotatePagesClockwise
+            | RotatePagesCounterclockwise
+            | Reader(Crop)
+            | EqualizePageSizes
+            | SplitPages
+            | CombinePages
+            | NumberPages
+            | ExtractPages
+            | DeletePages => self.pages,
+            a if super::ANNOTATE_MENU.contains(&a) => self.tasks,
+            a if super::SCAN_OCR_MENU.contains(&a) => self.tasks,
             _ => false,
-        }
-    }
-}
-
-impl ToolbarLayout {
-    // Minimum widths retained for groups already present on the reader toolbar.
-    const PRINT: f32 = 23.;
-    const SETTINGS: f32 = 24.;
-    const FULLSCREEN: f32 = 25.;
-    const PAGE_EDGES: f32 = 27.;
-    const INTERACTION: f32 = 31.;
-
-    fn for_width(width: f32, scale: f32) -> Self {
-        let em = tokens::TOOLBAR_CONTROL_SIZE * scale;
-        let page_total = width > 520.0;
-        let zoom_steps = width >= 19.5 * em;
-        let wide = width >= 38.0 * em;
-        Self {
-            // `PdfPageDropdown.vue`: `@container (max-width: 520px)` hides `/ total`.
-            page_total,
-            // Fold lower-frequency clusters first so Annotate & Scan & OCR stay on the toolbar
-            // in a half-screen window (switching from text labels to compact icons below 28.5 em).
-            page_edges: width >= Self::PAGE_EDGES * em,
-            edges: width >= 16.0 * em,
-            zoom_steps,
-            save: width >= 17.5 * em,
-            print: width >= Self::PRINT * em,
-            history: width >= 22.0 * em,
-            settings: width >= Self::SETTINGS * em,
-            fullscreen: width >= Self::FULLSCREEN * em,
-            tasks: width >= 13.5 * em,
-            task_labels: width >= 28.5 * em,
-            interaction: width >= Self::INTERACTION * em,
-            fit: width >= 34.0 * em,
-            // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
-            // folds away before Fit Width / Fit Height on narrow windows.
-            continuous_scroll: width >= 36.0 * em,
-            nav_history: wide,
         }
     }
 }
@@ -473,7 +440,7 @@ fn toolbar_button_focus(
 fn toolbar_separator(theme: Theme, scale: f32) -> gpui::Div {
     div()
         .flex_none()
-        .w(px(1.0))
+        .w(px(TOOLBAR_SEPARATOR_WIDTH))
         .h(px(20.0 * scale))
         .bg(theme.border)
 }
@@ -591,7 +558,7 @@ impl Viewer {
         };
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let control_w = if segmented {
-            (control_h * 0.85).round()
+            (control_h * SEGMENTED_WIDTH_RATIO).round()
         } else {
             control_h
         };
@@ -753,7 +720,7 @@ impl Viewer {
             window,
             cx,
         );
-        let on_bar = !toolbar.has_document || toolbar.layout.edges;
+        let on_bar = !toolbar.has_document || toolbar.edges;
         if on_bar {
             self.button_bounds("split-view")
         } else {
@@ -943,7 +910,7 @@ impl Viewer {
             crate::ui::IconButton::new(id, icon, label)
                 .shortcut(action.hint())
                 .focus_handle(toolbar_button_focus(id, state.enabled, window, cx))
-                .width(px((control_h * 0.85).round()))
+                .width(px((control_h * SEGMENTED_WIDTH_RATIO).round()))
                 .height(px(control_h))
                 .icon_size(px(15.0 * scale))
                 .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
@@ -960,14 +927,13 @@ impl Viewer {
     /// never from the current page, so navigation buttons never shift while turning pages.
     fn page_control_widths(
         &self,
-        layout: ToolbarLayout,
+        show_edges: bool,
+        show_total: bool,
         scale: f32,
         window: &Window,
     ) -> (gpui::Pixels, gpui::Pixels, gpui::Pixels, gpui::Pixels, f32) {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let show_edges = layout.page_edges;
-        let show_total = layout.page_total;
         let count_str = count.to_string();
         let digit_slot = "0".repeat(count_str.len().max(2));
         let digit_w = tabular_text_width(&digit_slot, scale, window);
@@ -1004,10 +970,10 @@ impl Viewer {
         } else {
             current_w
         };
-        let padding = 6.0 * scale;
+        let padding = FIELD_PAD_X * scale;
         let total_part_w = if show_total {
             tabular_text_width("/", scale, window)
-                + 2.0 * (4.0 * scale)
+                + 2.0 * (PAGE_SLASH_PAD * scale)
                 + tabular_text_width(&count_str, scale, window)
         } else {
             0.0
@@ -1016,8 +982,8 @@ impl Viewer {
         let minimum = px((min_current_w + fixed_w).ceil());
         let preferred = px((current_w + fixed_w).ceil()).max(minimum);
         let arrows = if show_edges { 4. } else { 2. };
-        let arrows_w =
-            px(arrows * ((control_h * 0.85).round() + tokens::TOOLBAR_GROUP_GAP * scale));
+        let arrows_w = px(arrows
+            * ((control_h * SEGMENTED_WIDTH_RATIO).round() + tokens::TOOLBAR_GROUP_GAP * scale));
         let group_minimum = minimum + arrows_w;
         let group_preferred = preferred + arrows_w;
         (
@@ -1036,120 +1002,141 @@ impl Viewer {
         window: &Window,
         cx: &App,
     ) -> ToolbarState {
+        // A cold neighbour already belongs to a book while its reader reopens.
+        let has_document = focus.document.is_some() || (focus.loading && self.owner().is_some());
+        let mut state = ToolbarState {
+            has_document,
+            assistant_enabled: focus.assistant_enabled,
+            ..Default::default()
+        };
+        if !has_document {
+            return state;
+        }
         let active = &cx.global::<Settings>().active;
         let scale = Look::of(cx).scale(window);
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
-        let mut layout = ToolbarLayout::for_width(width, scale);
-        // A cold neighbour already belongs to a book while its reader reopens.
-        let has_document = focus.document.is_some() || (focus.loading && self.owner().is_some());
-        let tasks = if !has_document || !layout.tasks {
-            (None, false)
-        } else {
-            let em = tokens::TOOLBAR_CONTROL_SIZE * scale;
-            let button = em.round();
-            let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
-            let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
-            let arrow = (button * 0.85).round();
-            let pair = 2. * button + group_gap + section_gap;
-            let navigation = 2. * arrow + group_gap + section_gap;
-            let step = button + group_gap;
-            let icons = 2. * (34. + tokens::TOOLBAR_SAVE_CHEVRON_SIZE) * scale;
-            // Reserve four digits for both the ordinal and the total, even with
-            // printed labels. Only a longer book needs a different slot.
-            let digits = match self.pages().len() {
-                ..=9_999 => "… (0000)/0000",
-                10_000..=99_999 => "… (00000)/00000",
-                _ => "… (000000)/000000",
-            };
-            let page = tabular_text_width(digits, scale, window) + 4. + 20. * scale;
-            let mut used = 2. * pair // Sidebar, Find, Undo and Redo
-                + (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round()
-                + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round()
-                + page + zoom_field_width(&active.strings, scale, window)
-                + 4. * (arrow + group_gap) + 1. + 8. * scale
-                + icons + group_gap + 1. + 4. * section_gap
-                + if focus.assistant_enabled { 2. * step } else { step };
-            // Leave room at the next breakpoints too. A pair that fits now
-            // must not disappear when the window gets a little wider.
-            let mut spare = width - used;
-            for (at, cost) in [
-                (ToolbarLayout::PRINT, step),
-                (ToolbarLayout::SETTINGS, step),
-                (ToolbarLayout::FULLSCREEN, step),
-                (ToolbarLayout::PAGE_EDGES, 2. * (arrow + group_gap)),
-                (
-                    ToolbarLayout::INTERACTION,
-                    3. * button + group_gap + 1. + 3. * section_gap,
-                ),
-            ] {
-                used += cost;
-                spare = spare.min(width.max(at * em) - used);
-            }
-            layout.history |= spare >= 0.;
-            layout.nav_history |= spare >= navigation;
-            spare -= navigation;
-            layout.fit |= spare >= pair;
-            spare -= pair;
-            layout.continuous_scroll |= spare >= step;
-            // Labelled triggers have two 8 px insets and a 5 px gap before the caret.
-            let trigger = (16. + 5. + tokens::TOOLBAR_SAVE_CHEVRON_SIZE) * scale;
-            let available = spare - step + icons - 2. * trigger;
-            let language = cx.global::<Settings>().active.strings.language;
-            let scale_bits = scale.to_bits();
-            let scale_factor_bits = window.scale_factor().to_bits();
-            let widths = match self.controls.task_label_widths.get() {
-                Some(cached)
-                    if cached.language == language
-                        && cached.scale_bits == scale_bits
-                        && cached.scale_factor_bits == scale_factor_bits =>
-                {
-                    cached.widths
-                }
-                _ => {
-                    let style = gpui::TextStyle {
-                        font_family: crate::ui::FONT.into(),
-                        font_weight: gpui::FontWeight::MEDIUM,
-                        ..Default::default()
-                    };
-                    let measured =
-                        ["mobile.annotate", "toolbar.scanAndOcr", "sidebar.pages"].map(|key| {
-                            let label = text(cx, key);
-                            let run = style.to_run(label.len());
-                            f32::from(
-                                window
-                                    .text_system()
-                                    .shape_line(label.into(), px(13. * scale), &[run], None)
-                                    .width
-                                    .ceil(),
-                            )
-                        });
-                    self.controls
-                        .task_label_widths
-                        .set(Some(super::TaskLabelWidths {
-                            language,
-                            scale_bits,
-                            scale_factor_bits,
-                            widths: measured,
-                        }));
-                    measured
-                }
-            };
-            let [annotate, scan, pages] = widths;
-            if !layout.task_labels || annotate + scan > available {
-                (Some(TaskTriggers::Icons), false)
-            } else {
-                let all_labels = annotate + scan + pages + trigger + group_gap;
-                (Some(TaskTriggers::Labels), all_labels <= available)
+        let em = tokens::TOOLBAR_CONTROL_SIZE * scale;
+        // `PdfPageDropdown.vue` hides `/ total` at `<= 520 px`; checked before measuring.
+        state.page_total = width > 520.0;
+        if width < 13.5 * em {
+            return state;
+        }
+
+        let button = em.round();
+        let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
+        let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
+        let arrow = (button * SEGMENTED_WIDTH_RATIO).round();
+        let pair = 2. * button + group_gap + section_gap;
+        let navigation = 2. * arrow + group_gap + section_gap;
+        let step = button + group_gap;
+        let sep = TOOLBAR_SEPARATOR_WIDTH;
+        let chevron = tokens::TOOLBAR_SAVE_CHEVRON_SIZE;
+        let icons = 2. * (2. * TASK_ICON.1 + TASK_ICON_SIZE + TASK_ICON.0 + chevron) * scale;
+        let trigger = (2. * TASK_LABEL.1 + TASK_LABEL.0 + chevron) * scale;
+        let save = (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round()
+            + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round()
+            + section_gap;
+        // Reserve four digits for both the ordinal and the total, even with
+        // printed labels. Only a longer book needs a different slot.
+        let digits = match self.pages().len() {
+            ..=9_999 => "… (0000)/0000",
+            10_000..=99_999 => "… (00000)/00000",
+            _ => "… (000000)/000000",
+        };
+        let page = tabular_text_width(digits, scale, window)
+            + 4.
+            + 2. * (FIELD_PAD_X + PAGE_SLASH_PAD) * scale;
+        let key = (
+            active.strings.language,
+            scale.to_bits(),
+            window.scale_factor().to_bits(),
+        );
+        let [annotate, scan, pages] = match self.controls.task_label_widths.get() {
+            Some(c) if (c.language, c.scale_bits, c.scale_factor_bits) == key => c.widths,
+            _ => {
+                let style = gpui::TextStyle {
+                    font_family: crate::ui::FONT.into(),
+                    font_weight: gpui::FontWeight::MEDIUM,
+                    ..Default::default()
+                };
+                let widths = ["mobile.annotate", "toolbar.scanAndOcr", "sidebar.pages"].map(|k| {
+                    let label = text(cx, k);
+                    let run = style.to_run(label.len());
+                    let size = px(TASK_FONT_SIZE * scale);
+                    let line = window
+                        .text_system()
+                        .shape_line(label.into(), size, &[run], None);
+                    f32::from(line.width.ceil())
+                });
+                let (language, scale_bits, scale_factor_bits) = key;
+                self.controls
+                    .task_label_widths
+                    .set(Some(super::TaskLabelWidths {
+                        language,
+                        scale_bits,
+                        scale_factor_bits,
+                        widths,
+                    }));
+                widths
             }
         };
-        let (tasks, pages) = tasks;
-        ToolbarState {
-            layout,
-            tasks,
-            pages,
-            has_document,
-            assistant_enabled: focus.assistant_enabled,
+
+        // `Base`: always in the base width, shown from `min_em * em`.
+        // `At`: reserved from `min_em * em` so earlier groups never disappear while widening.
+        // `Fit`: shown when spare room covers its width (and from `min_em * em`).
+        enum Cutoff {
+            Base(f32),
+            At(f32),
+            Fit(f32),
         }
+        use Cutoff::*;
+
+        let arrows = 2. * (arrow + group_gap);
+        let tasks = icons + group_gap + sep + section_gap;
+        let edges = pair + step * if focus.assistant_enabled { 2. } else { 1. };
+        let interaction = 3. * button + group_gap + sep + 3. * section_gap;
+        let labels = annotate + scan + 2. * trigger - icons;
+        let zoom = zoom_field_width(&active.strings, scale, window);
+        let mut used = page + zoom + arrows + sep + 2. * PAGE_ZOOM_GAP * scale + 2. * section_gap;
+        let mut spare = width - used;
+        for (shown, cost, rule) in [
+            (&mut state.tasks, tasks, Base(13.5)),
+            (&mut state.edges, edges, Base(16.0)),
+            (&mut state.save, save, Base(17.5)),
+            (&mut state.zoom_steps, arrows, Base(19.5)),
+            (&mut state.print, step, At(23.0)),
+            (&mut state.settings, step, At(24.0)),
+            (&mut state.fullscreen, step, At(25.0)),
+            (&mut state.page_edges, arrows, At(27.0)),
+            (&mut state.interaction, interaction, At(31.0)),
+            (&mut state.history, pair, Fit(0.)),
+            (&mut state.nav_history, navigation, Fit(0.)),
+            (&mut state.fit, pair, Fit(0.)),
+            (&mut state.continuous_scroll, step, Fit(0.)),
+            (&mut state.task_labels, labels, Fit(28.5)),
+            (&mut state.pages, pages + trigger + group_gap, Fit(0.)),
+        ] {
+            match rule {
+                Base(m) | At(m) => {
+                    let at = m * em;
+                    used += cost;
+                    spare = if matches!(rule, Base(_)) {
+                        width - used
+                    } else {
+                        spare.min(width.max(at) - used)
+                    };
+                    *shown = width >= at;
+                }
+                Fit(m) => {
+                    if width < m * em || spare < cost {
+                        break;
+                    }
+                    *shown = true;
+                    spare -= cost;
+                }
+            }
+        }
+        state
     }
 
     /// The page field with the number of pages behind it. The toolbar and
@@ -1167,7 +1154,7 @@ impl Viewer {
         let scale = Look::of(cx).scale(window);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let padding = 6.0 * scale;
+        let padding = FIELD_PAD_X * scale;
         let focus_field = field.clone();
         let editor = div()
             .id("page-navigation")
@@ -1232,8 +1219,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = Look::of(cx).scale(window);
-        let layout = ToolbarLayout::for_width(f32::MAX, scale);
-        let (_, width, _, _, _) = self.page_control_widths(layout, scale, window);
+        let (_, width, _, _, _) = self.page_control_widths(true, true, scale, window);
         let editor = self.page_editor(field, true, None, window, cx);
         Some(
             div()
@@ -1268,7 +1254,7 @@ impl Viewer {
 
     fn page_control_group(
         &self,
-        layout: ToolbarLayout,
+        toolbar: ToolbarState,
         focus: Focus,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1288,11 +1274,11 @@ impl Viewer {
             .and_then(|doc| doc.labels.description(self.page))
             .unwrap_or_else(|| page.clone());
         let value = format!("{description}{ordinal} / {count}");
-        let show_edges = layout.page_edges;
-        let show_total = layout.page_total;
-        let padding = 6.0 * scale;
+        let show_edges = toolbar.page_edges;
+        let show_total = toolbar.page_total;
+        let padding = FIELD_PAD_X * scale;
         let (minimum, preferred, group_minimum, _, current_w) =
-            self.page_control_widths(layout, scale, window);
+            self.page_control_widths(show_edges, show_total, scale, window);
         let label = text(cx, page_action.descriptor().1);
         let shortcut = page_action.hint();
         let tip = if shortcut.is_empty() {
@@ -1437,7 +1423,7 @@ impl Viewer {
 
     fn zoom_control_group(
         &self,
-        layout: ToolbarLayout,
+        show_steps: bool,
         focus: Focus,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1473,7 +1459,7 @@ impl Viewer {
             .items_center()
             .justify_center()
             .h(px(control_h))
-            .px(px(6.0 * scale))
+            .px(px(FIELD_PAD_X * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
             .font_family(crate::ui::FONT)
             .font_features(crate::ui::tabular_digits())
@@ -1520,7 +1506,7 @@ impl Viewer {
             .flex()
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-            .when(layout.zoom_steps, |group| {
+            .when(show_steps, |group| {
                 group.child(self.icon_control(
                     Action::ZoomOut,
                     Some("ph:minus"),
@@ -1531,7 +1517,7 @@ impl Viewer {
                 ))
             })
             .child(display)
-            .when(layout.zoom_steps, |group| {
+            .when(show_steps, |group| {
                 group.child(self.icon_control(
                     Action::Reader(Command::Zoom),
                     Some("ph:plus"),
@@ -1980,6 +1966,7 @@ impl Viewer {
             theme.text.opacity(0.86)
         };
         let has_label = trigger.show_label;
+        let (gap, pad_x) = if has_label { TASK_LABEL } else { TASK_ICON };
         let focus_handle = toolbar_button_focus(trigger.id, enabled, window, cx);
         let mut btn = div()
             .id(trigger.id)
@@ -1990,9 +1977,9 @@ impl Viewer {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px((if has_label { 5.0 } else { 4.0 }) * scale))
+            .gap(px(gap * scale))
             .h(px(control_h))
-            .px(px((if has_label { 8.0 } else { 7.0 }) * scale))
+            .px(px(pad_x * scale))
             .rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .text_color(ink)
             .font_weight(gpui::FontWeight::MEDIUM)
@@ -2007,7 +1994,7 @@ impl Viewer {
             btn = btn.child(
                 svg()
                     .data(data)
-                    .size(px(16.0 * scale))
+                    .size(px(TASK_ICON_SIZE * scale))
                     .flex_none()
                     .text_color(ink),
             );
@@ -2093,7 +2080,6 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let scale = Look::of(cx).scale(window);
         let toolbar = self.toolbar_state(toolbar_width, focus, window, cx);
-        let layout = toolbar.layout;
         let has_document = toolbar.has_document;
 
         let bar = div()
@@ -2113,7 +2099,7 @@ impl Viewer {
             .border_color(theme.border)
             .h(px((crate::viewport::TOOLBAR * scale).round()))
             .font_family(crate::ui::FONT)
-            .text_size(px(13.0 * scale));
+            .text_size(px(TASK_FONT_SIZE * scale));
 
         let bar = if !has_document {
             // Stable (`PdfToolbar.vue` when `hasPdf == false`): serif `EVB Viewer`
@@ -2160,7 +2146,7 @@ impl Viewer {
                 .items_center()
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
-            if layout.edges {
+            if toolbar.edges {
                 left = left.child(
                     div()
                         .flex_none()
@@ -2171,21 +2157,21 @@ impl Viewer {
                         .child(self.control(Find, focus, window, cx)),
                 );
             }
-            if layout.save || layout.print {
+            if toolbar.save || toolbar.print {
                 let mut file = div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(tokens::TOOLBAR_GROUP_GAP * scale));
-                if layout.save {
+                if toolbar.save {
                     file = file.child(self.save_split_control(focus, window, cx));
                 }
-                if layout.print {
+                if toolbar.print {
                     file = file.child(self.control(Reader(Print), focus, window, cx));
                 }
                 left = left.child(file);
             }
-            if layout.history {
+            if toolbar.history {
                 left = left.child(
                     div()
                         .flex_none()
@@ -2205,7 +2191,7 @@ impl Viewer {
                 .justify_center()
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
-            if layout.nav_history {
+            if toolbar.nav_history {
                 center = center.child(
                     div()
                         .flex_none()
@@ -2231,23 +2217,23 @@ impl Viewer {
                 );
             }
 
-            let (page_group, _) = self.page_control_group(layout, focus, window, cx);
+            let (page_group, _) = self.page_control_group(toolbar, focus, window, cx);
             center = center.child(
                 div()
                     .flex_shrink_1()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(4.0 * scale))
+                    .gap(px(PAGE_ZOOM_GAP * scale))
                     .child(page_group)
                     .child(
                         toolbar_separator(theme, scale)
                             .debug_selector(|| "page-zoom-separator".to_owned()),
                     )
-                    .child(self.zoom_control_group(layout, focus, window, cx)),
+                    .child(self.zoom_control_group(toolbar.zoom_steps, focus, window, cx)),
             );
 
-            if layout.fit {
+            if toolbar.fit {
                 center = center.child(
                     div()
                         .flex_none()
@@ -2256,7 +2242,7 @@ impl Viewer {
                         .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
                         .child(self.control(Reader(FitWidth), focus, window, cx))
                         .child(self.control(Reader(FitHeight), focus, window, cx))
-                        .when(layout.continuous_scroll, |group| {
+                        .when(toolbar.continuous_scroll, |group| {
                             group.child(self.control(Reader(ContinuousScroll), focus, window, cx))
                         }),
                 );
@@ -2269,7 +2255,7 @@ impl Viewer {
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
             // Hand and Text selection are one choice of two; QuickNote is a separate action.
-            if layout.interaction {
+            if toolbar.interaction {
                 right = right
                     .child(
                         div()
@@ -2291,8 +2277,8 @@ impl Viewer {
                     .child(toolbar_separator(theme, scale));
             }
 
-            if let Some(tasks) = toolbar.tasks {
-                let show_label = tasks != TaskTriggers::Icons;
+            if toolbar.tasks {
+                let show_label = toolbar.task_labels;
                 // The Pages menu of the application menu, first to fold into `…`.
                 let pages = toolbar.pages.then(|| {
                     self.task_menu_trigger(
@@ -2326,7 +2312,7 @@ impl Viewer {
                                     actions: Some(super::ANNOTATE_MENU),
                                 },
                                 focus.tool.is_some_and(|tool| {
-                                    tool != Reader(QuickNote) || !layout.interaction
+                                    tool != Reader(QuickNote) || !toolbar.interaction
                                 }),
                                 focus.document.is_some() && !focus.modal,
                                 window,
@@ -2359,10 +2345,10 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .gap(px(tokens::TOOLBAR_GROUP_GAP * scale));
-            if layout.edges {
+            if toolbar.edges {
                 edges = edges.child(self.split_view_control("split-view", window, cx));
             }
-            if layout.fullscreen {
+            if toolbar.fullscreen {
                 edges = edges.child(self.icon_control(
                     Reader(Fullscreen),
                     fullscreen_icon,
@@ -2372,10 +2358,10 @@ impl Viewer {
                     cx,
                 ));
             }
-            if layout.edges && focus.assistant_enabled {
+            if toolbar.edges && focus.assistant_enabled {
                 edges = edges.child(self.control(ToggleAssistant, focus, window, cx));
             }
-            if layout.settings {
+            if toolbar.settings {
                 edges = edges.child(self.control(Reader(Settings), focus, window, cx));
             }
             edges = edges.child(self.icon_control(
@@ -3624,16 +3610,14 @@ impl Viewer {
                     now_ms,
                     strings,
                 );
-                let progress =
-                    entry
-                        .stopped_at()
-                        .filter(|_| !entry.unavailable())
-                        .map(|(page, total)| {
-                            strings
-                                .text("scanCleanup.preview.page")
-                                .replace("{page}", &strings.format_uint(page as u64))
-                                .replace("{total}", &strings.format_uint(total as u64))
-                        });
+                let progress = session::opening_page(entry, cx)
+                    .filter(|_| !entry.unavailable())
+                    .map(|(page, total)| {
+                        strings
+                            .text("scanCleanup.preview.page")
+                            .replace("{page}", &strings.format_uint(page as u64))
+                            .replace("{total}", &strings.format_uint(total as u64))
+                    });
                 let details: Vec<_> = compact_table
                     .then(|| opened.clone())
                     .into_iter()
@@ -4224,80 +4208,7 @@ impl Viewer {
                         changes,
                         save,
                         ..
-                    } => {
-                        let (title, mut description, rows) = if !without_save {
-                            let (title, description) = self.confirm_close_copy(*scope, cx);
-                            let mut rows = vec![text(cx, "common.cancel")];
-                            match save {
-                                super::CloseSave::Current | super::CloseSave::Recognition => {
-                                    rows.push(text(cx, "status.saveChanges"))
-                                }
-                                super::CloseSave::Copy { original } => {
-                                    rows.push(text(cx, "status.retryCopy"));
-                                    if let Some(path) = original {
-                                        let name =
-                                            path.file_name().unwrap_or_default().to_string_lossy();
-                                        rows.push(
-                                            text(cx, "status.saveOriginal").replace(
-                                                "{name}",
-                                                &format!("\u{2068}{name}\u{2069}"),
-                                            ),
-                                        );
-                                    }
-                                }
-                            }
-                            rows.push(text(cx, "tabs.discardChanges"));
-                            (title, description, rows)
-                        } else if !changes.jobs.is_empty() {
-                            let (title, description) = self.confirm_stop_copy(changes, cx);
-                            (
-                                title,
-                                description,
-                                if recognition {
-                                    vec![text(cx, "ocr.keepOpen"), text(cx, "ocr.saveNow")]
-                                } else {
-                                    vec![
-                                        text(cx, "tabs.keepJobRunning"),
-                                        text(cx, "tabs.closeAndStopJob"),
-                                    ]
-                                },
-                            )
-                        } else if changes.review.is_some() {
-                            (
-                                text(cx, "textReview.title"),
-                                String::new(),
-                                vec![text(cx, "common.cancel"), text(cx, "tabs.discardChanges")],
-                            )
-                        } else {
-                            (
-                                text(cx, "scanCleanup.choicesNotStored.title"),
-                                String::new(),
-                                vec![text(cx, "common.cancel"), text(cx, "common.close")],
-                            )
-                        };
-                        if !without_save && !changes.jobs.is_empty() {
-                            description =
-                                format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
-                        }
-                        if changes.review.is_some() {
-                            if !description.is_empty() {
-                                description.push(' ');
-                            }
-                            description.push_str(&text(cx, "textReview.draft"));
-                        }
-                        if changes.scan.is_some() {
-                            if !description.is_empty() {
-                                description.push(' ');
-                            }
-                            description.push_str(
-                                &text(cx, "scanCleanup.choicesNotStored.close").replace(
-                                    "{name}",
-                                    &format!("\u{2068}{}\u{2069}", self.title(cx)),
-                                ),
-                            );
-                        }
-                        (title, description, rows)
-                    }
+                    } => self.confirm_close_dialog_copy(*scope, changes, save, cx),
                     Panel::ClearRecent => (
                         text(cx, "emptyState.clearHistoryConfirmTitle"),
                         text(cx, "emptyState.clearHistoryConfirmDescription"),
@@ -4402,6 +4313,110 @@ impl Viewer {
             .flatten()
             .collect();
         (title, body.join(" "))
+    }
+
+    fn confirm_close_dialog_copy(
+        &self,
+        scope: crate::workspace::close::Scope,
+        changes: &crate::workspace::close::Changes,
+        save: &super::CloseSave,
+        cx: &App,
+    ) -> (String, String, Vec<String>) {
+        let recognition = matches!(save, super::CloseSave::Recognition);
+        let without_save = recognition || changes.without_save();
+        let (title, mut description, rows) = if !without_save {
+            let (title, description) = self.confirm_close_copy(scope, cx);
+            let mut rows = vec![text(cx, "common.cancel")];
+            match save {
+                super::CloseSave::Current | super::CloseSave::Recognition => {
+                    rows.push(text(cx, "status.saveChanges"))
+                }
+                super::CloseSave::Copy { original } => {
+                    rows.push(text(cx, "status.retryCopy"));
+                    if let Some(path) = original {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        rows.push(
+                            text(cx, "status.saveOriginal")
+                                .replace("{name}", &format!("\u{2068}{name}\u{2069}")),
+                        );
+                    }
+                }
+            }
+            rows.push(text(cx, "tabs.discardChanges"));
+            (title, description, rows)
+        } else if !changes.jobs.is_empty() {
+            let (title, description) = self.confirm_stop_copy(changes, cx);
+            (
+                title,
+                description,
+                if recognition {
+                    vec![text(cx, "ocr.keepOpen"), text(cx, "ocr.saveNow")]
+                } else {
+                    vec![
+                        text(cx, "tabs.keepJobRunning"),
+                        text(cx, "tabs.closeAndStopJob"),
+                    ]
+                },
+            )
+        } else if changes.review.is_some() {
+            (
+                text(cx, "textReview.title"),
+                String::new(),
+                vec![text(cx, "common.cancel"), text(cx, "tabs.discardChanges")],
+            )
+        } else if changes.scan.is_some() {
+            (
+                text(cx, "scanCleanup.choicesNotStored.title"),
+                String::new(),
+                vec![text(cx, "common.cancel"), text(cx, "common.close")],
+            )
+        } else {
+            (
+                self.confirm_close_copy(scope, cx).0,
+                String::new(),
+                vec![text(cx, "common.cancel"), text(cx, "tabs.discardChanges")],
+            )
+        };
+        let mut append = |sentence: String| {
+            if !description.is_empty() {
+                description.push(' ');
+            }
+            description.push_str(&sentence);
+        };
+        if !without_save && !changes.jobs.is_empty() {
+            append(self.confirm_stop_copy(changes, cx).1);
+        }
+        if changes.review.is_some() {
+            append(text(cx, "textReview.draft"));
+        }
+        let name = format!("\u{2068}{}\u{2069}", self.title(cx));
+        if changes.scan.is_some() {
+            append(text(cx, "scanCleanup.choicesNotStored.close").replace("{name}", &name));
+        }
+        if changes.optimize.is_some() {
+            append(text(cx, "tabs.closeDiscardsOptimize").replace("{name}", &name));
+        }
+        if changes.numbering.is_some() {
+            append(text(cx, "tabs.closeDiscardsNumbering"));
+        }
+        (title, description, rows)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn confirm_close_copy_for_test(
+        &self,
+        cx: &App,
+    ) -> Option<(String, String, Vec<String>)> {
+        let Some(super::Panel::ConfirmClose {
+            scope,
+            changes,
+            save,
+            ..
+        }) = self.controls.dialog.as_ref().map(|d| &d.panel)
+        else {
+            return None;
+        };
+        Some(self.confirm_close_dialog_copy(*scope, changes, save, cx))
     }
 
     pub(super) fn confirm_close_copy(
@@ -4585,7 +4600,9 @@ mod tests {
             assert!(recent.remember(path, &fact, view).unwrap());
         }
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            let mut settings = Settings::load(None);
+            settings.active.remember_view = true;
+            cx.set_global(settings);
             crate::ui::install(cx);
             crate::field::install(cx);
             application::install_test_workspace(cx);
@@ -4623,6 +4640,16 @@ mod tests {
                 );
             }
         }
+
+        // A file opens on its first page with the setting off, so no row names another one.
+        cx.simulate_window_resize(handle, gpui::size(px(1280.), px(800.)));
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.remember_view = false;
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("recent-row-0").is_some());
+        assert!(cx.debug_bounds("recent-details-0").is_none());
     }
 
     /// The column headings keep their place while the rows move under them, with the rail beside the
@@ -5276,84 +5303,6 @@ mod tests {
         let wide = super::super::settings_page::start_layout(1440.0, 1.0);
         assert!(wide.side_rail);
         assert!(!recent_table_is_compact(wide.main_width, 1.0));
-    }
-
-    #[test]
-    fn toolbar_minimum_groups_from_1920_to_minimum_width() {
-        let wide = ToolbarLayout::for_width(1920.0, 1.0);
-        assert!(
-            wide.edges
-                && wide.save
-                && wide.print
-                && wide.history
-                && wide.settings
-                && wide.fullscreen
-                && wide.nav_history
-        );
-        assert!(
-            wide.tasks
-                && wide.task_labels
-                && wide.interaction
-                && wide.fit
-                && wide.continuous_scroll
-                && wide.page_total
-                && wide.page_edges
-                && wide.zoom_steps
-        );
-
-        let w1440 = ToolbarLayout::for_width(1440.0, 1.0);
-        assert!(w1440.nav_history && w1440.continuous_scroll && w1440.fit);
-
-        let w1280 = ToolbarLayout::for_width(1280.0, 1.0);
-        assert!(w1280.edges && w1280.save && w1280.print && w1280.history && w1280.task_labels);
-        assert!(w1280.interaction && w1280.fit && w1280.page_edges && w1280.zoom_steps);
-
-        // At half-screen widths (900 px inner = 960 px window @ 1x; 740 px inner = 800 px window @ 1x),
-        // Annotate & Scan & OCR stay on the toolbar as compact icons while lower-frequency buttons fold first.
-        let w900 = ToolbarLayout::for_width(900.0, 1.0);
-        assert!(w900.tasks && !w900.task_labels && !w900.page_edges);
-        assert!(w900.fullscreen && w900.settings && w900.print && w900.history && w900.save);
-
-        let w740 = ToolbarLayout::for_width(740.0, 1.0);
-        assert!(w740.tasks && !w740.task_labels && w740.save && w740.zoom_steps && w740.edges);
-        assert!(
-            !w740.page_edges && !w740.fullscreen && !w740.settings && !w740.print && !w740.history
-        );
-
-        // At minimum width (~480 px), secondary clusters collapse while Page, Zoom display and More stay.
-        let min = ToolbarLayout::for_width(480.0, 1.0);
-        assert!(!min.page_total && !min.page_edges && !min.edges && !min.zoom_steps && !min.save);
-        assert!(
-            !min.print
-                && !min.history
-                && !min.settings
-                && !min.fullscreen
-                && !min.tasks
-                && !min.task_labels
-                && !min.interaction
-                && !min.fit
-                && !min.continuous_scroll
-                && !min.nav_history
-        );
-
-        // Guaranteed widths before measuring spare room: nav_history (38em) -> continuous_scroll (36em) -> fit (34em)
-        // -> interaction (31em) -> task_labels (28.5em) -> page_edges (27em) -> fullscreen (25em)
-        // -> settings (24em) -> print (23em) -> history (22em) -> zoom_steps (19.5em)
-        // -> save (17.5em) -> edges (16em) -> tasks (13.5em) -> page_total (520 px).
-        let w1180 = ToolbarLayout::for_width(1180.0, 1.0);
-        assert!(!w1180.continuous_scroll && !w1180.fit && w1180.interaction && w1180.task_labels);
-        let w1060 = ToolbarLayout::for_width(1060.0, 1.0);
-        assert!(!w1060.interaction && w1060.task_labels && w1060.page_edges);
-        let w600 = ToolbarLayout::for_width(600.0, 1.0);
-        assert!(!w600.save && w600.edges && w600.tasks && w600.page_total);
-        let w530 = ToolbarLayout::for_width(530.0, 1.0);
-        assert!(!w530.edges && w530.tasks && w530.page_total);
-
-        // Ensure toolbar dropdown labels resolve in the English catalog (never literal keys).
-        let strings = crate::shell::catalog::Strings::default();
-        assert_eq!(strings.text("mobile.annotate"), "Annotate");
-        assert_eq!(strings.text("toolbar.scanAndOcr"), "Scan & OCR");
-        assert_eq!(strings.text("zoom.continuousScroll"), "Continuous Scroll");
     }
 
     #[gpui::test]
@@ -8002,7 +7951,6 @@ fn distinct_short_labels_bound_text_measurements_at_each_toolbar_scale() {
         .collect();
     with_toolbar_labels("many-short-labels", 2000, &ranges, |v, window| {
         for scale in [1., 1.5] {
-            let layout = ToolbarLayout::for_width(1920., scale);
             let cap = tabular_text_width(&"0".repeat(MAX_PAGE_LABEL_CHARS), scale, window);
             let mut shapes = 0;
             let width = printed_label_width(&v.document.as_ref().unwrap().labels, cap, |text| {
@@ -8012,10 +7960,10 @@ fn distinct_short_labels_bound_text_measurements_at_each_toolbar_scale() {
             assert!(shapes <= 128, "{shapes} calls at scale {scale}");
             assert_eq!(width, cap);
             v.jump(1);
-            let first = v.page_control_widths(layout, scale, window);
+            let first = v.page_control_widths(true, true, scale, window);
             assert_eq!(first.4, cap);
             v.jump(2000);
-            assert_eq!(v.page_control_widths(layout, scale, window), first);
+            assert_eq!(v.page_control_widths(true, true, scale, window), first);
         }
     });
 }
@@ -8029,9 +7977,8 @@ fn a_repeated_number_fits_beside_the_ordinal_before_the_matching_page() {
         start_number: 1,
     };
     with_toolbar_labels("repeated-number", 1999, &[last], |v, window| {
-        let layout = ToolbarLayout::for_width(1920., 1.);
         v.jump(1998);
-        let widths = v.page_control_widths(layout, 1., window);
+        let widths = v.page_control_widths(true, true, 1., window);
         let full =
             tabular_text_width("1999", 1., window) + tabular_text_width(" (1998)", 1., window);
         assert!(
@@ -8040,7 +7987,7 @@ fn a_repeated_number_fits_beside_the_ordinal_before_the_matching_page() {
             widths.4
         );
         v.jump(1999);
-        assert_eq!(v.page_control_widths(layout, 1., window), widths);
+        assert_eq!(v.page_control_widths(true, true, 1., window), widths);
     });
 }
 

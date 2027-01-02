@@ -230,11 +230,9 @@ impl History {
                             .eq(entries.iter().map(label));
                         let redraw = changed
                             || history.load != load_failed.into()
-                            || history
-                                .entries
-                                .iter()
-                                .zip(entries.iter())
-                                .any(|(a, b)| a.availability != b.availability);
+                            || history.entries.iter().zip(entries.iter()).any(|(a, b)| {
+                                a.availability != b.availability || a.stopped_at() != b.stopped_at()
+                            });
                         history.entries = entries;
                         history.load = load_failed.into();
                         if changed {
@@ -410,14 +408,26 @@ pub fn reading_view(path: &Path, now: &str, cx: &App) -> Option<ReadingView> {
 
 /// The entries whose reading positions an open returns to, if the user wants that.
 pub fn reading_views(cx: &App) -> Option<Arc<[Entry]>> {
+    returns_to_place(cx).then(|| cx.global::<Session>().recent.entries.clone())
+}
+
+fn returns_to_place(cx: &App) -> bool {
     cx.global::<crate::shell::settings::Settings>()
         .active
         .remember_view
-        .then(|| cx.global::<Session>().recent.entries.clone())
 }
 
-/// Remembers where the reader left `path`. `witness` names the version of it the view showed.
+/// The page past the first one where opening `entry` starts, and how many there are.
+pub fn opening_page(entry: &Entry, cx: &App) -> Option<(usize, usize)> {
+    returns_to_place(cx).then(|| entry.stopped_at())?
+}
+
+/// Remembers where the reader left `path`, if the user wants that. `witness` names the version of it
+/// the view showed.
 pub fn remember_view(path: &Path, witness: &str, view: ReadingView, cx: &App) {
+    if !returns_to_place(cx) {
+        return;
+    }
     enqueue(
         Request::Position(path.to_owned(), witness.to_owned(), view),
         cx,

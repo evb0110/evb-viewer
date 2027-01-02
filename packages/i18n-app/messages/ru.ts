@@ -455,6 +455,8 @@ export default {
         closeStopsCombine: 'При закрытии объединение остановится.',
         keepJobRunning: 'Продолжить работу',
         closeAndStopJob: 'Закрыть и остановить',
+        closeDiscardsOptimize: 'Оптимизированная копия «{name}» ещё не сохранена и будет удалена.',
+        closeDiscardsNumbering: 'Номера страниц, введённые в разделе «Пронумеровать страницы», ещё не применены и будут отброшены.',
         transferErrors: {
             targetWindowsUnavailable: 'Не удалось получить список других окон.',
             sourceChanged: 'Документ изменился во время перемещения вкладки.',

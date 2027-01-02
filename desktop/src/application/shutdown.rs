@@ -821,13 +821,23 @@ pub fn relaunch(cx: &mut App) {
     }
 }
 
-/// Before installation a startup request can still go straight on the queue.
+/// Set once the app reads the queue of handed-over files.
+static QUEUE_READ: AtomicBool = AtomicBool::new(false);
+
+/// From now on the foreground answers a request, because a quit can refuse it.
+pub(super) fn queue_read() {
+    QUEUE_READ.store(true, Ordering::SeqCst);
+}
+
+/// None while the app starts: nobody reads the queue yet, and a request goes straight on it.
 /// Log-off is known only on the main thread, where the final answer is made.
 pub(super) fn leaving() -> Option<bool> {
     if LOG_OFF.get() {
         return Some(true);
     }
-    OWNER.get().map(Owner::leaving)
+    let owner = OWNER.get()?;
+    (QUEUE_READ.load(Ordering::SeqCst) || owner.coordinator.exiting() || system_exiting())
+        .then(|| owner.leaving())
 }
 
 /// A cancellable Windows query has not committed to exit.
@@ -849,6 +859,13 @@ fn system_shutdown() {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+
+    /// Gives this process a shutdown owner that ends nothing.
+    pub(crate) fn own() {
+        let (requests, _) = mpsc::unbounded();
+        let owner = Owner::new(Clocks::BASE, requests, || true, || {}, |_, _, _| {});
+        assert!(OWNER.set(owner).is_ok());
+    }
 
     pub(crate) fn pause_system_exit() -> std_mpsc::Sender<()> {
         let (requests, mut receiver) = mpsc::unbounded();

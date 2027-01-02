@@ -1,4 +1,5 @@
 import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { TPdfViewRotation } from '@contracts/shared';
 import { clamp } from 'es-toolkit/math';
 import type { IAnnotationMarkerRect } from '@app/types/annotations';
 import type { IPdfSemanticAnchor, IPdfViewportGeometry } from '@app/modules/document-viewer/public';
@@ -18,6 +19,7 @@ import { resolveBookmarkDestinationTarget } from '@app/utils/pdfOutlineHelpers';
 export interface IResolvedPdfNavigationTarget {
     page: number;
     rect: IAnnotationMarkerRect | null;
+    alignHorizontal?: 'start' | 'center' | undefined;
 }
 
 interface IClientRectBox {
@@ -103,19 +105,34 @@ function collectRangesClientRectBox(ranges: readonly Range[], container: HTMLEle
     return selected;
 }
 
-function normalizedPointRect(top: number): IAnnotationMarkerRect {
+function normalizedPointRect(top: number, left = 0.5): IAnnotationMarkerRect {
     return {
-        left: 0.5,
+        left: clamp(left, 0, 1),
         top: clamp(top, 0, 1),
         width: 0,
         height: 0,
     };
 }
 
+function rotateBookmarkPointTarget(
+    page: number,
+    rect: IAnnotationMarkerRect,
+    viewRotation: TPdfViewRotation,
+): IResolvedPdfNavigationTarget {
+    if (viewRotation === 0 || rect.width !== 0 || rect.height !== 0 || rect.top <= 0) {
+        return { page, rect };
+    }
+    return viewRotation === 180
+        ? { page, rect: normalizedPointRect(1 - rect.top) }
+        : { page, rect: normalizedPointRect(0, viewRotation === 90 ? 1 - rect.top : rect.top), alignHorizontal: 'start' };
+}
+
 export async function resolvePdfNavigationTarget(
     target: TDocumentNavigationTarget,
     pdfDocument: IPdfDocument | null,
     signal?: AbortSignal,
+    viewRotation: TPdfViewRotation = 0,
+    source?: IDocumentNavigationRequest['source'],
 ): Promise<IResolvedPdfNavigationTarget> {
     if (signal?.aborted) {
         throw new DOMException('PDF navigation was superseded', 'AbortError');
@@ -127,10 +144,9 @@ export async function resolvePdfNavigationTarget(
         };
     }
     if (target.kind === 'rect') {
-        return {
-            page: target.page,
-            rect: target.rect,
-        };
+        return source === 'bookmark'
+            ? rotateBookmarkPointTarget(target.page, target.rect, viewRotation)
+            : { page: target.page, rect: target.rect };
     }
     if (target.kind === 'text-anchor') {
         return {
@@ -141,16 +157,19 @@ export async function resolvePdfNavigationTarget(
     if (!pdfDocument) {
         throw new DOMException('Named destination requires a PDF document', 'AbortError');
     }
-    const destination = await resolveBookmarkDestinationTarget(pdfDocument, target.destination, signal);
+    const destination = await resolveBookmarkDestinationTarget(pdfDocument, target.destination, signal, viewRotation);
     if (signal?.aborted) {
         throw new DOMException('PDF navigation was superseded', 'AbortError');
     }
     if (!destination) {
         throw new DOMException('Named destination could not be resolved', 'AbortError');
     }
+    const hasX = typeof destination.pageXRatio === 'number';
+    const hasY = typeof destination.pageYRatio === 'number';
     return {
         page: destination.page,
-        rect: typeof destination.pageYRatio === 'number' ? normalizedPointRect(destination.pageYRatio) : null,
+        rect: hasX || hasY ? normalizedPointRect(destination.pageYRatio ?? 0, destination.pageXRatio ?? 0.5) : null,
+        ...(hasX ? { alignHorizontal: destination.centerX ? 'center' : 'start' } : {}),
     };
 }
 
@@ -187,11 +206,13 @@ export function resolvePdfNavigationAnchor(
             affinity: 'end',
         };
     }
+    const alignHorizontal =
+        target.alignHorizontal && (!pageRect || !geometry || pageRect.width > geometry.viewportWidth) ? target.alignHorizontal : undefined;
     return {
         page: target.page,
-        pageXFraction: 0.5,
+        pageXFraction: rect && alignHorizontal ? clamp(rect.left, 0, 1) : 0.5,
         pageYFraction: rect ? clamp(rect.top, 0, 1) : 0,
-        viewportXFraction: 0.5,
+        viewportXFraction: alignHorizontal === 'start' ? 0 : 0.5,
         viewportYFraction: 0,
         affinity: 'start',
     };

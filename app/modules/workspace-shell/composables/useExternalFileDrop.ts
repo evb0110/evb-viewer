@@ -2,7 +2,7 @@ import { useEventListener } from '@vueuse/core';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { classifyDocumentOpenError } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 import { getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
-import { isSupportedWorkspaceDocumentPath } from '@app/utils/supportedDocumentPaths';
+import { getDocumentKindFromPath, isSupportedWorkspaceDocumentPath } from '@app/utils/supportedDocumentPaths';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { useFailureToast } from '@app/composables/useFailureToast';
@@ -16,6 +16,25 @@ function hasExternalFilePayload(dataTransfer: DataTransfer | null) {
         return false;
     }
     return Array.from(dataTransfer.types).includes('Files');
+}
+
+function isSoleCopyDrop(dataTransfer: DataTransfer | null) {
+    if (!dataTransfer) {
+        return false;
+    }
+    const types = Array.from(dataTransfer.types);
+    if (types.includes('text/html')) {
+        return true;
+    }
+    if (types.includes('text/uri-list')) {
+        const raw = typeof dataTransfer.getData === 'function' ? dataTransfer.getData('text/uri-list') : '';
+        const uris = raw
+            .split(/\r?\n/u)
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0 && !line.startsWith('#'));
+        return uris.length === 0 || uris.some((uri) => !/^file:\/\//iu.test(uri));
+    }
+    return false;
 }
 
 function isSidebarDropArea(event: DragEvent) {
@@ -42,6 +61,7 @@ function isToolDropArea(event: DragEvent) {
 
 async function getDroppedDocumentPaths(
     droppedFiles: File[],
+    soleCopy: boolean,
     notifyRegistrationFailure: (error: unknown) => void,
     canRegister: () => boolean,
 ) {
@@ -60,7 +80,14 @@ async function getDroppedDocumentPaths(
         }>;
         try {
             const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
-            const registered = await browserDocumentStore.registerFileWithOwnership(file);
+            const kind = getDocumentKindFromPath(file.name);
+            const unsavedSoleImage =
+                soleCopy &&
+                (kind === 'image' ||
+                    (kind === 'document' && file.type.startsWith('image/') && !file.type.toLocaleLowerCase().includes('djvu')));
+            const registered = unsavedSoleImage
+                ? await browserDocumentStore.registerFileWithOwnership(file, { unsaved: true })
+                : await browserDocumentStore.registerFileWithOwnership(file);
             droppedPaths = [
                 {
                     path: registered.ref,
@@ -149,7 +176,7 @@ export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
         return hasExternalFilePayload(event.dataTransfer);
     }
 
-    function enqueueDroppedFiles(files: File[]) {
+    function enqueueDroppedFiles(files: File[], soleCopy: boolean) {
         if (files.length === 0) {
             return;
         }
@@ -162,6 +189,7 @@ export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
             .then(async () => {
                 const registration = await getDroppedDocumentPaths(
                     files,
+                    soleCopy,
                     notifyRegistrationFailure,
                     () => !disposed && tokenAtSchedule === lifecycleToken,
                 );
@@ -216,7 +244,7 @@ export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
             }
 
             event.preventDefault();
-            enqueueDroppedFiles(Array.from(event.dataTransfer?.files ?? []));
+            enqueueDroppedFiles(Array.from(event.dataTransfer?.files ?? []), isSoleCopyDrop(event.dataTransfer));
         },
         { capture: true },
     );

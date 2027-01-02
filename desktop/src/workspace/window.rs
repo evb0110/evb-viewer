@@ -5381,7 +5381,11 @@ impl WorkspaceWindow {
         let Some(snapshot) = snapshot else {
             let strings = &cx.global::<Settings>().active.strings;
             let mut message = strings.text("tabs.transferErrors.rolledBack").to_owned();
-            if let Some((key, _)) = viewer.read(cx).view_jobs().next() {
+            if let Some((key, _)) = viewer
+                .read(cx)
+                .view_jobs(cx)
+                .find(|(_, slot)| slot.blocks_move())
+            {
                 message = format!("{} · {message}", strings.text(key));
             }
             self.add_notices(vec![message], cx);

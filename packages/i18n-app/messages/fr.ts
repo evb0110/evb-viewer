@@ -1071,6 +1071,8 @@ export default {
         closeStopsCombine: 'La fermeture arrête la combinaison.',
         keepJobRunning: 'Laisser continuer',
         closeAndStopJob: 'Fermer et arrêter',
+        closeDiscardsOptimize: 'La copie optimisée de « {name} » n’est pas encore enregistrée et sera supprimée.',
+        closeDiscardsNumbering: 'Les numéros de page saisis dans « Numéroter les pages » ne sont pas encore appliqués et seront ignorés.',
         transferErrors: {
             targetWindowsUnavailable: 'Impossible de lister les autres fenêtres.',
             sourceChanged: 'Le document a changé pendant le déplacement de l’onglet.',

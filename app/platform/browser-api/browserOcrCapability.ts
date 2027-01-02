@@ -25,7 +25,7 @@ import { isBrowserLegacyDocumentRef, requireDocumentRef, type TDocumentRef } fro
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import { createEpochMs } from '@contracts/timestamps';
 import { normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions, OcrPayloadValidationError } from '@contracts/ocrRequestValidation';
-import { hasCachedOcrModel } from '@app/platform/browser-api/browserOcrModels';
+import { hasInstalledOcrModel } from '@app/platform/browser-api/browserOcrModels';
 import type { TBrowserOcrStagedOutput } from '@app/platform/browser-api/browserOcrJob';
 import { onBrowserWorkingCopyClose } from '@app/platform/browser-api/browserWorkingCopyClose';
 import { canUseBrowserOcr, findBrowserOcrUnsupportedReason } from '@app/utils/browserOcrSupport';
@@ -393,7 +393,7 @@ export const browserOcrCapability: IOcrCapability = {
                 models.map((code) => {
                     let check = cached.get(code);
                     if (!check) {
-                        check = hasCachedOcrModel(code).catch(() => false);
+                        check = hasInstalledOcrModel(code).catch(() => false);
                         cached.set(code, check);
                     }
                     return check;

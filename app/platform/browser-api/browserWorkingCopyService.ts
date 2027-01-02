@@ -198,24 +198,42 @@ export async function openDocumentPaths(
     }
 
     const { createCombinedPdfFromPaths } = await import('@app/platform/browser-api/createCombinedPdfFromPaths');
-    const generatedName =
-        normalizedPaths.length === 1
-            ? ensurePdfExtension(firstFileName.replace(/\.[^.]+$/u, ''))
-            : ensurePdfExtension(`combined-${Date.now()}`);
+    const isSingleImage = normalizedPaths.length === 1;
+    const singleSource = isSingleImage ? await browserDocumentStore.ensureEntry(firstPath).catch(() => null) : null;
+    const keepUnsaved = !isSingleImage || singleSource?.doc?.state().dirty === true;
+    const generatedName = isSingleImage
+        ? ensurePdfExtension(firstFileName.replace(/\.[^.]+$/u, ''))
+        : ensurePdfExtension(`combined-${Date.now()}`);
     const originalPath = await createCombinedPdfFromPaths(normalizedPaths, progressOptions, {
         fileName: generatedName,
         kind: 'source',
         retention: 'durable',
+        ...(keepUnsaved ? {} : { unsaved: false }),
     });
-    const workingPath = await browserDocumentStore.cloneAsWorkingCopy(originalPath, undefined, undefined, undefined, { unsaved: true });
-    await browserDocumentStore.handOver(originalPath);
+    const workingPath = await browserDocumentStore.cloneAsWorkingCopy(
+        originalPath,
+        undefined,
+        undefined,
+        undefined,
+        keepUnsaved ? { unsaved: true } : undefined,
+    );
+    if (keepUnsaved) {
+        await browserDocumentStore.handOver(originalPath);
+    }
     await touchRecentFileForOpen(originalPath, request);
     browserDocumentStore.unload(originalPath);
+    for (const inputPath of normalizedPaths) {
+        const inputName = getBrowserDocumentFileName(inputPath);
+        if (!isPdfFileName(inputName) && !isDjvuFileName(inputName)) {
+            await browserDocumentStore.handOver(inputPath);
+        }
+        browserDocumentStore.unload(inputPath);
+    }
 
     return {
         kind: 'pdf',
         workingPath,
         originalPath,
-        isGenerated: true,
+        ...(keepUnsaved ? { isGenerated: true } : { requiresSaveAsOnFirstSave: true as const }),
     } satisfies TOpenFileResult;
 }

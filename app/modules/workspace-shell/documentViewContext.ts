@@ -659,6 +659,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         isDocumentOperationInProgress: controller.operationLease.isBusy,
         hasSaveFailure: saveService.hasSaveFailure,
         annotationNoteWindows: annotations.annotationNoteWindows,
+        hasSaveableUnsavedChanges: computed(() => !sharesViews.value && save.hasSaveableUnsavedChanges.value),
         hasPendingUnsavedChanges: computed(() => !sharesViews.value && save.hasPendingUnsavedChanges.value),
         annotationDirty: annotations.annotationDirty,
         isDirty: file.isDirty,

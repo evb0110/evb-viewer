@@ -12,8 +12,8 @@ pub(crate) mod memory;
 pub(crate) mod tests;
 pub use history::{
     RecentLoad, clear_recent, has_gone_recent, open_recent, open_recent_in_new_tab, opened_file,
-    reading_view, reading_views, recent_entries, recent_files, recent_load, remember_view,
-    remove_gone_recent, remove_recent, restore_removed_recent, retry_recent,
+    opening_page, reading_view, reading_views, recent_entries, recent_files, recent_load,
+    remember_view, remove_gone_recent, remove_recent, restore_removed_recent, retry_recent,
 };
 pub(crate) use memory::{
     maybe_release_on_low_available, release_memory_manual, start_memory_pressure_watcher,
@@ -1358,9 +1358,29 @@ pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
         RestartState::Assistant if !crate::assistant::runtime::enabled(cx) => "updates.draftOff",
         RestartState::Assistant => "updates.draftPending",
         RestartState::Combine => "updates.combinePending",
-        RestartState::Optimize => "updates.waitsForOptimize",
         _ if removal_failed() => "errors.workspace.openTabsTitle",
         _ => "updates.restartHeldDescription",
+    }
+}
+
+fn view_losses(cx: &App) -> (bool, bool) {
+    let (mut optimize, mut numbering) = (false, false);
+    for handle in workspaces(cx) {
+        for (_, viewer) in handle.read(cx).into_iter().flat_map(|w| w.owned_tabs()) {
+            for (_, slot) in viewer.read(cx).view_jobs(cx) {
+                optimize |= matches!(slot, crate::viewport::ViewSlot::OptimizeReady(_));
+                numbering |= matches!(slot, crate::viewport::ViewSlot::Numbering(_));
+            }
+        }
+    }
+    (optimize, numbering)
+}
+
+fn view_loss_key(cx: &App) -> Option<&'static str> {
+    match view_losses(cx) {
+        (true, _) => Some("updates.waitsForOptimize"),
+        (false, true) => Some("updates.waitsForNumbering"),
+        (false, false) => None,
     }
 }
 
@@ -1375,11 +1395,14 @@ pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static
     match tab_restart_state(cx) {
         RestartState::Assistant => return Some("updates.waitsForDraft"),
         RestartState::Combine => return Some("updates.waitsForCombine"),
-        RestartState::Optimize => return Some("updates.waitsForOptimize"),
         _ => {}
     }
+    let (optimize, numbering) = view_losses(cx);
+    if optimize {
+        return Some("updates.waitsForOptimize");
+    }
     let (mut unsaved, mut dialog, mut place) = (unsaved(cx), about_window(cx).is_some(), false);
-    let (mut full, mut numbering) = (false, false);
+    let mut full = false;
     let front = attention::app_in_front(cx);
     for window in workspaces(cx) {
         let _ = window.update(cx, |workspace, window, cx| {
@@ -1393,7 +1416,6 @@ pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static
                             .is_some_and(|viewer| viewer.read(cx).has_passing_place(cx)));
             for (_, viewer) in workspace.owned_tabs() {
                 unsaved |= viewer.read(cx).shows_unsaved(cx);
-                numbering |= viewer.read(cx).has_unapplied_numbering(cx);
             }
         });
     }
@@ -3291,6 +3313,10 @@ fn fail_restarting(mut restarting: Restarting, unwritten: bool, cx: &mut App) {
     if let Some(on_ready) = restarting.on_ready.take() {
         let key = if unwritten {
             "updates.draftNotKept"
+        } else if crate::application::update::automatic_restart(cx)
+            && let Some(key) = view_loss_key(cx)
+        {
+            key
         } else {
             restart_hold_key(cx)
         };
@@ -3330,7 +3356,6 @@ pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
     }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy
-        | crate::viewport::RestartState::Optimize
         | crate::viewport::RestartState::Assistant
         | crate::viewport::RestartState::Combine => {
             if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
@@ -3366,13 +3391,14 @@ fn continue_update_restart(cx: &mut App) {
     let Some(mut restarting) = cx.global_mut::<Session>().restarting.take() else {
         return;
     };
-    if is_changing(cx) {
+    if is_changing(cx)
+        || (crate::application::update::automatic_restart(cx) && view_loss_key(cx).is_some())
+    {
         fail_restarting(restarting, false, cx);
         return;
     }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy
-        | crate::viewport::RestartState::Optimize
         | crate::viewport::RestartState::Assistant
         | crate::viewport::RestartState::Combine => {
             fail_restarting(restarting, false, cx);
@@ -3433,6 +3459,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // there to ask about a refusal that the next start would allow again.
     if !preserved.workspace
         || is_changing(cx)
+        || (crate::application::update::automatic_restart(cx) && view_loss_key(cx).is_some())
         || cx
             .global::<crate::shell::settings::Settings>()
             .refusal_unsaved()
