@@ -70,7 +70,8 @@ impl Viewer {
         let geometry = self.layout(self.viewport, self.scale_factor);
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
         let top = ((at - row as f64) * geometry.content_height).clamp(0.0, max_top);
-        if (top - self.scroll.top).abs() > 0.5 {
+        let moved = (top - self.scroll.top).abs() > 0.5;
+        if moved {
             self.scroll.top = top;
             self.scroll.slack.y = 0.0;
             self.resize_anchor = None;
@@ -80,6 +81,7 @@ impl Viewer {
                 self.clear_page_turn_hold();
             }
         }
+        self.quiet.scrolled |= changed || moved;
     }
 
     fn scrollbar(&self, axis: Axis) -> Option<Scrollbar> {
@@ -173,7 +175,7 @@ impl Viewer {
     /// Localized label beside the thumb while the central strip is not shown.
     pub(super) fn scrollbar_bubble(&self, cx: &App) -> Option<(String, f32)> {
         // A fast drag shows the number once, in the middle of the pages.
-        if !self.thumb_owns_page() || self.capture.active() || self.quiet.card {
+        if !self.thumb_owns_page() || self.capture.active() || self.quiet.card.is_some() {
             return None;
         }
         let bar = self.scrollbar(Axis::Vertical)?;

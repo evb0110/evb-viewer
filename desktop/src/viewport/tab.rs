@@ -664,7 +664,6 @@ pub(super) struct Tab {
     holders: u64,
     lost_work: Option<LostWork>,
     silent: Option<Silent>,
-    page_seen: usize,
     /// The reading position the settle debounce last saw (document, page, scroll, zoom).
     settle_mark: Option<(u64, usize, i64, i64, u64)>,
     /// One-shot debounce timer for the latest reading position change.
@@ -2611,10 +2610,6 @@ impl Viewer {
         if self.tab.history.needs_rest(key) {
             let live = self.history_anchor();
             self.tab.history.initial(key, live);
-        }
-        if self.page != self.tab.page_seen {
-            self.tab.page_seen = self.page;
-            self.last_input = Instant::now();
         }
         let mark = (
             key,
