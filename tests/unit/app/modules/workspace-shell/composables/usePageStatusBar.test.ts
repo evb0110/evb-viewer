@@ -113,6 +113,25 @@ describe('usePageStatusBar', () => {
         expect(statusBar.statusSaveDotState.value).toBe('dirty');
         expect(statusBar.statusSaveDotCanSave.value).toBe(true);
     });
+
+    it('shows unsaved without offering Save when only non-saveable drafts are open', () => {
+        vi.stubGlobal('useTypedI18n', () => ({
+            locale: { value: 'en' },
+            t: (key: string) => key,
+        }));
+        const statusBar = usePageStatusBar(
+            createDeps({
+                pdfSrc: ref<TPdfSource | null>(pathPdfSource('/tmp/example.pdf', 1024)),
+                canSave: ref(false),
+                hasUnsavedChanges: ref(true),
+            }),
+        );
+
+        expect(statusBar.statusSaveDotState.value).toBe('dirty');
+        expect(statusBar.statusSaveDotCanSave.value).toBe(false);
+        expect(statusBar.statusSaveDotTooltip.value).toBe('tabs.unsavedChanges');
+        expect(statusBar.statusSaveDotAriaLabel.value).toBe('tabs.unsavedChanges');
+    });
 });
 
 // The status-bar reveal button must acknowledge a shell failure (I1).

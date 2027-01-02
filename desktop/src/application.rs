@@ -1491,6 +1491,7 @@ pub fn run(
             }
             // File associations can arrive before the startup window exists.
             let mut empty_start = no_file_argument && empty_start;
+            shutdown::queue_read();
             cx.update(|cx| {
                 while let Ok(event) = rx.try_recv() {
                     if handle_activation(event, cx) {

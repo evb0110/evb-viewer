@@ -27,6 +27,7 @@ type TFileOperationsSaveControllerTestDeps = IWorkspaceSaveDependencies['status'
     documentRevisionToken: IWorkspaceSaveDependencies['document']['revisionToken'];
     wasEncrypted?: NonNullable<IWorkspaceSaveDependencies['document']['wasEncrypted']>;
     hasPendingUnsavedChanges?: IWorkspaceSaveDependencies['hasPendingUnsavedChanges'];
+    hasUnappliedEdits?: IWorkspaceSaveDependencies['hasUnappliedEdits'];
     suppressUnencryptedSaveNotice?: NonNullable<IWorkspaceSaveDependencies['unencryptedSaveNotice']>['suppress'];
     requestUnencryptedSaveNotice?: NonNullable<IWorkspaceSaveDependencies['unencryptedSaveNotice']>['request'];
     updateSuppressUnencryptedSaveNotice?: NonNullable<IWorkspaceSaveDependencies['unencryptedSaveNotice']>['updateSuppress'];
@@ -118,6 +119,7 @@ function createSaveDependencies(deps: TFileOperationsSaveControllerTestDeps): IW
         },
         ...(unencryptedSaveNotice ? { unencryptedSaveNotice } : {}),
         ...(deps.hasPendingUnsavedChanges ? { hasPendingUnsavedChanges: deps.hasPendingUnsavedChanges } : {}),
+        ...(deps.hasUnappliedEdits ? { hasUnappliedEdits: deps.hasUnappliedEdits } : {}),
         annotations: {
             dirty: deps.annotationDirty,
             markSaved: deps.markAnnotationSaved,

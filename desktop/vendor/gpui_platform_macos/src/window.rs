@@ -2725,6 +2725,16 @@ pub fn restore_in_background() -> bool {
 /// EVB Viewer patch: whether `window` is visibly key in the frontmost, unhidden
 /// app on the active Space and not miniaturized.
 pub fn is_window_in_front(window: &gpui::Window) -> bool {
+    shows_in_front(window, NSWindow::isKeyWindow)
+}
+
+/// EVB Viewer patch: the same without the keys. A screenshot tool, for one, takes them with a
+/// panel while this app stays the one in front.
+pub fn is_window_in_front_app(window: &gpui::Window) -> bool {
+    shows_in_front(window, |_| true)
+}
+
+fn shows_in_front(window: &gpui::Window, has_keys: impl FnOnce(&NSWindow) -> bool) -> bool {
     let Ok(handle) = rwh::HasWindowHandle::window_handle(window) else {
         return window.is_window_active();
     };
@@ -2745,7 +2755,7 @@ pub fn is_window_in_front(window: &gpui::Window) -> bool {
     let ns_window = lock.native_window();
     app.isActive()
         && !app.isHidden()
-        && ns_window.isKeyWindow()
+        && has_keys(&ns_window)
         && ns_window.isOnActiveSpace()
         && !ns_window.isMiniaturized()
 }

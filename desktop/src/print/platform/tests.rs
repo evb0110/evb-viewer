@@ -211,7 +211,7 @@ impl Waiting {
         let stop = Stop::default();
         let request = Request {
             layout: false,
-            actual_size: false,
+            actual_size: None,
             file: "book.pdf".into(),
             printer: None,
             save_to: None,
@@ -323,16 +323,25 @@ fn fake_lp(script: &str) -> Command {
 }
 
 #[test]
-fn prepared_layout_keeps_one_up_without_changing_ordinary_print() {
+fn prepared_layout_and_scale_pass_cups_options() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("sheet.pdf");
     fs::write(&file, b"prepared").unwrap();
-    for (layout, named) in [(false, true), (true, true), (false, false), (true, false)] {
+    for (layout, actual_size, named) in [
+        (false, None, true),
+        (false, Some(false), true),
+        (false, Some(true), true),
+        (true, None, true),
+        (false, None, false),
+        (false, Some(false), false),
+        (false, Some(true), false),
+        (true, None, false),
+    ] {
         let request = Request {
             file: file.clone(),
             printer: named.then(|| "office".into()),
             layout,
-            actual_size: false,
+            actual_size,
             save_to: None,
             dialog_parent: named.then(String::new),
             stop: Stop::default(),
@@ -343,14 +352,22 @@ fn prepared_layout_keeps_one_up_without_changing_ordinary_print() {
         let offline = async { Err(zbus::Error::Failure("offline".into())) };
         deliver_through(&file, "sheet.pdf", &request, offline, lp).unwrap();
         let queue = if named { "-d office " } else { "" };
-        let options = if layout {
+        let layout_opts = if layout {
             "-o number-up=1 -o page-set=all "
         } else {
             ""
         };
+        let scale_opts = match actual_size {
+            Some(true) => "-o print-scaling=none -o nofit-to-page ",
+            Some(false) => "-o print-scaling=fit -o fit-to-page ",
+            None => "",
+        };
         assert_eq!(
             fs::read_to_string(args).unwrap(),
-            format!("{options}{queue}-t sheet.pdf -- {} ", file.display())
+            format!(
+                "{layout_opts}{scale_opts}{queue}-t sheet.pdf -- {} ",
+                file.display()
+            )
         );
     }
 }

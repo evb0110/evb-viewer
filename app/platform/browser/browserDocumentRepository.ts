@@ -244,6 +244,8 @@ interface IEntryOptions {
 
 export interface IRegisterFileOptions extends IEntryOptions {
     ref?: TDocumentRef;
+    /** A sole-copy input no file holds on disk: persisted unsaved until `handOver`, surviving reload. */
+    unsaved?: boolean;
 }
 
 export interface ICreateStoredDocumentOptions extends IEntryOptions {
@@ -546,23 +548,25 @@ export class BrowserDocumentStore {
         const known = this.fileRefs.get(file);
         const knownEntry = known ? this.entries.get(known) : undefined;
         const meta = entryMeta(options);
+        const knownUnsaved = knownEntry?.doc?.state().dirty === true;
         const needsMore =
             (options.saveHandle && !knownEntry?.saveHandle) ||
-            (meta.retention === 'durable' && !knownEntry?.doc && !knownEntry?.saveHandle);
+            (meta.retention === 'durable' && !knownEntry?.doc && !knownEntry?.saveHandle) ||
+            (options.unsaved === true && !knownUnsaved);
         if (known && knownEntry && !needsMore) {
             return { ref: known, created: false };
         }
-        const ref = options.ref ?? known ?? createBrowserDocumentRef(file.name);
+        const ref = options.ref ?? (options.unsaved && !knownUnsaved ? undefined : known) ?? createBrowserDocumentRef(file.name);
         if (options.saveHandle) {
             await this.attachHandleSource(ref, options.saveHandle, file, meta);
-        } else if (meta.retention === 'transient') {
+        } else if (meta.retention === 'transient' && !options.unsaved) {
             this.attach(
                 this.baseEntry(ref, { ...meta, fileName: file.name, mimeType: file.type || undefined }, { file, fileSize: file.size }),
             );
         } else {
             await this.createEntry(
                 ref,
-                { source: file, imported: true },
+                { source: file, imported: !options.unsaved },
                 { ...meta, fileName: file.name, mimeType: file.type || 'application/octet-stream' },
             );
         }

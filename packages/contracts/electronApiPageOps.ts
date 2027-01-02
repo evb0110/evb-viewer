@@ -1,3 +1,5 @@
+import * as v from 'valibot';
+import type { FormAction } from '@contracts/engine.generated';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
@@ -78,6 +80,45 @@ export interface IPageIdentityDelta {
     ranges?: TPageIdentityRangeOperation[];
 }
 
+export const PAGE_OPS_FORM_ACTION_KEYS = {
+    calculation: 'pageOps.calculationDisabled',
+    formatting: 'pageOps.formattingDisabled',
+    validation: 'pageOps.validationDisabled',
+    submit: 'pageOps.submitDisabled',
+    reset: 'pageOps.resetDisabled',
+    button: 'pageOps.buttonDisabled',
+    signature: 'pageOps.signatureRemoved',
+    xfa: 'pageOps.xfaRemoved',
+    script: 'pageOps.scriptDisabled',
+    visibility: 'pageOps.visibilityDisabled',
+    keystroke: 'pageOps.keystrokeDisabled',
+    import: 'pageOps.importDisabled',
+    field: 'pageOps.fieldDetached',
+    tags: 'pageOps.tagsRemoved',
+} as const satisfies Readonly<Record<FormAction, string>>;
+export type TPageOpsLossKey = (typeof PAGE_OPS_FORM_ACTION_KEYS)[FormAction] | 'pageOps.rewrittenSignatures' | 'pageOps.attachmentsDamaged';
+
+const DOCUMENT_LOSSES_SCHEMA = v.object({
+    damagedAttachments: v.nullish(v.array(v.number())),
+    disabledActions: v.nullish(v.array(v.object({ action: v.string() }))),
+});
+const FORM_ACTION_KEY_MAP = new Map<string, TPageOpsLossKey>(Object.entries(PAGE_OPS_FORM_ACTION_KEYS));
+
+export function readDocumentLossKeys(report: unknown, options?: { newFile?: boolean }): readonly TPageOpsLossKey[] | undefined {
+    const parsed = v.safeParse(DOCUMENT_LOSSES_SCHEMA, report);
+    if (!parsed.success) {
+        return undefined;
+    }
+    const keys = new Set<TPageOpsLossKey>(parsed.output.damagedAttachments?.length ? ['pageOps.attachmentsDamaged'] : []);
+    for (const { action } of parsed.output.disabledActions ?? []) {
+        const key = options?.newFile && action === 'signature' ? 'pageOps.rewrittenSignatures' : FORM_ACTION_KEY_MAP.get(action);
+        if (key) {
+            keys.add(key);
+        }
+    }
+    return keys.size > 0 ? [...keys] : undefined;
+}
+
 /** A page operation either commits a revision of the working copy or is canceled. */
 export type IPageOpsResult =
     | {
@@ -85,6 +126,7 @@ export type IPageOpsResult =
           pageCount?: number;
           documentRevision: IDocumentRevisionInfo;
           pageIdentityDelta?: IPageIdentityDelta;
+          readonly losses?: readonly TPageOpsLossKey[];
       }
     | {
           success: false;
@@ -102,6 +144,7 @@ export interface IPageOpsExtractResult {
     success: boolean;
     canceled?: boolean;
     destPath?: TDocumentRef;
+    readonly losses?: readonly TPageOpsLossKey[];
 }
 
 export function getPageIdentityDeltaNextPageCount(delta: IPageIdentityDelta) {

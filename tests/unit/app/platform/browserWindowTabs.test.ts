@@ -1774,6 +1774,96 @@ describe('browser recovery diagnostics', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('persists unsigned incomplete-original protection across reload and treats legacy records without signed as signed', async () => {
+        const { repo, api, store } = await recovery();
+        const {
+            isBrowserProtectedIncompleteOriginal,
+            isBrowserProtectedSignedOriginal,
+            readPersistedBrowserProtectedSignedOriginal,
+            registerBrowserProtectedSignedOriginal,
+            resetInMemoryBrowserProtectedSignedOriginalsForTests,
+        } = await import('@app/platform/browser/browserSignedOriginalProtection');
+        const { savePdfAsFromWorkingCopy, saveWorkingBytesToSource } = await import('@app/platform/browser-api/browserSaveTargets');
+
+        const originalBytes = new TextEncoder().encode('%PDF-1.4 incomplete-original\n%%EOF\n');
+        const editedBytes = new TextEncoder().encode('%PDF-1.4 incomplete-edited\n%%EOF\n');
+        const originalCreateWritable = vi.fn(async () => {
+            throw new Error('incomplete original handle must never be written');
+        });
+        const originalHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'broken.pdf',
+                getFile: async () => new File([originalBytes], 'broken.pdf', { type: 'application/pdf', lastModified: 1_000 }),
+                isSameEntry: async (other) => other === originalHandle,
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: originalCreateWritable,
+            },
+        ) as unknown as FileSystemFileHandle;
+
+        const sourceRef = await repo.registerFile(new File([originalBytes], 'broken.pdf', { lastModified: 1_000 }), {
+            saveHandle: originalHandle,
+        });
+        const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
+        const workingEntry = await repo.requireEntry(workingRef);
+        await repo.write(workingRef, editedBytes, { expectedDocumentRevisionToken: repo.tokenOf(workingEntry) });
+        await registerBrowserProtectedSignedOriginal(workingRef, { signed: false, incomplete: true });
+        expect(isBrowserProtectedIncompleteOriginal(workingRef)).toBe(true);
+        expect(isBrowserProtectedSignedOriginal(workingRef)).toBe(false);
+
+        // Simulate reload with empty in-memory map.
+        await Promise.all(repo.openEntries().map((entry) => entry.doc?.close()));
+        for (const entry of [...repo.openEntries()]) {
+            repo.unload(entry.ref);
+        }
+        resetInMemoryBrowserProtectedSignedOriginalsForTests();
+        for (const id of await store.port.list('workspaces')) {
+            await store.port.remove(`workspaces/${id}`).catch(() => undefined);
+        }
+
+        const recovered = await api.claimBrowserWorkspaceCheckpoint('window-restarted-incomplete');
+        const recoveredWorking = recovered!.tabs[0]!.workingCopyRef!;
+        expect(recovered!.tabs[0]!.requiresSaveAsOnFirstSave).toBe(true);
+        expect(isBrowserProtectedIncompleteOriginal(recoveredWorking)).toBe(true);
+        expect(isBrowserProtectedSignedOriginal(recoveredWorking)).toBe(false);
+
+        const recoveredRev = await repo.getDocumentRevision(recoveredWorking);
+        await expect(saveWorkingBytesToSource(recoveredWorking, { expectedDocumentRevisionToken: recoveredRev.token })).rejects.toThrow(
+            'Cannot overwrite the original PDF with a copy; choose a different file location.',
+        );
+
+        const pickerOptions: Array<{ suggestedName?: string }> = [];
+        vi.stubGlobal('window', {
+            showSaveFilePicker: vi.fn(async (opts?: { suggestedName?: string }) => {
+                pickerOptions.push(opts ?? {});
+                return originalHandle;
+            }),
+        });
+        try {
+            await expect(
+                savePdfAsFromWorkingCopy(recoveredWorking, undefined, { expectedDocumentRevisionToken: recoveredRev.token }),
+            ).rejects.toThrow('Cannot overwrite the original PDF with a copy; choose a different file location.');
+            expect(pickerOptions[0]?.suggestedName).toBe('broken-repaired.pdf');
+            expect(originalCreateWritable).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+
+        // Legacy persisted record without `signed` or `incomplete` fields must decode as signed=true, incomplete=false.
+        await store.port.writeAtomic(
+            'signed-originals/legacy-doc-id.json',
+            new TextEncoder().encode(JSON.stringify({ version: 1, sourceRef, handleKey: null })),
+        );
+        await expect(readPersistedBrowserProtectedSignedOriginal('legacy-doc-id', store.port)).resolves.toEqual({
+            version: 1,
+            sourceRef,
+            handleKey: null,
+            signed: true,
+            incomplete: false,
+        });
+    });
 });
 
 describe('browser recovery claim interleavings', () => {

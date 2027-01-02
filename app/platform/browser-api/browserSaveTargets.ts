@@ -25,7 +25,7 @@ import {
 } from '@app/platform/browser/browserPublication';
 import { blobContentWitness } from '@app/platform/browser/browserStorePort';
 import { buildPdfSaveTypes } from '@app/platform/browser-api/browserFileAccepts';
-import { ensurePdfExtension } from '@app/platform/browser-api/browserFileName';
+import { ensurePdfExtension, getRepairedPdfName } from '@app/platform/browser-api/browserFileName';
 import {
     BrowserFileWriteOutcomeError,
     downloadBrowserBytes,
@@ -42,7 +42,11 @@ import {
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { runBrowserFingerprint } from '@app/platform/browser-api/browserPdfOperation';
 import { repairBrowserPdfBytes } from '@app/platform/browser-api/browserWorkingCopyService';
-import { getBrowserProtectedSignedOriginal } from '@app/platform/browser-api/browserWorkingCopyDecrypt';
+import {
+    getBrowserProtectedSignedOriginal,
+    isBrowserProtectedIncompleteOriginal,
+    type IBrowserProtectedSignedOriginal,
+} from '@app/platform/browser/browserSignedOriginalProtection';
 import { isStaleFileBlobError } from '@app/platform/browser-api/browserPdfRevision';
 import {
     analyzeBrowserPdfConformanceData,
@@ -56,6 +60,11 @@ import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersi
 import { copyScanCleanupDocumentPreferences } from '@app/utils/browserScanCleanupPreferences';
 
 const BROWSER_SIGNED_ORIGINAL_OVERWRITE_ERROR = 'Cannot overwrite the signed original PDF; choose a different file location.';
+const BROWSER_COPY_ORIGINAL_OVERWRITE_ERROR = 'Cannot overwrite the original PDF with a copy; choose a different file location.';
+
+function protectedOriginalOverwriteError(protectedOriginal: IBrowserProtectedSignedOriginal | null) {
+    return protectedOriginal?.signed ? BROWSER_SIGNED_ORIGINAL_OVERWRITE_ERROR : BROWSER_COPY_ORIGINAL_OVERWRITE_ERROR;
+}
 
 async function isSameBrowserFileHandle(left: FileSystemFileHandle, right: FileSystemFileHandle): Promise<boolean> {
     if (left === right) {
@@ -120,11 +129,7 @@ async function assertBrowserSaveTargetNotProtectedSignedOriginal(
     const originalHandles = await collectBrowserProtectedOriginalHandles(workingCopyPath);
     for (const candidate of originalHandles) {
         if (await isSameBrowserFileHandle(targetHandle, candidate)) {
-            throw new Error(
-                protectedOriginal
-                    ? BROWSER_SIGNED_ORIGINAL_OVERWRITE_ERROR
-                    : 'Cannot overwrite the original PDF with a copy; choose a different file location.',
-            );
+            throw new Error(protectedOriginalOverwriteError(protectedOriginal));
         }
     }
 }
@@ -154,6 +159,10 @@ async function saveWorkingBytesToSourceWithOutcome(
     revisionOptions?: IDocumentMutationRevisionOptions,
     commitLease?: string,
 ): Promise<TBrowserSourceSaveOutcome> {
+    const protectedOriginal = getBrowserProtectedSignedOriginal(workingCopyPath);
+    if (protectedOriginal !== null) {
+        throw new Error(protectedOriginalOverwriteError(protectedOriginal));
+    }
     const entry = await browserDocumentStore.requireEntry(workingCopyPath);
     const destination = entry.doc?.state().destination ?? null;
     const sourceRef = entry.sourceRef ?? null;
@@ -163,7 +172,6 @@ async function saveWorkingBytesToSourceWithOutcome(
     let picked: FileSystemFileHandle | null = null;
     const externalHost = getExternalDocuments();
     if (handle) {
-        await assertBrowserSaveTargetNotProtectedSignedOriginal(workingCopyPath, handle, false);
         await ensureFileHandleWritePermission(handle);
     } else if (externalHost?.newDirectDestination && !externalHost.isWritableDestination?.(destination)) {
         // First Save on Android writes once to Downloads/EVB Viewer/; later Saves update that file in place.
@@ -178,7 +186,6 @@ async function saveWorkingBytesToSourceWithOutcome(
         }
         picked = target.handle;
         if (picked) {
-            await assertBrowserSaveTargetNotProtectedSignedOriginal(workingCopyPath, picked, false);
             await ensureFileHandleWritePermission(picked);
             const pickedKey = browserDocumentRefId(sourceRef ?? workingCopyPath);
             await storeFileHandle(pickedKey, picked);
@@ -453,10 +460,11 @@ export async function savePdfAsFromWorkingCopy(
     const saveTarget = await browserDocumentStore.getSaveTarget(workingCopyPath);
     const previousSourceRef = publication?.sourceRef ?? (await browserDocumentStore.getSourceRef(workingCopyPath));
     browserDocumentStore.primeDeferredBaseline(workingCopyPath);
+    const isIncompleteOriginal = isBrowserProtectedIncompleteOriginal(workingCopyPath);
     const saveResult =
         publication?.target ??
         (await pickSaveTarget({
-            suggestedName: ensurePdfExtension(saveTarget.saveName),
+            suggestedName: isIncompleteOriginal ? getRepairedPdfName(saveTarget.saveName) : ensurePdfExtension(saveTarget.saveName),
             pickerTypes: buildPdfSaveTypes(),
         }));
     if (saveResult.canceled) {
@@ -672,7 +680,7 @@ export async function savePdfAsFromWorkingCopy(
                     const currentEntry = workingEntry ?? (await browserDocumentStore.ensureEntry(workingCopyPath).catch(() => null));
                     const currentDestination = currentEntry?.doc?.state().destination ?? null;
                     const directName =
-                        saveOptions.forbidOverwriteOriginal && host.isWritableDestination?.(currentDestination)
+                        saveOptions.forbidOverwriteOriginal && host.isWritableDestination?.(currentDestination) && !isIncompleteOriginal
                             ? pdfCopyName(fileName, workingCopyPath)
                             : fileName;
                     const blob = download instanceof Blob ? download : new Blob([new Uint8Array(download)], { type: 'application/pdf' });
@@ -680,7 +688,7 @@ export async function savePdfAsFromWorkingCopy(
                     fileName = saved.name;
                     savedDestination = saved.destination;
                 } else if (host?.exportPdf) {
-                    const name = publication ? fileName : pdfCopyName(fileName, workingCopyPath);
+                    const name = publication || isIncompleteOriginal ? fileName : pdfCopyName(fileName, workingCopyPath);
                     const blob = download instanceof Blob ? download : new Blob([new Uint8Array(download)], { type: 'application/pdf' });
                     fileName = (await host.exportPdf(name, blob, signal, parseDocumentRef(previousSourceRef) ?? undefined)) ?? name;
                 } else {

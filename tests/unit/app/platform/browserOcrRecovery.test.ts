@@ -33,6 +33,7 @@ function mockBrowserOcrHost(
         run?: Record<string, unknown>;
         runOutput?: Blob | null;
         ensureModel?: (code: string) => Promise<void>;
+        repairAndroidModel?: (code: string) => Promise<void>;
         assertRevisionError?: () => Error;
         onEngineCall?: (
             job: { kind: string; options: Record<string, unknown> },
@@ -42,6 +43,7 @@ function mockBrowserOcrHost(
     } = {},
 ) {
     const ensureModel = vi.fn(options.ensureModel ?? (async () => undefined));
+    const repairAndroidModel = vi.fn(options.repairAndroidModel ?? (async () => undefined));
     const readCachedModel = vi.fn(async (code: string) => new TextEncoder().encode(`model:${code}`));
     const runBrowserEngine = vi.fn(
         async (
@@ -118,6 +120,7 @@ function mockBrowserOcrHost(
             ...actual,
             ensureBrowserOcrModel: ensureModel,
             readCachedOcrModel: readCachedModel,
+            repairAndroidOcrModel: repairAndroidModel,
         };
     });
     vi.doMock('@app/platform/browserDocumentStore', () => ({
@@ -143,7 +146,7 @@ function mockBrowserOcrHost(
         },
     }));
 
-    return { ensureModel, readCachedModel, runBrowserEngine, stageAppend, discardAppend, writtenChunks };
+    return { ensureModel, repairAndroidModel, readCachedModel, runBrowserEngine, stageAppend, discardAppend, writtenChunks };
 }
 
 describe('browser OCR job over evb-engine', () => {
@@ -277,6 +280,93 @@ describe('browser OCR job over evb-engine', () => {
         const [realJob, realInputs] = runBrowserEngine.mock.calls[1]!;
         expect(realJob.options.models).toEqual(['eng', 'ita_old']);
         expect(realInputs).toHaveLength(1);
+    });
+
+    it('repairs a corrupt Android native OCR model once and retries the engine job', async () => {
+        let failedOnce = false;
+        const { repairAndroidModel, runBrowserEngine } = mockBrowserOcrHost({
+            android: true,
+            preflight: { neededModels: ['eng'], optionalModels: [] },
+            onEngineCall: (job) => {
+                if (!job.options.selectOnly && !failedOnce) {
+                    failedOnce = true;
+                    throw Object.assign(new Error('eng'), { code: 'model-corrupt' });
+                }
+            },
+        });
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
+
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/android-heal/book.pdf'),
+            selection: { kind: 'all', pageCount: 2, languages: ['eng'] },
+            options: {},
+            signal: new AbortController().signal,
+            emit: vi.fn(),
+        });
+
+        expect(outcome.kind).toBe('written');
+        expect(repairAndroidModel).toHaveBeenCalledTimes(1);
+        expect(repairAndroidModel).toHaveBeenCalledWith('eng', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        expect(runBrowserEngine).toHaveBeenCalledTimes(3);
+    });
+
+    it('fails with OCR_MODEL_DOWNLOAD_FAILED without looping when a required Android model stays corrupt after repair', async () => {
+        const { repairAndroidModel, runBrowserEngine } = mockBrowserOcrHost({
+            android: true,
+            preflight: { neededModels: ['eng'], optionalModels: [] },
+            onEngineCall: (job) => {
+                if (!job.options.selectOnly) {
+                    throw Object.assign(new Error('eng'), { code: 'model-corrupt' });
+                }
+            },
+        });
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
+
+        await expect(
+            runBrowserOcrJob({
+                sourceRef: requireDocumentRef('browser://documents/android-corrupt-twice/book.pdf'),
+                selection: { kind: 'all', pageCount: 2, languages: ['eng'] },
+                options: {},
+                signal: new AbortController().signal,
+                emit: vi.fn(),
+            }),
+        ).rejects.toMatchObject({
+            name: 'BrowserOcrJobError',
+            code: 'OCR_MODEL_DOWNLOAD_FAILED',
+        });
+
+        expect(repairAndroidModel).toHaveBeenCalledTimes(1);
+        expect(runBrowserEngine).toHaveBeenCalledTimes(3);
+    });
+
+    it('drops an optional Android model if repairing it fails and completes OCR with remaining models', async () => {
+        const { repairAndroidModel, runBrowserEngine } = mockBrowserOcrHost({
+            android: true,
+            preflight: { neededModels: ['eng'], optionalModels: ['ita_old'] },
+            repairAndroidModel: async () => {
+                throw new Error('network offline');
+            },
+            onEngineCall: (job) => {
+                if (!job.options.selectOnly && Array.isArray(job.options.models) && job.options.models.includes('ita_old')) {
+                    throw Object.assign(new Error('ita_old'), { code: 'model-corrupt' });
+                }
+            },
+        });
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
+
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/android-opt-corrupt/book.pdf'),
+            selection: { kind: 'all', pageCount: 2, languages: ['eng'] },
+            options: {},
+            signal: new AbortController().signal,
+            emit: vi.fn(),
+        });
+
+        expect(outcome.kind).toBe('written');
+        expect(repairAndroidModel).toHaveBeenCalledTimes(1);
+        expect(repairAndroidModel).toHaveBeenCalledWith('ita_old', expect.anything());
+        expect(runBrowserEngine).toHaveBeenCalledTimes(3);
+        expect(runBrowserEngine.mock.calls[2]?.[0].options.models).toEqual(['eng']);
     });
 
     it('fails with OCR_MODEL_DOWNLOAD_FAILED when a required model fails to download', async () => {

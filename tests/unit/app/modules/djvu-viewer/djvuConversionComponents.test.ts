@@ -32,10 +32,12 @@ const ModalStub = defineComponent({
 
 const CheckboxStub = defineComponent({
     props: {
+        modelValue: Boolean,
         label: String,
         disabled: Boolean,
     },
-    setup: (props) => () => h('label', [h('input', { type: 'checkbox', disabled: props.disabled }), props.label]),
+    setup: (props) => () =>
+        h('label', [h('input', { type: 'checkbox', checked: props.modelValue, disabled: props.disabled }), props.label]),
 });
 
 const EmptyStub = defineComponent({ setup: () => () => null });
@@ -248,8 +250,9 @@ describe('DjvuConvertDialog', () => {
             'common.loading',
             'common.loading',
         ]);
-        expect(option.classList.contains('is-unavailable')).toBe(true);
+        expect(option.classList.contains('is-unavailable')).toBe(false);
         expect(option.querySelector('input')?.disabled).toBe(true);
+        expect(option.querySelector('input')?.checked).toBe(false);
         expect(convert.disabled).toBe(true);
         expect(convert.getAttribute('aria-busy')).toBe('true');
         expect(convert.childElementCount).toBe(0);
@@ -263,7 +266,9 @@ describe('DjvuConvertDialog', () => {
             '18',
             '300 common.unitDpi',
         ]);
-        expect(option.classList.contains('is-unavailable')).toBe(!hasBookmarks);
+        expect(option.classList.contains('is-unavailable')).toBe(false);
+        expect(option.querySelector('input')?.disabled).toBe(!hasBookmarks);
+        expect(option.querySelector('input')?.checked).toBe(hasBookmarks);
         expect(convert.disabled).toBe(true);
         expect(convert.getAttribute('aria-busy')).toBe('true');
         expect(metadata.querySelector('.app-spin')).not.toBeNull();
@@ -271,8 +276,9 @@ describe('DjvuConvertDialog', () => {
         pageSizes.resolve([]);
         await vi.waitFor(() => expect(convert.disabled).toBe(false));
         expect(host.querySelector('.convert-option')).toBe(option);
-        expect(option.classList.contains('is-unavailable')).toBe(!hasBookmarks);
+        expect(option.classList.contains('is-unavailable')).toBe(false);
         expect(option.querySelector('input')?.disabled).toBe(!hasBookmarks);
+        expect(option.querySelector('input')?.checked).toBe(hasBookmarks);
         expect(convert.getAttribute('aria-busy')).toBe('false');
         expect(convert.childElementCount).toBe(0);
         expect(metadata.querySelector('.app-spin')).toBeNull();

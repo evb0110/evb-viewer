@@ -241,6 +241,7 @@ const {
 }>();
 
 const { t } = useTypedI18n();
+const { presentFailureToast, presentNoticeToast } = useFailureToast();
 const { isCompactViewport } = useCompactViewport();
 const listTitleId = useId();
 const fileInputRef = useTemplateRef<HTMLInputElement>('fileInputRef');
@@ -293,6 +294,10 @@ const {
         return true;
     },
     emitOpenResult: (result) => emit('open-result', result),
+    onLosses: (losses) => {
+        const [title = '', ...rest] = losses.map((key) => t(key));
+        presentNoticeToast({ id: 'combine-losses', tone: 'warning', title, description: rest.join(' ') });
+    },
     translate: t,
 });
 
@@ -313,7 +318,6 @@ const queue = useCombinePdfQueue({
     toQueueItem: toCombineFile,
 });
 const { lastRejectedCount } = queue;
-const { presentFailureToast, presentNoticeToast } = useFailureToast();
 function addFiles(fileList: FileList | File[]) {
     combineError.value = null;
     queue.addFiles(fileList);

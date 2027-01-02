@@ -62,13 +62,14 @@
                     @click="handleOpenDetails(activity)"
                 />
                 <AppButton
-                    v-if="activity.cancel"
+                    v-if="activity.cancel || activity.cancelDisabled"
                     class="document-activity-cancel"
                     :label="t('common.cancel')"
                     variant="outline"
                     color="neutral"
                     size="xs"
-                    @click="activity.cancel()"
+                    :disabled="activity.cancelDisabled || !activity.cancel"
+                    @click="activity.cancel?.()"
                 />
                 <AppButton
                     v-if="activity.dismiss"

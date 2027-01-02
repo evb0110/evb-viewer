@@ -200,7 +200,19 @@ internal class EngineJobs(
                 val models = job.getJSONObject("options").getJSONArray("models")
                 repeat(models.length()) {
                     synchronized(this) { if (state !== run) return }
-                    inputs.put(model(models.getString(it)).absolutePath)
+                    val code = models.getString(it)
+                    val file = try {
+                        model(code)
+                    } catch (_: Exception) {
+                        synchronized(this) {
+                            if (state === run) {
+                                activeAttempt = 0L
+                                save(JSONObject(status()).put("phase", "failed").put("code", "model-corrupt").put("message", code))
+                            }
+                        }
+                        return
+                    }
+                    inputs.put(file.absolutePath)
                 }
             }
             val scratch = dir.resolve("scratch").apply { mkdirs() }

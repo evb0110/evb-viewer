@@ -72,7 +72,7 @@
                                 :aria-label="t('textReview.direction')"
                                 :items="directions"
                                 :model-value="active?.direction ?? 'auto'"
-                                :disabled="!active"
+                                :disabled="!active || Boolean(retained)"
                                 @update:model-value="active && draft.edit(active, active.text, $event)"
                             />
                             <AppButton
@@ -82,7 +82,7 @@
                                 icon="i-ph-arrow-counter-clockwise"
                                 :aria-label="t('toolbar.undo')"
                                 :title="t('toolbar.undo')"
-                                :disabled="!draft.undo.length"
+                                :disabled="Boolean(retained) || !draft.undo.length"
                                 @click="draft.move(true)"
                             />
                             <AppButton
@@ -92,7 +92,7 @@
                                 icon="i-ph-arrow-clockwise"
                                 :aria-label="t('toolbar.redo')"
                                 :title="t('toolbar.redo')"
-                                :disabled="!draft.redo.length"
+                                :disabled="Boolean(retained) || !draft.redo.length"
                                 @click="draft.move(false)"
                             />
                             <AppButton
@@ -100,7 +100,7 @@
                                 variant="ghost"
                                 color="neutral"
                                 :label="t('textReview.reset')"
-                                :disabled="!active || (active.text === active.source && active.direction === 'auto')"
+                                :disabled="Boolean(retained) || !active || (active.text === active.source && active.direction === 'auto')"
                                 @click="active && draft.edit(active, active.source, 'auto')"
                             />
                         </div>
@@ -155,62 +155,92 @@
                 >
             </template>
         </header>
-        <template v-if="draft && draft.paragraphs.length && page">
+        <div
+            :key="page?.contentDigest ?? currentPage"
+            class="review-scroll"
+        >
             <div
-                :key="page.contentDigest"
-                class="review-scroll"
+                v-if="retained"
+                class="review-previous"
             >
-                <div class="review-page">
+                <p
+                    v-if="!failed"
+                    class="review-note"
+                    role="status"
+                    >{{ t('textReview.previousCorrection') }}</p
+                >
+                <div class="review-tool-group">
+                    <AppButton
+                        size="xs"
+                        variant="ghost"
+                        color="neutral"
+                        icon="i-ph-copy"
+                        :label="t('menu.copy')"
+                        @click="copy('retained')"
+                    />
+                    <AppButton
+                        size="xs"
+                        variant="ghost"
+                        color="neutral"
+                        icon="i-ph-trash"
+                        :label="t('tabs.discardChanges')"
+                        :disabled="failed || locked"
+                        @click="textReview.discardRetained(retained.contentDigest)"
+                    />
+                </div>
+                <p class="review-previous-text">{{ retainedText }}</p>
+            </div>
+            <div
+                v-if="draft && draft.paragraphs.length && page"
+                class="review-page"
+            >
+                <div
+                    v-for="region in draft.regions"
+                    :key="region.id"
+                    class="review-region"
+                    :dir="region.direction"
+                    :data-kind="region.kind"
+                    :style="
+                        region.kind === 'table' ? { gridTemplateColumns: 'repeat(' + region.columns + ', minmax(6rem, 1fr))' } : undefined
+                    "
+                >
                     <div
-                        v-for="region in draft.regions"
-                        :key="region.id"
-                        class="review-region"
-                        :dir="region.direction"
-                        :data-kind="region.kind"
+                        v-for="group in region.groups"
+                        :key="group.id"
+                        class="review-column"
+                        :class="{ 'is-cell': group.cell }"
                         :style="
-                            region.kind === 'table'
-                                ? { gridTemplateColumns: 'repeat(' + region.columns + ', minmax(6rem, 1fr))' }
+                            group.cell
+                                ? {
+                                      gridColumn: group.cell.col + 1 + ' / span ' + (group.cell.colSpan ?? 1),
+                                      gridRow: group.cell.row + 1 + ' / span ' + (group.cell.rowSpan ?? 1),
+                                  }
                                 : undefined
                         "
                     >
-                        <div
-                            v-for="group in region.groups"
-                            :key="group.id"
-                            class="review-column"
-                            :class="{ 'is-cell': group.cell }"
-                            :style="
-                                group.cell
-                                    ? {
-                                          gridColumn: group.cell.col + 1 + ' / span ' + (group.cell.colSpan ?? 1),
-                                          gridRow: group.cell.row + 1 + ' / span ' + (group.cell.rowSpan ?? 1),
-                                      }
-                                    : undefined
-                            "
-                        >
-                            <textarea
-                                v-for="paragraph in group.paragraphs"
-                                :key="paragraph.id"
-                                rows="1"
-                                class="paragraph"
-                                :class="{ 'is-active': paragraph === active, 'is-heading': paragraph.kind === 'heading' }"
-                                :aria-label="t('textReview.paragraph', { number: paragraph.id + 1 })"
-                                :dir="paragraphDirection(paragraph)"
-                                :value="paragraph.text"
-                                :disabled="applying"
-                                spellcheck="false"
-                                @focus="selected = paragraph.id"
-                                @input="editParagraph(paragraph, $event)"
-                            />
-                        </div>
+                        <textarea
+                            v-for="paragraph in group.paragraphs"
+                            :key="paragraph.id"
+                            rows="1"
+                            class="paragraph"
+                            :class="{ 'is-active': paragraph === active, 'is-heading': paragraph.kind === 'heading' }"
+                            :aria-label="t('textReview.paragraph', { number: paragraph.id + 1 })"
+                            :dir="paragraphDirection(paragraph)"
+                            :value="paragraph.text"
+                            :disabled="applying || Boolean(retained)"
+                            spellcheck="false"
+                            @focus="selected = paragraph.id"
+                            @input="editParagraph(paragraph, $event)"
+                        />
                     </div>
                 </div>
             </div>
-        </template>
-        <p
-            v-else
-            class="review-empty"
-            >{{ loading ? t('common.loading') : failed ? t('textReview.unavailable') : t('errors.ocr.noText') }}</p
-        >
+            <p
+                v-else
+                class="review-empty"
+                >{{ loading ? t('common.loading') : failed ? t('textReview.unavailable') : t('errors.ocr.noText') }}</p
+            >
+        </div>
     </section>
 </template>
 <script setup lang="ts">
@@ -261,6 +291,8 @@ const failed = ref(false);
 const applying = ref(false);
 const locked = computed(() => isMutationLocked.value || applying.value || editState.value.isAnySaving || editState.value.isHistoryBusy);
 const draft = computed(() => (page.value ? textReview.draft(page.value) : null));
+const retained = computed(() => (loading.value ? null : textReview.retained(currentPage.value, page.value?.contentDigest ?? null)));
+const retainedText = computed(() => (retained.value ? retained.value.paragraphs.map((p) => joinTextLines(p.text)).join('\n\n') : ''));
 const active = computed(() => (selected.value === null ? undefined : draft.value?.paragraphs[selected.value]));
 const INTERACTIVE_CONTROL_SELECTOR =
     'textarea, button, a, input, select, [role="button"], [role="combobox"], [role="menuitem"], [role="option"]';
@@ -375,12 +407,13 @@ const copyItems = computed(() => [
     { label: t('textReview.paragraphs'), onSelect: () => copy('paragraphs') },
     { label: t('textReview.formatted'), onSelect: () => copy('formatted') },
 ]);
-async function copy(mode: 'paragraph' | 'lines' | 'paragraphs' | 'formatted') {
-    if (!page.value || !draft.value || (mode === 'paragraph' && !active.value)) {
+async function copy(mode: 'paragraph' | 'lines' | 'paragraphs' | 'formatted' | 'retained') {
+    const source = mode === 'retained' ? retained.value : draft.value;
+    const paragraphs = mode === 'paragraph' ? (active.value ? [active.value] : undefined) : source?.paragraphs;
+    if (!paragraphs || (mode === 'lines' && !page.value)) {
         return;
     }
-    const paragraphs = mode === 'paragraph' && active.value ? [active.value] : draft.value.paragraphs;
-    const text = mode === 'lines' ? reviewLines(page.value, paragraphs) : paragraphs.map((p) => joinTextLines(p.text)).join('\n\n');
+    const text = mode === 'lines' ? reviewLines(page.value!, paragraphs) : paragraphs.map((p) => joinTextLines(p.text)).join('\n\n');
     try {
         if (mode === 'formatted') {
             await navigator.clipboard.write([
@@ -420,9 +453,23 @@ async function apply() {
 }
 </script>
 <style scoped>
+.review-previous {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-sm);
+    margin-bottom: var(--app-space-9xl);
+    padding-bottom: var(--app-space-9xl);
+    border-bottom: var(--app-hairline-height) solid var(--app-border);
+}
+
+.review-previous-text {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 .review-empty {
     margin: 0;
-    padding: var(--app-space-9xl);
     color: var(--app-text-muted);
     font-size: var(--app-font-size-sm);
     line-height: var(--app-line-height-sm);

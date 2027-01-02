@@ -1,16 +1,18 @@
 <template>
     <div class="pdf-sidebar-pages-panel app-panel-scroll app-scrollbar">
         <AppCollapsible
-            v-model:open="isExpanded"
+            :open="isExpanded && !isDjvuMode"
             :default-open="false"
             :unmount-on-hide="false"
             class="pdf-sidebar-pages-collapsible"
+            @update:open="handleExpandedUpdate"
         >
             <template #default="{ open }">
                 <button
                     type="button"
                     class="pdf-sidebar-pages-disclosure"
-                    :aria-expanded="open ? 'true' : 'false'"
+                    :disabled="isDjvuMode"
+                    :aria-expanded="open && !isDjvuMode ? 'true' : 'false'"
                 >
                     <span class="pdf-sidebar-pages-disclosure-main">
                         <AppIcon
@@ -149,19 +151,16 @@
                         <span class="pdf-sidebar-pages-button-label">{{ t('pageNumbering.applyNumbering') }}</span>
                     </AppButton>
 
-                    <div
-                        v-if="!isDjvuMode && totalPages > 0"
-                        class="pdf-sidebar-opening-page"
-                    >
+                    <div class="pdf-sidebar-opening-page">
                         <div class="pdf-sidebar-opening-page-header">
                             <span class="pdf-sidebar-pages-label">{{ t('pageNumbering.openingPage') }}</span>
                             <AppButton
-                                v-if="openingPage !== null"
                                 size="xs"
                                 variant="link"
                                 color="neutral"
                                 class="pdf-sidebar-pages-clear-button"
                                 data-testid="opening-page-reset-button"
+                                :disabled="isDjvuMode || totalPages <= 0 || openingPage === null"
                                 @click="resetOpeningPage"
                             >
                                 {{ t('textReview.reset') }}
@@ -175,6 +174,7 @@
                             :min="1"
                             :max="Math.max(1, totalPages)"
                             :step="1"
+                            :disabled="isDjvuMode || totalPages <= 0"
                             :aria-label="t('pageNumbering.openingPage')"
                             @update:model-value="handleOpeningPageModelUpdate"
                         />
@@ -252,7 +252,14 @@ const scopeRadioName = `page-label-scope-${useId()}`;
 const isExpanded = ref(false);
 const rangeInput = useTemplateRef<{ inputRef: HTMLInputElement | null }>('rangeInput');
 
+function handleExpandedUpdate(next: boolean) {
+    isExpanded.value = !isDjvuMode && next;
+}
+
 async function openPageNumbering() {
+    if (isDjvuMode) {
+        return;
+    }
     isExpanded.value = true;
     await nextTick();
     rangeInput.value?.inputRef?.focus();
@@ -575,7 +582,7 @@ function clearAll() {
 }
 
 function handleOpeningPageModelUpdate(value: number | null | undefined) {
-    if (totalPages <= 0) {
+    if (isDjvuMode || totalPages <= 0) {
         return;
     }
     if (value === null || value === undefined || !Number.isFinite(value)) {
@@ -587,6 +594,9 @@ function handleOpeningPageModelUpdate(value: number | null | undefined) {
 }
 
 function resetOpeningPage() {
+    if (isDjvuMode || totalPages <= 0 || openingPage === null) {
+        return;
+    }
     emit('update:openingPage', null);
 }
 </script>
@@ -640,8 +650,13 @@ function resetOpeningPage() {
     min-width: 0;
 }
 
-.pdf-sidebar-pages-disclosure:hover {
+.pdf-sidebar-pages-disclosure:not(:disabled):hover {
     background: var(--app-sidebar-control-hover-bg);
+}
+
+.pdf-sidebar-pages-disclosure:disabled {
+    opacity: var(--app-opacity-disabled);
+    cursor: default;
 }
 
 .pdf-sidebar-pages-disclosure[aria-expanded='true'] {

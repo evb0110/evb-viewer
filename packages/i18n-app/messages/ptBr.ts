@@ -1066,6 +1066,8 @@ export default {
         closeStopsCombine: 'Fechar interrompe a combinação.',
         keepJobRunning: 'Deixar continuar',
         closeAndStopJob: 'Fechar e parar',
+        closeDiscardsOptimize: 'A cópia otimizada de “{name}” ainda não foi salva e será descartada.',
+        closeDiscardsNumbering: 'Os números de página inseridos em “Numerar páginas” ainda não foram aplicados e serão descartados.',
         transferErrors: {
             targetWindowsUnavailable: 'Não foi possível listar as outras janelas.',
             sourceChanged: 'O documento foi alterado enquanto a aba era movida.',

@@ -122,7 +122,7 @@ enum State {
     /// Unsaved edits are being saved; the run starts when Save publishes.
     Saving,
     Running(Run),
-    Ready(Arc<Candidate>, PdfRevision),
+    Ready(Arc<Candidate>, PdfRevision, u64),
     /// Why a run made no copy (or saved after document edited meanwhile).
     Notice(&'static str, String, Option<&'static str>),
 }
@@ -519,7 +519,7 @@ impl OptimizeDialog {
                 rows
             }
             State::Running(..) => vec!["cancel-run".into()],
-            State::Ready(candidate, _) => {
+            State::Ready(candidate, _, _) => {
                 let mut rows = vec!["save-copy".to_owned()];
                 rows.extend(PRESETS.iter().enumerate().map(|(index, (id, _))| {
                     format!(
@@ -593,16 +593,23 @@ impl Viewer {
         }
     }
 
-    /// The Optimize run or unsaved copy behind a hidden dialog, which ends with this view.
-    /// A dialog on screen holds the close itself.
+    /// The Optimize run or unsaved copy in this view (visible or parked).
     pub(super) fn optimize_slot(&self) -> Option<super::ViewSlot> {
-        let Dialog {
+        let Some(Dialog {
             panel: Panel::Optimize(dialog),
             ..
-        } = self.controls.parked.optimize.as_ref()?
+        }) = self
+            .controls
+            .dialog
+            .as_ref()
+            .filter(|d| matches!(d.panel, Panel::Optimize(_)))
+            .or(self.controls.parked.optimize.as_ref())
         else {
             return None;
         };
+        if dialog.is_saving {
+            return Some(super::ViewSlot::Running(None));
+        }
         match &dialog.state {
             State::Running(run) => {
                 Some(super::ViewSlot::Running((!run.stop.stopped()).then(|| {
@@ -616,9 +623,21 @@ impl Viewer {
                     )
                 })))
             }
-            State::Ready(..) => Some(super::ViewSlot::OptimizeReady),
+            State::Ready(_, _, run) => Some(super::ViewSlot::OptimizeReady(Job {
+                document: 0,
+                kind: JobKind::Optimize,
+                run: *run,
+            })),
             State::Notice(..) | State::Choosing | State::Saving => None,
         }
+    }
+
+    pub(super) fn has_visible_ready_optimize(&self) -> bool {
+        matches!(
+            &self.controls.dialog,
+            Some(Dialog { panel: Panel::Optimize(d), .. })
+                if !d.is_saving && matches!(d.state, State::Ready(..))
+        )
     }
 
     #[cfg(test)]
@@ -628,11 +647,25 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.finish_optimize_for_test(copy, false, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_optimize_for_test(
+        &mut self,
+        copy: PathBuf,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         self.optimize_open(window, cx);
         let revision = self.pdf_revision(cx).expect("open PDF revision");
-        self.optimize_dialog().expect("optimize dialog").1.state =
-            State::Running(Run::new(Stop::default()));
-        self.dismiss(window, cx);
+        let stop = Stop::default();
+        let run = stop.run();
+        self.optimize_dialog().expect("optimize dialog").1.state = State::Running(Run::new(stop));
+        if !visible {
+            self.dismiss(window, cx);
+        }
         let candidate = tests::test_candidate(copy, Choice::Preset(0), 1);
         self.optimize_ran(
             Ok(Optimized::Ready(Box::new(
@@ -642,6 +675,7 @@ impl Viewer {
             revision,
             cx,
         );
+        run
     }
 
     #[cfg(test)]
@@ -868,7 +902,7 @@ impl Viewer {
         // Fault 3: clicking the preset that already produced the current Ready candidate is a no-op.
         if matches!(
             &dialog.state,
-            State::Ready(candidate, _) if candidate.choice == Choice::Preset(preset_index)
+            State::Ready(candidate, _, _) if candidate.choice == Choice::Preset(preset_index)
         ) {
             return;
         }
@@ -895,7 +929,7 @@ impl Viewer {
             return;
         }
         let sample = dialog.inspected().and_then(|found| found.sample_page);
-        let State::Ready(candidate, _) = &dialog.state else {
+        let State::Ready(candidate, _, _) = &dialog.state else {
             return;
         };
         let pages = candidate.preview_pages(sample);
@@ -1199,7 +1233,7 @@ impl Viewer {
         let current = self.optimize_revision(None, cx);
         if let Some((_, dialog)) = self.optimize_dialog()
             && !dialog.is_saving
-            && let State::Ready(_, made) = dialog.state
+            && let State::Ready(_, made, _) = dialog.state
             && Some(made) != current
         {
             dialog.state = OptimizeDialog::changed_notice(cx);
@@ -1219,9 +1253,9 @@ impl Viewer {
         let Some((selected, dialog)) = self.optimize_dialog() else {
             return;
         };
-        let asked = match &dialog.state {
-            State::Running(run) => Some(run.asked),
-            _ => None,
+        let (asked, run_id) = match &dialog.state {
+            State::Running(run) => (Some(run.asked), run.stop.run()),
+            _ => (None, 0),
         };
         *selected = 0;
         if result.is_ok() && Some(revision) != current {
@@ -1279,7 +1313,7 @@ impl Viewer {
                 let event = json!({"event": "optimize-ready", "original": candidate.original,
                     "optimized": candidate.optimized, "pages": candidate.pages,
                     "minimal": candidate.minimal_savings(), "changed": candidate.changed_pages});
-                (State::Ready(Arc::from(candidate), revision), event)
+                (State::Ready(Arc::from(candidate), revision, run_id), event)
             }
             Ok(
                 outcome @ Optimized::NotSmaller {
@@ -1436,7 +1470,7 @@ impl Viewer {
         let Some((_, dialog)) = self.optimize_dialog() else {
             return;
         };
-        let (Some(source), State::Ready(candidate, _), Some(preview)) =
+        let (Some(source), State::Ready(candidate, _, _), Some(preview)) =
             (source, &dialog.state, &mut dialog.preview)
         else {
             return;
@@ -1494,7 +1528,7 @@ impl Viewer {
         if dialog.is_saving {
             return;
         }
-        if !matches!(&dialog.state, State::Ready(_, made) if Some(*made) == current) {
+        if !matches!(&dialog.state, State::Ready(_, made, _) if Some(*made) == current) {
             dialog.state = OptimizeDialog::changed_notice(cx);
             dialog.save_error = None;
             self.record(json!({"event": "optimize-stale"}));
@@ -1568,7 +1602,7 @@ impl Viewer {
             return;
         };
         let (candidate, made) = match &dialog.state {
-            State::Ready(candidate, made) => (candidate.clone(), *made),
+            State::Ready(candidate, made, _) => (candidate.clone(), *made),
             _ => {
                 dialog.is_saving = false;
                 return;
@@ -1774,7 +1808,7 @@ impl Viewer {
                 strings.text("common.close").to_owned(),
                 move |window, cx| close_entity.update(cx, |v, cx| v.dismiss(window, cx)),
             ));
-        } else if let State::Ready(candidate, _) = &dialog.state {
+        } else if let State::Ready(candidate, _, _) = &dialog.state {
             body =
                 body.child(self.render_ready_section(
                     dialog, candidate, &strings, dark, theme, scale, window, cx,
@@ -3956,33 +3990,62 @@ mod tests {
     }
 
     #[gpui::test]
-    fn closing_keeps_a_running_optimize_and_drops_a_ready_one(cx: &mut gpui::TestAppContext) {
-        use crate::workspace::close::{Confirmations, Decision, Scope};
+    fn closing_keeps_a_running_optimize_and_asks_for_a_ready_one(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Changes, Confirmations, Decision, Job, JobKind, Scope};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-close", cx);
         let candidate = test_candidate(dir.join("candidate.pdf"), Choice::Preset(0), 1);
         let kept = Arc::downgrade(&candidate);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let close = |viewer: &mut Viewer, window: &mut Window, cx: &mut Context<Viewer>| {
-                    viewer.may_close(Scope::Window, false, &Confirmations::default(), window, cx)
+                let close = |viewer: &mut Viewer,
+                             answers: &Confirmations,
+                             window: &mut Window,
+                             cx: &mut Context<Viewer>| {
+                    viewer.may_close(Scope::Window, false, answers, window, cx)
                 };
                 viewer.optimize_open(window, cx);
                 let stop = Stop::default();
+                let run = stop.run();
                 viewer.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
-                assert_eq!(close(viewer, window, cx), Decision::Blocked);
+                assert_eq!(
+                    close(viewer, &Confirmations::default(), window, cx),
+                    Decision::Blocked
+                );
                 assert_eq!(viewer.dialog_kind(), Some("optimize"));
                 assert!(!stop.stopped());
 
                 viewer.optimize_dialog().unwrap().1.state =
-                    State::Ready(candidate, viewer.pdf_revision(cx).unwrap());
+                    State::Ready(candidate, viewer.pdf_revision(cx).unwrap(), run);
                 let shared = viewer.shared().unwrap().clone();
                 shared.update(cx, |shared, _| shared.saving = true);
-                assert_eq!(close(viewer, window, cx), Decision::Blocked);
+                assert_eq!(
+                    close(viewer, &Confirmations::default(), window, cx),
+                    Decision::Blocked
+                );
                 assert_eq!(viewer.dialog_kind(), Some("optimize"));
 
                 shared.update(cx, |shared, _| shared.saving = false);
-                assert_eq!(close(viewer, window, cx), Decision::Ready);
+                assert_eq!(
+                    close(viewer, &Confirmations::default(), window, cx),
+                    Decision::Prompted
+                );
+                assert_eq!(viewer.dialog_kind(), Some("confirm-close"));
+                assert!(kept.upgrade().is_some(), "unconfirmed close keeps the copy");
+                viewer.dismiss(window, cx);
                 assert_eq!(viewer.dialog_kind(), None);
+                assert!(kept.upgrade().is_some(), "Cancel leaves the copy parked");
+
+                let mut answers = Confirmations::default();
+                answers.record(&Changes {
+                    optimize: Some(Job {
+                        document: 0,
+                        kind: JobKind::Optimize,
+                        run,
+                    }),
+                    ..Default::default()
+                });
+                assert_eq!(close(viewer, &answers, window, cx), Decision::Ready);
+                viewer.close_optimize();
                 assert!(kept.upgrade().is_none(), "its scratch file goes with it");
             });
         });
@@ -4175,8 +4238,11 @@ mod tests {
                         ..Inspection::default()
                     }),
                 );
-                dialog.state =
-                    State::Ready(test_candidate(copy.clone(), Choice::Preset(2), 3), revision);
+                dialog.state = State::Ready(
+                    test_candidate(copy.clone(), Choice::Preset(2), 3),
+                    revision,
+                    1,
+                );
                 // Writing over `source` fails with a "destination" error in `optimize::save_copy`.
                 viewer.optimize_write(source.clone(), SystemTime::now(), source.clone(), cx);
             });
@@ -4240,6 +4306,7 @@ mod tests {
                 dialog.state = State::Ready(
                     test_candidate(candidate.clone(), Choice::Preset(2), 3),
                     revision,
+                    1,
                 );
             });
         });
@@ -4462,12 +4529,14 @@ mod tests {
                 dialog.state = State::Ready(
                     test_candidate(dir.join("missing-a.pdf"), Choice::Preset(1), 1),
                     revision,
+                    1,
                 );
                 viewer.optimize_toggle_preview(true, cx);
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 dialog.state = State::Ready(
                     test_candidate(dir.join("missing-b.pdf"), Choice::Preset(2), 1),
                     revision,
+                    2,
                 );
                 dialog.preview = Some(Preview::new(vec![1]));
             });
@@ -4502,13 +4571,16 @@ mod tests {
                     }),
                 );
                 dialog.preset = 2;
-                dialog.state =
-                    State::Ready(test_candidate(copy.clone(), Choice::Preset(2), 3), revision);
+                dialog.state = State::Ready(
+                    test_candidate(copy.clone(), Choice::Preset(2), 3),
+                    revision,
+                    1,
+                );
                 // Activating the already-active preset must be a complete no-op.
                 viewer.optimize_compare_preset(2, window, cx);
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 assert!(
-                    matches!(&dialog.state, State::Ready(c, _) if c.choice == Choice::Preset(2)),
+                    matches!(&dialog.state, State::Ready(c, _, _) if c.choice == Choice::Preset(2)),
                     "active Compare preset must not restart optimization"
                 );
             });
@@ -4631,8 +4703,11 @@ mod tests {
                     ..Inspection::default()
                 }),
             );
-            dialog.state =
-                State::Ready(test_candidate(copy.clone(), Choice::Preset(2), 4), revision);
+            dialog.state = State::Ready(
+                test_candidate(copy.clone(), Choice::Preset(2), 4),
+                revision,
+                1,
+            );
             dialog.preview = None;
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -4790,7 +4865,7 @@ mod tests {
             let (_, dialog) = viewer.optimize_dialog().unwrap();
             assert!(!dialog.is_saving);
             assert_eq!(dialog.save_error, None);
-            assert!(matches!(dialog.state, State::Ready(_, _)));
+            assert!(matches!(dialog.state, State::Ready(_, _, _)));
             assert!(!dest.exists());
 
             // Portal error surfaces save_error and writes nothing.
@@ -4805,7 +4880,7 @@ mod tests {
             let (_, dialog) = viewer.optimize_dialog().unwrap();
             assert!(!dialog.is_saving);
             assert_eq!(dialog.save_error.as_deref(), Some(expected_err.as_str()));
-            assert!(matches!(dialog.state, State::Ready(_, _)));
+            assert!(matches!(dialog.state, State::Ready(_, _, _)));
             assert!(!dest.exists());
 
             // Dropped sender surfaces the same error and writes nothing.
@@ -4824,7 +4899,7 @@ mod tests {
             let (_, dialog) = viewer.optimize_dialog().unwrap();
             assert!(!dialog.is_saving);
             assert_eq!(dialog.save_error.as_deref(), Some(expected_err.as_str()));
-            assert!(matches!(dialog.state, State::Ready(_, _)));
+            assert!(matches!(dialog.state, State::Ready(_, _, _)));
             assert!(!dest.exists());
 
             // Stale target control: a generation change refuses writing.
@@ -4850,7 +4925,7 @@ mod tests {
 
             // Valid chosen path at the current revision writes the optimized copy.
             let candidate = test_candidate(candidate_path.clone(), Choice::Preset(2), 3);
-            viewer.optimize_dialog().unwrap().1.state = State::Ready(candidate, next_revision);
+            viewer.optimize_dialog().unwrap().1.state = State::Ready(candidate, next_revision, 1);
             viewer.optimize_dialog().unwrap().1.is_saving = true;
             viewer.controls.set_picker(true);
             viewer.finish_optimize_save_pick::<&str>(
@@ -5000,8 +5075,11 @@ mod tests {
                         ..Inspection::default()
                     }),
                 );
-                dialog.state =
-                    State::Ready(test_candidate(copy.clone(), Choice::Preset(2), 3), revision);
+                dialog.state = State::Ready(
+                    test_candidate(copy.clone(), Choice::Preset(2), 3),
+                    revision,
+                    1,
+                );
                 viewer.optimize_toggle_preview(true, cx);
                 let img = image_of(image::RgbaImage::from_pixel(
                     4,

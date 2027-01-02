@@ -234,6 +234,8 @@ export interface IWorkspaceSaveDependencies {
         flushSettings: () => Promise<boolean>;
     };
     hasPendingUnsavedChanges?: ComputedRef<boolean>;
+    /** Open drafts that PDF Save cannot write (such as unapplied Text Review edits). */
+    hasUnappliedEdits?: Readonly<Ref<boolean>>;
     optimizePdfOnSaveAs?: Ref<boolean>;
     annotations: {
         dirty: Ref<boolean>;

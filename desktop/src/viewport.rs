@@ -46,7 +46,9 @@ mod search_all;
 mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
-pub(crate) use controls::{AboutFrom, AgentSaveAnswer, ChoiceRow, RestartState};
+pub(crate) use controls::{
+    AboutFrom, AgentSaveAnswer, ChoiceRow, Numbering, RestartState, ViewSlot,
+};
 pub(crate) use export::losses_in_files;
 pub(crate) use reader::Readers;
 mod tab;
@@ -117,6 +119,12 @@ fn wheel_zoom_grace(delta: gpui::ScrollDelta) -> Duration {
 }
 
 const LINE: f32 = 20.0;
+
+/// Chromium's step of one screen: it keeps the last lines in sight.
+fn screen_step(length: f64) -> f64 {
+    (length * 0.875).max(length - 40.0)
+}
+
 /// A zoom-to-area drag smaller than this in either direction is a click.
 const AREA_MIN: f64 = 4.0;
 const ARROW_STEP: f64 = 40.0;
@@ -3358,10 +3366,14 @@ impl Viewer {
 
     fn jump(&mut self, page: usize) {
         self.note_motion("jump");
+        let before = self.page;
         self.clear_quiet();
         self.wheel.fence(&mut self.scroll);
         self.scroll_dir.1 = if page == self.pages().len() { -1 } else { 0 };
         self.position_page(page);
+        if self.page != before {
+            self.quiet.turn();
+        }
     }
 
     /// Shared placement for commands, layout and paged wheel turns. Only
@@ -3592,6 +3604,7 @@ impl Viewer {
         if let Some(page) = if forward { next } else { previous } {
             self.entry.clear();
             self.position_page(page);
+            self.quiet.turn();
         }
     }
 
@@ -3735,8 +3748,7 @@ impl Viewer {
             }
             return;
         }
-        // Chromium's step for the same key.
-        let screen = (height * 0.875).max(height - 40.0);
+        let screen = screen_step(height);
         self.scroll_by(0.0, if forward { screen } else { -screen });
         self.quiet.scrolled = false;
     }
@@ -3867,6 +3879,12 @@ impl Viewer {
                     (-dy, 0.0)
                 } else {
                     (-dx, -dy)
+                };
+                // The system measures the screen of such a notch by the whole window.
+                let (dx, dy) = match wheel::screen_notches(event.delta) {
+                    Some(screens) if dy == 0.0 => (-screens * screen_step(self.viewport.0), 0.0),
+                    Some(screens) => (0.0, -screens * screen_step(self.viewport.1)),
+                    None => (dx, dy),
                 };
                 let notches = wheel::notches(event.delta);
                 self.note_motion(if notches.is_some() {
@@ -6954,6 +6972,7 @@ impl Render for Viewer {
                             entity.update(cx, |viewer, cx| {
                                 viewer.page_hitbox = Some(page);
                                 viewer.scroll_selection(bounds, window);
+                                viewer.quiet.fullscreen = crate::shell::fullscreen(window);
                                 let mut frame = viewer.prepare(
                                     bounds,
                                     scale_factor,

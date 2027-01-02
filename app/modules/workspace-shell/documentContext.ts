@@ -1,4 +1,5 @@
 import { useTextReview } from '@app/modules/workspace-shell/composables/useTextReview';
+import type { IPageIdentityDelta } from '@contracts/electronApiPageOps';
 import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import type { InjectionKey } from 'vue';
 import { createWorkspaceDocumentRecovery } from '@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery';
@@ -97,10 +98,21 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
     // Save and annotation failures reach the user through this surface; an
     // open's failure is told by the tab's document session.
     const failure = useWorkspaceFailureSurface();
+    const textReview = useTextReview(computed(() => controller.snapshot.value.identity.documentInstanceId));
+    const mapPageIdentity = (delta: IPageIdentityDelta, checkpoint?: string) => {
+        views.mapPageIdentity(delta);
+        textReview.mapPageIdentity(delta, checkpoint);
+    };
     const file = useWorkspaceFileLifecycleController({
         documentAnnotations: () => pdfDocumentAnnotations,
-        mapPageIdentity: views.mapPageIdentity,
-        prepareHistoryRevisionSwap: (revision, delta) => prepareDocumentViewsForHistorySwap(views, totalPages.value, revision, delta),
+        mapPageIdentity,
+        prepareHistoryRevisionSwap: (revision, delta, checkpoint) =>
+            prepareDocumentViewsForHistorySwap(
+                { viewPorts: views.viewPorts, mapPageIdentity: (nextDelta) => mapPageIdentity(nextDelta, checkpoint) },
+                totalPages.value,
+                revision,
+                delta,
+            ),
         createViewerLifecycleHooks: () => [createReadingViewLifecycleHooks(controller)],
         // The opens the document starts itself (a converted DjVu, a moved
         // tab's restore) are of documents with one view at most.
@@ -225,7 +237,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         metadata,
         reportFailure: reportRecoveryFailure,
     });
-    const hasPendingUnsavedChanges = computed(
+    const hasSaveableUnsavedChanges = computed(
         () =>
             pdfViewerRef.value?.hasCanonicalAnnotationChanges?.() === true ||
             annotations.annotationNoteWindows.value.some((note) => note.dirty) ||
@@ -236,6 +248,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             metadata.bookmarkState.bookmarksDirty.value ||
             metadata.openingPageState.openingPageDirty.value,
     );
+    const hasPendingUnsavedChanges = computed(() => hasSaveableUnsavedChanges.value || textReview.hasDirtyDrafts.value);
 
     // Close and window close end the document's jobs so no reader holds their decision (#1598),
     // while Save republishes a released revision inside its own document operation lease turn.
@@ -280,7 +293,8 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 },
                 flushSettings: saveSettings,
             },
-            hasPendingUnsavedChanges,
+            hasPendingUnsavedChanges: hasSaveableUnsavedChanges,
+            hasUnappliedEdits: textReview.hasDirtyDrafts,
             optimizePdfOnSaveAs: computed(() => appSettings.value.optimizePdfOnSaveAs),
             annotations: {
                 dirty: annotations.annotationDirty,
@@ -407,7 +421,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         },
     });
     const printableSource = createPrintableSourceDataResolver({
-        hasPendingUnsavedChanges,
+        hasPendingUnsavedChanges: hasSaveableUnsavedChanges,
         pdfViewerRef,
         save: saveService,
         workingCopyPath: file.workingCopyPath,
@@ -444,6 +458,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         canSave: computed(() => !isMoving.value && saveService.canSave.value),
         isSaving,
         isSavingAs,
+        hasSaveableUnsavedChanges,
         hasPendingUnsavedChanges,
         // An agent's Save learns the revision it committed, not whichever is current afterwards.
         handleSave: driver.handleSave,
@@ -451,7 +466,6 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         optimizeDialog: useDocumentWorkspaceOptimizeDialog(saveService, controller.readMutationFrontier),
     };
 
-    const textReview = useTextReview(file.workingCopyPath);
     const docx = useDocxExport();
     let docxExportCancellationVersion = 0;
     function cancelDocxExport() {
@@ -485,7 +499,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             multiPageTiffTarget: computed(() => driver.activeDocumentDriver.value?.operations.export.multiPageTiffTarget ?? null),
         },
         totalPages,
-        hasUnsavedChanges: hasPendingUnsavedChanges,
+        hasUnsavedChanges: hasSaveableUnsavedChanges,
         ensureWorkingCopyFreshForRead: saveService.saveForExternalRead,
         runWithDocumentOperationLease: runExclusive,
     });
@@ -557,7 +571,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         workingCopyPath: file.workingCopyPath,
         printPath: computed(() => driver.activeDocumentDriver.value?.operations.print.path ?? null),
         fileName: file.fileName,
-        hasPendingUnsavedChanges,
+        hasPendingUnsavedChanges: hasSaveableUnsavedChanges,
         hasPendingPrintSerializationChanges: annotations.hasUnsavedAnnotationChanges,
         ensurePrintReady: async () => !annotations.hasOpenAnnotationNotes.value || annotations.persistAllAnnotationNotes(),
         ...printableSource,
@@ -688,6 +702,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 textBoxDrafts: [...pdfDocumentAnnotations.textBoxDrafts],
                 noteDrafts: annotations.getAnnotationNoteDraftsChangeSignature(),
                 metadata: metadata.captureRecovery(),
+                textReviewDirty: textReview.hasDirtyDrafts.value,
             }),
         isDirty: () => hasPendingUnsavedChanges.value,
         edit: () => editState.value,

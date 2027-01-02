@@ -103,11 +103,9 @@ impl Viewer {
             ),
             (Fill, "scan-fix-erase", "scanCleanup.pages.repair.erase"),
         ] {
-            if mode.zone().is_some() && options.preserve_original_quality {
-                continue;
-            }
-            let disabled =
-                held || (mode == Crop && !options.crop && !options.preserve_original_quality);
+            let disabled = held
+                || (mode.zone().is_some() && options.preserve_original_quality)
+                || (mode == Crop && !options.crop && !options.preserve_original_quality);
             row = row.child(
                 button(id, key, tool == mode, disabled).when(!disabled, |el| {
                     el.on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
@@ -116,7 +114,8 @@ impl Viewer {
                     }))
                 }),
             );
-            if mode == Fold && tool == Fold {
+            if mode == Fold {
+                let disabled = held || tool != Fold;
                 let spread = self
                     .scan_cutter_x(
                         options.layout_mode,
@@ -137,30 +136,38 @@ impl Viewer {
                         "scanCleanup.pages.repair.spread",
                     ),
                 ] {
-                    row = row.child(
-                        button(id, key, spread == (layout == PageLayout::Spread), held).when(
-                            !held,
-                            |el| {
-                                el.on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                                    v.scan_edit_page(|p| p.choose_layout(layout), cx)
-                                }))
-                            },
-                        ),
-                    );
+                    row =
+                        row.child(
+                            button(id, key, spread == (layout == PageLayout::Spread), disabled)
+                                .when(!disabled, |el| {
+                                    el.on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                                        v.scan_edit_page(|p| p.choose_layout(layout), cx)
+                                    }))
+                                }),
+                        );
                 }
             }
         }
-        if self.scan_selected_zone(cx).is_some() {
-            row = row.child(
-                button("scan-fix-delete", "scanCleanup.zones.delete", false, held).when(
-                    !held,
-                    |el| {
-                        el.on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.scan_delete_zone(cx)))
-                    },
-                ),
-            );
-        }
+        let delete = !held && self.scan_selected_zone(cx).is_some();
+        row = row.child(
+            button(
+                "scan-fix-delete",
+                "scanCleanup.zones.delete",
+                false,
+                !delete,
+            )
+            .when(delete, |el| {
+                el.on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.scan_delete_zone(cx)))
+            }),
+        );
         let undo = !held && self.scan_history_available(cx).0;
+        let (mut face, mut other) = (
+            "scanCleanup.pages.repair.result",
+            "scanCleanup.preview.original",
+        );
+        if self.scan.preview_view_mode == PreviewViewMode::Cleaned {
+            std::mem::swap(&mut face, &mut other);
+        }
         row.child(
             button(
                 "scan-fix-rotate",
@@ -205,28 +212,33 @@ impl Viewer {
                 cx.notify();
             })),
         )
-        .when(!options.preserve_original_quality, |el| {
-            el.child(
-                button(
-                    "scan-fix-result",
-                    if self.scan.preview_view_mode == PreviewViewMode::Cleaned {
-                        "scanCleanup.preview.original"
-                    } else {
-                        "scanCleanup.pages.repair.result"
-                    },
-                    false,
-                    false,
-                )
-                .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+        .child(
+            button(
+                "scan-fix-result",
+                face,
+                false,
+                options.preserve_original_quality,
+            )
+            // As wide as either name, so that changing it moves no other button.
+            .flex_col()
+            .justify_center()
+            .child(
+                div()
+                    .h_0()
+                    .invisible()
+                    .child(SharedString::from(strings.text(other).to_owned())),
+            )
+            .when(!options.preserve_original_quality, |el| {
+                el.on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
                     let mode = if v.scan.preview_view_mode == PreviewViewMode::Cleaned {
                         PreviewViewMode::Original
                     } else {
                         PreviewViewMode::Cleaned
                     };
                     v.scan_set_preview_view_mode(mode, cx);
-                })),
-            )
-        })
+                }))
+            }),
+        )
         .child(
             button("scan-fix-undo", "toolbar.undo", false, !undo).when(undo, |el| {
                 el.on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.scan_step(false, cx)))

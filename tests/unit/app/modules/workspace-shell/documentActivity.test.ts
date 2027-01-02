@@ -210,10 +210,16 @@ describe('the document activity projection', () => {
 
         activity!.cancel!();
         expect(pageOperation.cancel).toHaveBeenCalledOnce();
-        // Canceling cannot be asked twice; the row says what is happening instead.
+        // Canceling cannot be asked twice; Cancel stays disabled in place while the row says what is happening.
         pageOperation.cancelState.value = 'canceling';
         expect(context.documentActivity.value[0]!.cancel).toBeUndefined();
+        expect(context.documentActivity.value[0]!.cancelDisabled).toBe(true);
         expect(context.documentActivity.value[0]!.detail).toBe('pageOps.canceling');
+
+        pageOperation.cancelState.value = 'finishing';
+        expect(context.documentActivity.value[0]!.cancel).toBeUndefined();
+        expect(context.documentActivity.value[0]!.cancelDisabled).toBe(true);
+        expect(context.documentActivity.value[0]!.detail).toBe('pageOps.finishing');
 
         pageOperation.inProgress.value = false;
         expect(context.documentActivity.value).toEqual([]);
@@ -245,7 +251,7 @@ describe('the document activity projection', () => {
         expect(toastAdd).toHaveBeenCalledOnce();
     });
 
-    it('describes a raster export saving first without Cancel, then rendering with Cancel', () => {
+    it('describes a raster export saving first with disabled Cancel, then rendering with Cancel', () => {
         runningExport.value = { kind: 'images', pageCount: 4, phase: 'saving' };
         expect(context.documentActivity.value).toEqual([
             {
@@ -254,6 +260,7 @@ describe('the document activity projection', () => {
                 label: 'export.statusImages',
                 detail: 'export.savingBeforeExport',
                 percent: null,
+                cancelDisabled: true,
                 surface: 'chip',
             },
         ]);
@@ -276,16 +283,17 @@ describe('the document activity projection', () => {
             percent: 9.6,
         });
 
-        // Cancel is told once; the row stays, without Cancel, until the export settles.
+        // Cancel is told once; the row keeps Cancel disabled in place until the export settles.
         context.documentActivity.value[0]!.cancel!();
         expect(runningExport.value).toMatchObject({ phase: 'rendering', canceling: true });
-        expect(context.documentActivity.value[0]).toMatchObject({ detail: 'pageOps.canceling' });
+        expect(context.documentActivity.value[0]).toMatchObject({ detail: 'pageOps.canceling', cancelDisabled: true });
         expect(context.documentActivity.value[0]!.cancel).toBeUndefined();
 
         runningExport.value = { kind: 'multipage-tiff', pageCount: 4, phase: 'committing', progressPercent: 100 };
         expect(context.documentActivity.value[0]).toMatchObject({
             label: 'export.statusTiff',
             detail: 'export.pageCount:{"count":4} · activity.percent:{"percent":100}',
+            cancelDisabled: true,
         });
         expect(context.documentActivity.value[0]!.cancel).toBeUndefined();
     });
@@ -453,6 +461,7 @@ describe('the Optimize activity', () => {
         const cancelling = describeOptimizeActivity(owner, t)!;
         expect(cancelling.detail).toBe('optimizePdf.cancelling');
         expect(cancelling.cancel).toBeUndefined();
+        expect(cancelling.cancelDisabled).toBe(true);
     });
 
     it('projects a ready copy with Details only (chip suppresses while the dialog is presented)', () => {
@@ -518,6 +527,7 @@ describe('describeBlockingActivity and hasBlockingCloseActivity', () => {
         expect(cancel).toHaveBeenCalledOnce();
         const handoff = describeSharePdfActivity(true, undefined, t)!;
         expect(handoff).not.toHaveProperty('cancel');
+        expect(handoff.cancelDisabled).toBe(true);
         expect(createBlockingCloseToastOptions(handoff, t)).not.toHaveProperty('actions');
         expect(describeSharePdfActivity(false, cancel, t)).toBeNull();
     });

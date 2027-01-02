@@ -336,18 +336,82 @@ class EngineJobsTest {
         codes.forEach { assertEquals(it, store.resolve(it).readText()) }
     }
 
+    @Test fun ocrReportsCorruptModelWithoutInvokingRuntimeAndPreservesPause() {
+        var executed = false
+        val ocr = object : IEngineRuntime {
+            override fun cancel(attempt: Long) = Unit
+            override fun setConcurrency(limit: Int) = Unit
+            override fun execute(attempt: Long, request: JSONObject, progress: (Int, Int) -> Unit): JSONObject {
+                executed = true
+                return JSONObject("""{"type":"result","result":{"output":null,"report":{"recognizedPages":0}}}""")
+            }
+        }
+        val jobs = EngineJobs(root, ocr, availableMemoryBytes) { code ->
+            throw IllegalArgumentException("corrupt $code")
+        }
+        val staging = tmp.root.resolve("staging/$id")
+        staging.mkdirs()
+        staging.resolve("input-0").writeText("pdf-bytes")
+        staging.resolve("job.json").writeText("""{"kind":"ocr","options":{"models":["eng"]},"count":1}""")
+        jobs.submit(id)
+        jobs.execute(id) { _, _ -> fail() }
+
+        assertFalse(executed)
+        val failed = JSONObject(jobs.status())
+        assertEquals("failed", failed.getString("phase"))
+        assertEquals("model-corrupt", failed.getString("code"))
+        assertEquals("eng", failed.getString("message"))
+        assertTrue(dir.resolve("input-0").isFile)
+        jobs.acknowledge(id)
+        assertFalse(dir.exists())
+
+        val pausedId = UUID.randomUUID().toString()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pausedJobs = EngineJobs(root, ocr, availableMemoryBytes) { code ->
+            entered.countDown()
+            assertTrue(release.await(5, TimeUnit.SECONDS))
+            throw IllegalArgumentException("corrupt $code")
+        }
+        val pausedStaging = tmp.root.resolve("staging/$pausedId").apply { mkdirs() }
+        pausedStaging.resolve("input-0").writeText("pdf-bytes")
+        pausedStaging.resolve("job.json").writeText("""{"kind":"ocr","options":{"models":["eng"]},"count":1}""")
+        pausedJobs.submit(pausedId)
+
+        val worker = Thread { pausedJobs.execute(pausedId) { _, _ -> fail() } }
+        worker.start()
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        assertTrue(pausedJobs.pause(pausedId, "saver"))
+        release.countDown()
+        worker.join(5_000)
+        assertFalse(worker.isAlive)
+        assertFalse(executed)
+
+        val paused = JSONObject(pausedJobs.status())
+        assertEquals("paused", paused.getString("phase"))
+        assertEquals("saver", paused.getString("reason"))
+        assertFalse(paused.has("code"))
+        assertTrue(pausedJobs.cancel(pausedId))
+    }
+
     @Test fun modelImportChecksBytesAndDigestBeforePublicationAndOnReuse() {
         val pins = JSONObject().put("eng", JSONObject().put("size", 3).put("sha256",
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
         val store = ModelStore(tmp.root, pins)
+        assertNull(store.installed("eng"))
         store.install("eng", "abc".byteInputStream())
         for (invalid in listOf("xyz", "ab", "abc!")) {
             assertThrows(IllegalArgumentException::class.java) { store.install("eng", invalid.byteInputStream()) }
         }
+        assertEquals(store.verified("eng"), store.installed("eng"))
         assertEquals("abc", store.verified("eng").readText())
+        assertThrows(IllegalArgumentException::class.java) { store.installed("../eng") }
         assertThrows(IllegalArgumentException::class.java) { store.verified("../eng") }
         store.verified("eng").writeText("xyz")
+        assertNotNull(store.installed("eng"))
         assertThrows(IllegalArgumentException::class.java) { store.verified("eng") }
+        store.installed("eng")!!.writeText("ab")
+        assertNull(store.installed("eng"))
     }
 
     @Test fun pauseDuringOcrModelVerificationSkipsRuntimeAndAllowsFreshResume() {

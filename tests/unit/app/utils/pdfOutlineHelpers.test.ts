@@ -23,20 +23,22 @@ function createPdfPageStub(view: TPdfPageView = [0, 0, 612, 792], rotation = 0):
     return cast<IPdfPage>({
         view,
         rotate: rotation,
-        getViewport: vi.fn(() => {
+        getViewport: vi.fn((options?: { scale: number; rotation?: number }) => {
+            const effectiveRotation = (((options?.rotation ?? rotation) % 360) + 360) % 360;
             const [left, bottom, right, top] = view;
             const width = right - left;
             const height = top - bottom;
             const transform =
-                rotation === 90
+                effectiveRotation === 90
                     ? [0, 1, 1, 0, -bottom, -left]
-                    : rotation === 180
+                    : effectiveRotation === 180
                       ? [-1, 0, 0, 1, right, -bottom]
-                      : rotation === 270
+                      : effectiveRotation === 270
                         ? [0, -1, -1, 0, top, right]
                         : [1, 0, 0, -1, -left, top];
             return {
-                height: rotation % 180 === 0 ? height : width,
+                width: effectiveRotation % 180 === 0 ? width : height,
+                height: effectiveRotation % 180 === 0 ? height : width,
                 transform,
                 convertToViewportPoint: (x: number, y: number) => [
                     transform[0]! * x + transform[2]! * y + transform[4]!,
@@ -203,6 +205,39 @@ describe('pdfOutlineHelpers', () => {
         const pdfDoc = createPdfDocumentStub({ getPage: async () => createPdfPageStub([60, 80, 460, 320], rotation) });
         const target = await resolveBookmarkDestinationTarget(pdfDoc, [0, { name: 'XYZ' }, 160, 260, null]);
         expect(target?.pageYRatio).toBeCloseTo(expected!);
+    });
+
+    it.each([
+        [0, 0.25, 0.25],
+        [90, 0.75, 0.25],
+        [180, 0.75, 0.75],
+        [270, 0.25, 0.75],
+    ] as const)(
+        'maps an /XYZ destination through view rotation %s degrees on a cropped page',
+        async (viewRotation, expectedX, expectedY) => {
+            const pdfDoc = createPdfDocumentStub({ getPage: async () => createPdfPageStub([60, 80, 460, 320], 0) });
+            const target = await resolveBookmarkDestinationTarget(pdfDoc, [0, { name: 'XYZ' }, 160, 260, null], undefined, viewRotation);
+            expect(target?.pageXRatio).toBeCloseTo(expectedX);
+            expect(target?.pageYRatio).toBeCloseTo(expectedY);
+        },
+    );
+
+    it('maps /FitH, /FitV, and /FitR destinations through combined page and view rotation', async () => {
+        const pdfDoc = createPdfDocumentStub({ getPage: async () => createPdfPageStub([0, 0, 400, 200], 90) });
+        // Page rotation 90 + view rotation 90 = 180 degrees.
+        const fitH = await resolveBookmarkDestinationTarget(pdfDoc, [0, { name: 'FitH' }, 150], undefined, 90);
+        expect(fitH).toEqual({ page: 1, pageYRatio: 0.75 });
+
+        const pdfDocUpright = createPdfDocumentStub({ getPage: async () => createPdfPageStub([0, 0, 400, 200], 0) });
+        // /FitV left=100 becomes vertical 0.25 at view rotation 90 degrees.
+        const fitV = await resolveBookmarkDestinationTarget(pdfDocUpright, [0, { name: 'FitV' }, 100], undefined, 90);
+        expect(fitV).toEqual({ page: 1, pageYRatio: 0.25 });
+
+        // /FitR centers horizontally and aligns the upper edge vertically after rotation.
+        const fitR = await resolveBookmarkDestinationTarget(pdfDocUpright, [0, { name: 'FitR' }, 100, 40, 300, 160], undefined, 90);
+        expect(fitR?.pageXRatio).toBeCloseTo(0.5);
+        expect(fitR?.pageYRatio).toBeCloseTo(0.25);
+        expect(fitR?.centerX).toBe(true);
     });
 
     it('resolves the vertical anchor of a lazily loaded bookmark with its page', async () => {

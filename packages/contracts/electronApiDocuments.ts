@@ -1,4 +1,5 @@
 import type { IPdfNativeTextBoxSourceDescriptor } from '@contracts/nativePdfTextBoxAppearance';
+import type { TPageOpsLossKey } from '@contracts/electronApiPageOps';
 import type { TPageIndex } from '@contracts/pageNumbers';
 
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
@@ -209,6 +210,7 @@ export interface IDocumentsBatchProgress {
 
 export interface ICreateCombinedPdfFromFilesOptions {
     onProgress?: (progress: IDocumentsBatchProgress) => void;
+    onLosses?: (losses: readonly TPageOpsLossKey[]) => void;
     signal?: AbortSignal;
     matchImagePageWidths?: boolean;
 }
