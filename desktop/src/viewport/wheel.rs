@@ -70,12 +70,6 @@ pub(super) fn pixel_delta(delta: ScrollDelta) -> Point<Pixels> {
     delta.pixel_delta(px(line))
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Motion {
-    pub moving: bool,
-    pub coasting: bool,
-}
-
 /// The scroll under way, in whichever window and element it began.
 #[derive(Clone, Copy, Default)]
 struct Gesture {
@@ -304,7 +298,6 @@ impl Glide {
 #[derive(Default)]
 pub(super) struct Stream {
     pub(super) glide: Glide,
-    last: Option<Instant>,
     gesture: u64,
     zoom: Option<Instant>,
     /// Whether the gesture under way has turned a page, and the travel since.
@@ -323,7 +316,6 @@ impl Stream {
     /// A landing ends the scroll that moves this view, not one elsewhere.
     pub(super) fn fence(&mut self, scroll: &mut Scroll) {
         self.glide.settle(scroll);
-        self.last = None;
         self.notch = 0.;
         if self.holds() {
             SCROLL_ENDED.set(true);
@@ -334,17 +326,15 @@ impl Stream {
         self.gesture > 0 && self.gesture == GESTURE.get().id
     }
 
-    pub(super) fn motion(&self, now: Instant) -> Motion {
-        let live = !SCROLL_ENDED.get() || self.zoom == self.last;
-        let moving = live && self.last.is_some_and(|t| now.duration_since(t) < QUIET);
-        Motion {
-            moving,
-            coasting: moving && GESTURE.get().coasting,
-        }
+    pub(super) fn zooming(&self, now: Instant) -> bool {
+        self.zoom.is_some_and(|t| now.duration_since(t) < QUIET)
+    }
+
+    pub(super) fn coasting(&self) -> bool {
+        self.holds() && !SCROLL_ENDED.get() && GESTURE.get().coasting
     }
 
     pub(super) fn zoom(&mut self, now: Instant) {
-        self.last = Some(now);
         self.zoom = Some(now);
         self.turned = false;
     }
@@ -353,7 +343,6 @@ impl Stream {
     pub(super) fn observe(&mut self, delta: (f64, f64), zoom: bool, now: Instant) -> bool {
         let gesture = GESTURE.get();
         if delta == (0., 0.) {
-            self.last = self.last.and(gesture.last);
             return false;
         }
         let (new, momentum) = (!self.holds(), gesture.coasting);
@@ -379,7 +368,6 @@ impl Stream {
             self.speed = Some(speed);
             self.slowed |= speed < FAST_MOMENTUM;
         }
-        self.last = Some(now);
         if zoom {
             self.zoom(now);
         } else if new && gesture.contact {
@@ -946,14 +934,12 @@ mod tests {
         assert!(!scroll(&mut stream, Ended, 0., 420));
         assert!(scroll(&mut stream, Started, 12., 425));
         assert!(!scroll(&mut stream, Ended, 0., 450));
-        assert!(!stream.motion(start + Duration::from_millis(451)).moving);
         assert!(scroll(&mut stream, Moved, 15., 480));
         stream.fence(&mut Scroll::default());
         assert!(!scroll(&mut stream, Moved, 8., 500));
         assert!(scroll(&mut stream, Moved, -3., 510));
         stream.fence(&mut Scroll::default());
         assert!(scroll(&mut stream, Moved, -3., 720));
-        assert!(!stream.motion(start + Duration::from_millis(921)).moving);
     }
 
     #[test]
@@ -961,7 +947,7 @@ mod tests {
         let now = Instant::now();
         let mut stream = Stream::default();
         stream.zoom(now);
-        assert!(stream.motion(now).moving);
+        assert!(stream.zooming(now));
         assert!(!stream.hear(
             TouchPhase::Moved,
             true,
@@ -994,12 +980,12 @@ mod tests {
         assert!(deliver(&mut stream, 0, Phase::Began, Phase::None, 18.));
         assert!(!deliver(&mut stream, 10, Phase::Ended, Phase::None, 0.));
         assert!(deliver(&mut stream, 20, Phase::None, Phase::Began, 15.));
-        assert!(stream.motion(start + Duration::from_millis(21)).coasting);
+        assert!(stream.coasting());
         stream.fence(&mut Scroll::default());
         assert!(!deliver(&mut stream, 350, Phase::None, Phase::Changed, 13.));
         assert!(!deliver(&mut stream, 370, Phase::None, Phase::Ended, 0.));
         assert!(deliver(&mut stream, 380, Phase::Began, Phase::None, 20.));
-        assert!(!stream.motion(start + Duration::from_millis(381)).coasting);
+        assert!(!stream.coasting());
     }
 
     /// What AppKit sends, as `MacPlatform::scroll_phase` hands it on, and a wheel without phases.
