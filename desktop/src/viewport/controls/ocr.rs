@@ -2418,8 +2418,8 @@ impl Viewer {
                     && !doc.saving
                     && (*outcome != Outcome::Cancelled || session.saved) =>
             {
-                let (mut title, warn, mut lines) =
-                    session::outcome(outcome, strings, doc.unsaved() && !session.saved);
+                let unsaved = doc.unsaved();
+                let (mut title, warn, mut lines) = session::outcome(outcome, strings, unsaved);
                 let [missing, doubtful] = outcome.pages_to_review();
                 let has_links = !missing.is_empty() || !doubtful.is_empty();
                 let doubtful: Vec<_> = doubtful.into_iter().collect();
@@ -2433,7 +2433,7 @@ impl Viewer {
                         ),
                     );
                 }
-                if session.saved {
+                if session.saved && !unsaved {
                     if matches!(outcome, Outcome::Applied { .. }) {
                         if let Some(first) = lines.first_mut() {
                             first.push_str(&format!(" · {title}"));
@@ -2475,7 +2475,7 @@ impl Viewer {
                         item
                     }
                 };
-                if doc.unsaved() {
+                if unsaved {
                     toast = toast.action(ToastAction::new(
                         "ocr-save",
                         text(cx, "toolbar.save"),

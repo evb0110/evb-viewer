@@ -1118,7 +1118,9 @@ mod tests {
             })
         };
         assert!(recognize(1, cx), "page 2 is left");
+        assert!(cx.update(|cx| document.read(cx).ocr.unseen));
         assert!(step(Direction::Undo, cx));
+        assert!(!cx.update(|cx| document.read(cx).ocr.unseen));
         assert!(recognize(2, cx), "the Undo took the text of page 1 away");
         assert!(!recognize(1, cx), "both pages have text");
         assert!(step(Direction::Undo, cx), "page 1 has none again");

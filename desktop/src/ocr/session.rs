@@ -131,6 +131,8 @@ pub struct Session {
     pub stopping: bool,
     /// The run's outcome has not been shown in a dialog yet.
     pub unseen: bool,
+    /// Returning to the bytes before OCR retires its completion notice.
+    before_ocr: Option<u64>,
     pub saved: bool,
     /// Bumped when a run ends, so dialogs read model states again.
     pub generation: u64,
@@ -147,6 +149,7 @@ impl Session {
     /// A run made file revision `after` of `before`. The next one is to read `left`, or, when that
     /// is empty, again what the reader chose.
     pub fn read(&mut self, before: u64, after: u64, left: BTreeSet<u32>) {
+        self.before_ocr = Some(before);
         let (shown, own) = self.choice();
         if !left.is_empty() {
             self.choices.insert(before, (shown, own.clone()));
@@ -158,6 +161,9 @@ impl Session {
 
     /// `revision` is current now. Its pages went where `map` says.
     pub fn moved(&mut self, revision: u64, map: Option<&PageMap>) {
+        if self.before_ocr == Some(revision) {
+            self.unseen = false;
+        }
         if self.choices.is_empty() {
             return;
         }
@@ -332,6 +338,7 @@ impl Session {
         } else {
             Origin::Manual
         };
+        self.before_ocr = None;
         self.run = Some(run);
         self.stopping = false;
         self.unseen = false;
