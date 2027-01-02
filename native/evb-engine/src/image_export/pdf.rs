@@ -1914,7 +1914,7 @@ mod print_tests {
         // PNG preserves every row, including row 1815 and the bottom row 2338, with pure 0/255 pixels.
         let png = png_pages(&pdf, &[1], false).pop().unwrap();
         let decoded = decode_png(
-            &png,
+            png.as_slice(),
             DecodeLimits {
                 max_pixels: 1_000_000,
                 max_dimension: 4_000,
