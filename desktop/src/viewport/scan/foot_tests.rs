@@ -1100,10 +1100,21 @@ fn picture_tools_borrow_the_original_until_closed(cx: &mut TestAppContext) {
     for tool in ["scan-fix-picture", "scan-fix-erase"] {
         click(cx, "scan-fix-page");
         assert!(shown(cx, "scan-original"));
+        for id in ["scan-fix-single", "scan-fix-spread", "scan-fix-delete"] {
+            assert!(shown(cx, id), "{id} missing");
+        }
         click(cx, tool);
         assert!(shown(cx, "scan-original"));
         click(cx, "scan-fix-done");
         assert!(shown(cx, "scan-cleaned"));
+    }
+    click(cx, "scan-fix-page");
+    scan(&view, cx, |review, _| {
+        review.options.preserve_original_quality = true
+    });
+    for tool in ["scan-fix-picture", "scan-fix-erase", "scan-fix-result"] {
+        click(cx, tool);
+        assert!(shown(cx, "scan-original"));
     }
     let _ = std::fs::remove_dir_all(dir);
 }
