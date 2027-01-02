@@ -19,24 +19,9 @@ use std::{
     time::SystemTime,
 };
 
-/// Multi-page RGB ceiling for one DjVu view session, owned by the reader:
-/// - `<= 2 GiB` (or unknown): 32 MiB
-/// - `<= 4 GiB`: 40 MiB
-/// - `> 4 GiB` (8 GiB, 36 GiB, ...): 128 MiB (keeps the page in view and the next)
-///
-/// One page in view up to [`MAX_PAGE_RETAIN_BYTES`] is still retained alone
-/// after evicting earlier pages so scrolling a 400-600 dpi page shares one
-/// decode instead of re-decoding per tile. A page larger than that is rendered
-/// per rectangle instead.
-const MAX_PAGE_RETAIN_BYTES: usize = 128 << 20;
-
-fn tile_budget(total_mb: Option<usize>, memory_mb: Option<usize>) -> usize {
-    match total_mb.or(memory_mb) {
-        None | Some(..=2048) => 32 << 20,
-        Some(..=4096) => 40 << 20,
-        Some(_) => MAX_PAGE_RETAIN_BYTES,
-    }
-}
+/// Bytes of converted RGB a session keeps. A page larger than this at its
+/// target size is rendered per rectangle instead.
+const TILE_BUDGET: usize = 128 << 20;
 /// The tile limits of the PDF executor.
 const MAX_TILE_SIDE: u32 = 32_768;
 const MAX_TILE_PIXELS: u64 = 16_777_216;
@@ -325,8 +310,6 @@ impl Session {
         document: &Document,
         grants: Vec<ComponentGrant>,
         epoch: u64,
-        total_mb: Option<usize>,
-        memory_mb: Option<usize>,
     ) -> Result<(Self, Opened)> {
         let mut seen = BTreeSet::new();
         if let Some(grant) = grants
@@ -379,8 +362,7 @@ impl Session {
             current,
             inputs,
             source,
-            tiles: TileCache::new(tile_budget(total_mb, memory_mb))
-                .with_page_limit(MAX_PAGE_RETAIN_BYTES),
+            tiles: TileCache::new(TILE_BUDGET),
             epoch,
         };
         Ok((session, opened))
@@ -471,20 +453,5 @@ impl Session {
         self.tiles.release();
         self.source.clear();
         self.current.take();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tile_budget_matches_host_tiers() {
-        assert_eq!(tile_budget(None, None), 32 << 20);
-        assert_eq!(tile_budget(Some(2048), Some(1500)), 32 << 20);
-        assert_eq!(tile_budget(Some(4096), Some(3000)), 40 << 20);
-        assert_eq!(tile_budget(Some(8192), Some(3000)), 128 << 20);
-        assert_eq!(tile_budget(Some(36864), Some(20000)), 128 << 20);
-        assert_eq!(tile_budget(None, Some(4096)), 40 << 20);
     }
 }

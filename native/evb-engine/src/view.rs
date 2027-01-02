@@ -390,8 +390,6 @@ impl View {
                         &document,
                         components,
                         self.djvu_opens + 1,
-                        total_mb,
-                        memory_mb,
                     )?)
                 } else if let Some(code) = djvu::rejected_download(&document.path, &document.file)?
                 {
