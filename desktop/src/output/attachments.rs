@@ -46,6 +46,7 @@ impl Place {
 }
 
 pub struct Saved {
+    pub lost_rights: bool,
     pub paths: Vec<PathBuf>,
     /// The names of damaged files.
     pub failed: Vec<String>,
@@ -128,7 +129,11 @@ impl Source {
         }
         if whole.is_empty() {
             let paths = Vec::new();
-            return Ok(Some(Saved { paths, failed }));
+            return Ok(Some(Saved {
+                paths,
+                failed,
+                lost_rights: false,
+            }));
         }
         let targets = match chosen {
             Some(target) => target
@@ -142,7 +147,11 @@ impl Source {
             Destination::publish_to(targets, store, &output.path, &whole, origin, &check)
         });
         match published {
-            Ok(paths) => Ok(Some(Saved { paths, failed })),
+            Ok((paths, lost_rights)) => Ok(Some(Saved {
+                paths,
+                failed,
+                lost_rights,
+            })),
             Err(failure) if failure.cancelled(stop) => Ok(None),
             Err(failure) => Err(failure.report(strings)),
         }

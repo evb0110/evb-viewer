@@ -257,7 +257,7 @@ impl Viewer {
                 && let Status::Finished(
                     outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
                 ) = &doc.ocr.status
-                && !session::outcome(outcome, &cx.global::<Settings>().active.strings).1
+                && !session::outcome(outcome, &cx.global::<Settings>().active.strings, false).1
             {
                 doc.ocr.status = Status::Idle;
                 doc.ocr.unseen = false;
@@ -578,7 +578,7 @@ impl Viewer {
                 Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
                 _,
             ) => {
-                let (_, warn, _) = session::outcome(outcome, strings);
+                let (_, warn, _) = session::outcome(outcome, strings, false);
                 if warn {
                     targets.push(Act::CopyLogs);
                 }
@@ -591,7 +591,7 @@ impl Viewer {
             }
             (_, Page::Main) => {
                 if let Status::Finished(outcome) = &session.status {
-                    let (_, warn, _) = session::outcome(outcome, strings);
+                    let (_, warn, _) = session::outcome(outcome, strings, false);
                     if warn {
                         targets.push(Act::CopyLogs);
                     }
@@ -1480,7 +1480,8 @@ impl Viewer {
                 _,
             ) => {
                 show_document_subtitle = true;
-                let (headline, warn, mut lines) = session::outcome(outcome, &strings);
+                let (headline, warn, mut lines) =
+                    session::outcome(outcome, &strings, document.unsaved());
                 lines.extend(outcome.empty_detail(&strings));
                 let voice = match (ocr.announce_result, warn) {
                     (false, _) => Voice::Quiet,
@@ -1627,7 +1628,8 @@ impl Viewer {
                 // Failure or refusal alert block above settings, matching `OcrPopup.vue`.
                 let error_block: Option<(String, bool, bool)> = match &session.status {
                     Status::Finished(outcome) => {
-                        let (headline, warn, lines) = session::outcome(outcome, &strings);
+                        let (headline, warn, lines) =
+                            session::outcome(outcome, &strings, document.unsaved());
                         if warn {
                             let body_text = if lines.is_empty() {
                                 headline
@@ -2402,10 +2404,10 @@ impl Viewer {
                     && !doc.saving
                     && (*outcome != Outcome::Cancelled || session.saved) =>
             {
-                let (mut title, warn, mut lines) = session::outcome(outcome, strings);
+                let (mut title, warn, mut lines) =
+                    session::outcome(outcome, strings, doc.unsaved() && !session.saved);
                 if session.saved {
-                    if matches!(outcome, Outcome::Applied { outline } if outline.stopped.is_some())
-                    {
+                    if matches!(outcome, Outcome::Applied { .. }) {
                         lines.insert(0, title);
                     }
                     title = match outcome {
@@ -2981,7 +2983,11 @@ mod tests {
 
             doc.update(cx, |doc, _| {
                 doc.ocr.status = Status::Finished(Outcome::Applied {
-                    outline: Outline::default(),
+                    outline: Outline {
+                        with_text: 2,
+                        total: 3,
+                        ..Default::default()
+                    },
                 });
                 doc.ocr.unseen = true;
             });
@@ -2989,10 +2995,7 @@ mod tests {
             assert_eq!(result.id, running.id);
             assert_eq!(result.tone, ui::ToastTone::Success);
             assert_eq!(result.lifetime, ui::ToastLifetime::Default);
-            assert_eq!(
-                result.title.as_ref(),
-                "OCR complete - PDF is now searchable"
-            );
+            assert_eq!(result.title.as_ref(), "Text added to 2 of 3 pages");
 
             doc.update(cx, |doc, _| {
                 let outline = Outline {
@@ -3292,10 +3295,7 @@ mod tests {
                         };
                         let run = document.admit_ocr_for_test(chooser::Pages::All { count: 40 });
                         let outline = Outline {
-                            stopped: (!left.is_empty()).then(|| crate::ocr::run::Stopped {
-                                left,
-                                ..Default::default()
-                            }),
+                            stopped_before: (!left.is_empty()).then_some(left),
                             changed,
                             ..Default::default()
                         };

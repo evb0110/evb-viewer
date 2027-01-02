@@ -4832,10 +4832,18 @@ fn publish(
                 kept_originals,
             )
         }
-        Ok(SaveResult::Conflict { kept_original, .. }) => {
+        Ok(SaveResult::Conflict {
+            kept_original,
+            missing,
+            ..
+        }) => {
             if save_as.is_none_or(|path| document.is_destination(path)) {
                 slot.replaced.store(true, Ordering::Relaxed);
                 slot.disproved.store(true, Ordering::Relaxed);
+            }
+            if missing && save_as.is_none() {
+                let error = Error::new("original-missing", "The original file is unavailable.");
+                return (unsaved(bindings), Err(error), kept_originals);
             }
             let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
             let is_name_taken =

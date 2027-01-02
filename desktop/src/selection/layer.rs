@@ -1802,10 +1802,14 @@ impl Layer {
     /// As in M03, supply real descendants for the platform accessibility
     /// interfaces. Node IDs stay stable through zoom and view rotation.
     /// Each page's annotations follow its text.
+    /// A reader without a selection has a caret at the top of the `current` page: NVDA starts to
+    /// read there, and says the first line after a turn.
     /// Returns each link and annotation node with what it opens.
+    #[allow(clippy::too_many_arguments)]
     pub fn accessible(
         &self,
         document: u64,
+        current: usize,
         scale: f32,
         edits: NoteEdits,
         strings: &crate::shell::catalog::Strings,
@@ -1818,6 +1822,7 @@ impl Layer {
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
         let mut sheets = builder.parent_node().children().to_vec();
         let mut focused = None;
+        let mut waiting = None;
         for (&number, page) in &self.pages {
             let b = page.placement.bounds;
             let page_rect = accesskit::Rect {
@@ -1997,17 +2002,35 @@ impl Layer {
             sheet.set_children(inside);
             if builder.push_child(id, sheet) {
                 sheets.push(id);
+                // NVDA asks once, when the focus comes, whether an element has text. Until there is
+                // some, the focus is on the page, and then it comes to the document anew.
+                if number == current && matches!(page.state, State::Waiting) {
+                    waiting = Some(id);
+                }
             }
         }
         let focused = actions
             .iter()
             .find(|(_, press)| matches!(press, Press::Link(key) if Some(*key) == self.focused_link))
             .map(|(id, _)| *id)
-            .or(focused);
+            .or(focused)
+            .or(waiting.filter(|_| runs.is_empty()));
         if let Some(id) = focused {
             builder.parent_node().set_active_descendant(id);
         }
-        if let Some(selection) = selection.and_then(reading::Reading::finish) {
+        let top = || {
+            let run = runs.iter().find(|run| run.page == current)?;
+            let caret = accesskit::TextPosition {
+                node: run.id,
+                character_index: 0,
+            };
+            Some(accesskit::TextSelection {
+                anchor: caret,
+                focus: caret,
+            })
+        };
+        let selection = selection.and_then(reading::Reading::finish);
+        if let Some(selection) = selection.or_else(top) {
             builder.parent_node().set_text_selection(selection);
         }
         builder.parent_node().set_children(sheets);

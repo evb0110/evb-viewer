@@ -17,8 +17,12 @@ pub struct Look {
 #[derive(Clone, Copy, Debug)]
 pub enum Size {
     Fixed(f32),
-    /// From the scale of the display a window is on. Text then keeps the system's own size.
-    PerDisplay(fn(f32) -> f32),
+    /// Controls by the scale of the display a window is on, text by the system's own size. `text` is
+    /// how much larger the system wants text (1 is normal), and controls grow with it.
+    PerDisplay {
+        controls: fn(f32) -> f32,
+        text: f32,
+    },
 }
 
 impl Default for Look {
@@ -53,11 +57,11 @@ impl Look {
     pub fn scale_at(self, display: f32) -> f32 {
         match self.size {
             Size::Fixed(scale) => scale,
-            Size::PerDisplay(scale) => scale(display),
+            Size::PerDisplay { controls, text } => controls(display) * text,
         }
     }
 
-    /// Text of `size` that follows only a size the reader chose.
+    /// Text of `size` that follows only a size the reader chose, here or in the system.
     pub fn font_px(self, size: f32) -> Pixels {
         px(size * self.text_scale())
     }
@@ -65,7 +69,7 @@ impl Look {
     pub fn text_scale(self) -> f32 {
         match self.size {
             Size::Fixed(scale) => scale,
-            Size::PerDisplay(_) => 1.,
+            Size::PerDisplay { text, .. } => text,
         }
     }
 }
