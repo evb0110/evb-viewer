@@ -1807,7 +1807,7 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                 // Embedded providers already receive the role prompt, including the safety rules.
                 "instructions": match cx.caller {
                     Caller::External => c.instructions.as_str(),
-                    Caller::Internal(_) => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
+                    Caller::Internal(_) => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. Read DjVu text directly; suggest PDF conversion for DjVu edits/OCR or images.",
                 },
                 "_meta": {"evb": {"appName": cx.identity.app_name, "isPackaged": cx.identity.is_packaged,
                     "userDataPath": cx.identity.user_data_path,
