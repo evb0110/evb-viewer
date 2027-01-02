@@ -2109,6 +2109,7 @@ export default {
         match: 'Match {index}',
     },
     emptyState: {
+        reopenLastSession: 'Reopen last session',
         recentFiles: 'Recent Files',
         removeFromRecent: 'Remove from Recent',
         removeUnavailable: 'Remove unavailable',

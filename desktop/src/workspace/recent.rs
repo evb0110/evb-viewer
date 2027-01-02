@@ -170,6 +170,13 @@ pub struct Entry {
         skip_serializing_if = "Option::is_none"
     )]
     reading_view: Option<StoredView>,
+    /// Order of the files open at normal quit, with the active one last.
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) last_session: Option<usize>,
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
 }
@@ -629,6 +636,7 @@ impl Recent {
                 timestamp: now_ms(),
                 file_size,
                 modified_at,
+                last_session: previous.as_ref().and_then(|entry| entry.last_session),
                 reading_view: previous
                     .as_mut()
                     .and_then(|entry| entry.reading_view.take()),
@@ -728,6 +736,26 @@ impl Recent {
             anchor: stored.beside_page.or(stored.view.anchor),
             ..stored.view.clone()
         })
+    }
+
+    /// Only mark files still in history. Removing a row or clearing history also forgets
+    /// its place in the session, even if the tab is still open when the reader quits.
+    pub(super) fn remember_session(&mut self, paths: &[PathBuf]) -> io::Result<()> {
+        let order: HashMap<_, _> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| (path.as_path(), i))
+            .collect();
+        let mut changed = false;
+        for entry in &mut self.entries {
+            let index = order.get(Path::new(&entry.original_path)).copied();
+            changed |= entry.last_session != index;
+            entry.last_session = index;
+        }
+        if changed {
+            self.save()?;
+        }
+        Ok(())
     }
 
     pub fn clear(&mut self) -> io::Result<()> {

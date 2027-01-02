@@ -2138,6 +2138,7 @@ export default {
         match: 'Correspondência {index}',
     },
     emptyState: {
+        reopenLastSession: 'Reabrir a última sessão',
         recentFiles: 'Ficheiros recentes',
         removeFromRecent: 'Remover dos recentes',
         removeUnavailable: 'Remover indisponíveis',

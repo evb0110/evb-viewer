@@ -5140,6 +5140,9 @@ impl WorkspaceWindow {
         let answers = session::take_close_answers(window, cx);
         match self.prepare_close(Scope::Window, &answers, window, cx) {
             Decision::Ready => {
+                if session::ends_app(Scope::Window, cx) {
+                    session::remember_session(self.session_files(cx), cx);
+                }
                 self.finish_close(cx);
                 true
             }
@@ -5338,6 +5341,16 @@ impl WorkspaceWindow {
             }
         }
         Decision::Ready
+    }
+
+    /// The ordinary open queue selects the last file it opens.
+    pub(super) fn session_files(&self, cx: &App) -> Vec<PathBuf> {
+        let mut tabs = self.model.tabs();
+        tabs.sort_by_key(|tab| Some(tab) == self.model.active_tab());
+        tabs.iter()
+            .filter_map(|id| self.tabs.get(id)?.read(cx).closed_tab_record(cx))
+            .map(|record| record.path)
+            .collect()
     }
 
     pub(super) fn finish_close(&mut self, cx: &mut Context<Self>) {

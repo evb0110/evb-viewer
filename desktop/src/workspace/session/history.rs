@@ -42,6 +42,7 @@ fn check_files<'a>(
 
 enum Request {
     Opened(PathBuf),
+    LastSession(Vec<PathBuf>),
     /// Where the reader left the version of a file this store witness names.
     Position(PathBuf, String, ReadingView),
     Remove(PathBuf),
@@ -148,6 +149,12 @@ impl History {
                                     stderr_line!("Cannot save recent reading position: {error}")
                                 }
                             }
+                        }
+                        Request::LastSession(paths) => {
+                            if let Err(error) = recent.remember_session(&paths) {
+                                stderr_line!("Cannot remember the last session: {error}");
+                            }
+                            continue;
                         }
                         Request::Remove(path) => {
                             if let Err(error) = recent.remove(&path) {
@@ -281,6 +288,35 @@ pub fn recent_entries(cx: &App) -> &[Entry] {
     };
     let entries = &session.recent.entries;
     &entries[..entries.len().min(LIMIT)]
+}
+
+pub(in crate::workspace) fn remember_session(paths: Vec<PathBuf>, cx: &App) {
+    enqueue(Request::LastSession(paths), cx);
+}
+
+/// Include older rows too. A drive that is temporarily away can be back by the click.
+fn last_session(cx: &App) -> impl Iterator<Item = (usize, &str)> {
+    cx.try_global::<Session>()
+        .into_iter()
+        .flat_map(|session| session.recent.entries.iter())
+        .filter(|entry| entry.availability != Availability::Gone)
+        .filter_map(|entry| Some((entry.last_session?, entry.original_path.as_str())))
+}
+
+pub fn last_session_count(cx: &App) -> usize {
+    last_session(cx).count()
+}
+
+pub fn reopen_last_session(cx: &mut App) {
+    let mut files: Vec<_> = last_session(cx).collect();
+    files.sort_unstable_by_key(|&(order, _)| order);
+    if !files.is_empty() {
+        let paths = files
+            .into_iter()
+            .map(|(_, path)| PathBuf::from(path))
+            .collect();
+        crate::application::submit(paths, cx);
+    }
 }
 
 pub fn recent_files(cx: &App) -> Vec<(String, PathBuf)> {

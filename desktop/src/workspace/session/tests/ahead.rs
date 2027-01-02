@@ -292,6 +292,45 @@ fn a_recent_open_is_in_the_queue_before_the_click_returns_and_cancel_keeps_the_r
 }
 
 #[gpui::test]
+fn last_session_reopens_only_on_click_and_forgets_removed_files(cx: &mut TestAppContext) {
+    let (mut start, _readers) = start(cx);
+    let [first, second]: [PathBuf; 2] = start.files.clone().try_into().unwrap();
+    start.view.update(|_, cx| {
+        remember_session(vec![second.clone(), first.clone(), second.clone()], cx);
+        retry_recent(cx);
+    });
+    start.until("the last session is loaded", |start| {
+        start.view.read(last_session_count) == 2
+    });
+    assert!(start.shown().is_none());
+    start.view.update(|window, cx| window.draw(cx).clear(cx));
+    let click = start
+        .view
+        .debug_bounds("reopen-last-session")
+        .unwrap()
+        .center();
+    start.view.simulate_click(click, Modifiers::none());
+    start.until("the previous active file opens last", |start| {
+        start.view.read(|cx| {
+            let workspace = workspaces(cx)[0].read(cx).unwrap();
+            workspace.session_files(cx) == start.files
+                && workspace
+                    .active_viewer()
+                    .and_then(|v| v.read(cx).file(cx))
+                    .as_ref()
+                    == Some(&second)
+        })
+    });
+    start.view.update(|_, cx| remove_recent(first, cx));
+    start.until("removed file is forgotten", |start| {
+        start.view.read(last_session_count) == 1
+    });
+    start.view.update(|_, cx| clear_recent(cx));
+    start.until("history cleared", |start| start.recent().is_empty());
+    assert_eq!(start.view.read(last_session_count), 0);
+}
+
+#[gpui::test]
 fn a_recent_file_that_is_gone_leaves_the_list(cx: &mut TestAppContext) {
     let (mut start, readers) = start(cx);
     let (first, second) = (start.files[0].clone(), start.files[1].clone());
@@ -642,13 +681,48 @@ fn recent_buttons_match_and_clear_history_never_moves_in_narrow_german_window(
                 "at width {width} ({locale}): Clear History moved when Remove unavailable disappeared: before={clear_before:?} after={clear_after:?}"
             );
 
-            // Restore the removed entry for the next width iteration.
-            start.view.update(|_, cx| restore_removed_recent(cx));
+            // Use Undo so its notice leaves too. Restoring the list directly leaves
+            // the old notice over the controls when the window narrows again.
+            let undo = start.view.debug_bounds("toast-action-undo").unwrap();
+            start.view.simulate_click(undo.center(), Modifiers::none());
             start.until(
                 &format!("removed entry restored after width {width} ({locale})"),
                 |start| start.recent().len() == 2,
             );
         }
+    }
+
+    // A second file may disappear while the previous Undo offer is still up.
+    start.view.simulate_resize(gpui::size(px(400.), px(672.)));
+    for remaining in [1, 0] {
+        if remaining == 0 {
+            std::fs::remove_file(&start.files[0]).unwrap();
+        }
+        start.view.update(|_, cx| retry_recent(cx));
+        start.until("another missing file", |start| {
+            draw(start);
+            start
+                .view
+                .debug_bounds("recent-remove-unavailable")
+                .is_some()
+        });
+        let remove = start
+            .view
+            .debug_bounds("recent-remove-unavailable")
+            .unwrap();
+        if remaining == 0 {
+            let notice = start.view.debug_bounds("toast-recent-restore").unwrap();
+            assert!(
+                !overlaps(remove, notice),
+                "{remove:?} covered by {notice:?}"
+            );
+        }
+        start
+            .view
+            .simulate_click(remove.center(), Modifiers::none());
+        start.until("remove while Undo is visible", |start| {
+            start.recent().len() == remaining
+        });
     }
     drop(readers);
 }

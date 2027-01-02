@@ -2130,6 +2130,7 @@ export default {
         match: 'Coincidencia {index}',
     },
     emptyState: {
+        reopenLastSession: 'Reabrir la última sesión',
         recentFiles: 'Archivos recientes',
         removeFromRecent: 'Quitar de recientes',
         removeUnavailable: 'Quitar no disponibles',
