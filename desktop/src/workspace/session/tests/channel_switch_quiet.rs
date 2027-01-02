@@ -470,3 +470,137 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     assert!(quiet(3., cx).is_empty());
     says("updates.waitsForDialog", cx);
 }
+
+#[gpui::test]
+fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::workspace::close::{Confirmations, Decision, Scope};
+    let (dir, handle, mut view) = window_of("optimize-quiet-restart", &["book.pdf"], cx);
+    let source = dir.join("book.pdf");
+    let copy_one = dir.join("candidate-1.pdf");
+    let copy_two = dir.join("candidate-2.pdf");
+    let saved = dir.join("book-optimized.pdf");
+    let missing_dir_target = dir.join("missing-dir").join("book-optimized.pdf");
+    std::fs::copy(&source, &copy_one).unwrap();
+    std::fs::copy(&source, &copy_two).unwrap();
+    let viewer = view.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone());
+    view.update(|window, cx| {
+        window.activate_window();
+        crate::application::present_for_test(cx);
+        let session = cx.global_mut::<Session>();
+        session.settled = true;
+        session.store = Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+    });
+    view.simulate_resize(size(px(1200.), px(900.)));
+    view.run_until_parked();
+    let ready = |version: &str, view: &mut gpui::VisualTestContext| {
+        view.update(|_, cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+            test_support::idle(0., "0.2.5", cx);
+            update::page_ready(cx);
+            let state = StateSummary::Ready {
+                version: version.into(),
+            };
+            test_support::simulate_event(Event::Ready, state, Origin::Auto, true, false, false, cx);
+        });
+        view.run_until_parked();
+    };
+    let quiet = |seconds: f64, view: &mut gpui::VisualTestContext| {
+        view.update(|_, cx| test_support::idle(seconds, "0.2.5", cx));
+        view.executor().advance_clock(Duration::from_secs(1));
+        view.run_until_parked();
+        view.read(test_support::performed)
+    };
+    let says = |key: &'static str, view: &mut gpui::VisualTestContext| {
+        view.read(|cx| {
+            let expected = cx.global::<Settings>().active.strings.text(key);
+            let host = handle.read(cx).unwrap().toasts();
+            let item = host
+                .read(cx)
+                .item_for_test("update-offer")
+                .expect("update-offer toast");
+            assert_eq!(item.description.as_deref(), Some(expected), "{key}");
+        });
+    };
+
+    // 1. Finish Optimize while hidden behind its toast: restart, move, and sleep must wait,
+    //    without pretending a running job exists for manual close.
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.finish_hidden_optimize_for_test(copy_one, window, cx);
+            assert!(v.snapshot(cx).is_none(), "move must not drop Ready copy");
+            assert!(
+                v.is_eviction_protected(cx),
+                "sleep must not drop Ready copy"
+            );
+            assert_eq!(
+                v.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+                Decision::Ready,
+                "finished copy must not pretend to be a running job"
+            );
+        });
+        assert_eq!(restart_hold_key(cx), "updates.waitsForOptimize");
+    });
+    ready("0.2.6", &mut view);
+    says("updates.waitsForOptimize", &mut view);
+    assert!(quiet(900., &mut view).is_empty());
+
+    // 2. Explicit discard (reopen from Optimize toast + Escape) releases the hold.
+    let details = view
+        .debug_bounds("toast-action-optimize-details")
+        .expect("optimize details toast action");
+    view.simulate_click(details.center(), Modifiers::default());
+    view.run_until_parked();
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(quiet(3., &mut view), [Command::Install]);
+
+    // 3. Finish hidden Optimize again; Save Copy cancellation and failure keep it protected.
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.finish_hidden_optimize_for_test(copy_two, window, cx);
+        });
+    });
+    ready("0.2.7", &mut view);
+    says("updates.waitsForOptimize", &mut view);
+    assert!(quiet(900., &mut view).is_empty());
+    let details = view
+        .debug_bounds("toast-action-optimize-details")
+        .expect("optimize details toast action");
+    view.simulate_click(details.center(), Modifiers::default());
+    view.run_until_parked();
+    view.update(|_, cx| {
+        viewer.update(cx, |v, cx| v.trigger_optimize_save_copy_for_test(cx));
+    });
+    view.simulate_new_path_selection(|_| None);
+    view.run_until_parked();
+    assert!(quiet(900., &mut view).is_empty());
+
+    view.update(|_, cx| {
+        viewer.update(cx, |v, cx| v.trigger_optimize_save_copy_for_test(cx));
+    });
+    view.simulate_new_path_selection(|_| Some(missing_dir_target.clone()));
+    view.run_until_parked();
+    assert!(quiet(900., &mut view).is_empty());
+
+    // 4. Save Copy succeeds: file is on disk and automatic restart is now allowed.
+    view.update(|_, cx| {
+        viewer.update(cx, |v, cx| v.trigger_optimize_save_copy_for_test(cx));
+    });
+    view.simulate_new_path_selection(|_| Some(saved.clone()));
+    for _ in 0..200 {
+        view.run_until_parked();
+        if saved.exists() && view.read(can_restart) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        std::fs::read(&saved).unwrap(),
+        std::fs::read(&source).unwrap()
+    );
+    assert_eq!(quiet(3., &mut view), [Command::Install]);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -3132,6 +3132,7 @@ mod tests {
                 "updates.waitsForDraft",
                 "updates.waitsForFullscreen",
                 "updates.waitsForCombine",
+                "updates.waitsForOptimize",
                 "updates.waitsForPause",
                 "updates.restartHeldDescription",
                 "updates.draftPending",

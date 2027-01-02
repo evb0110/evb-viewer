@@ -1361,6 +1361,7 @@ pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
         RestartState::Assistant if !crate::assistant::runtime::enabled(cx) => "updates.draftOff",
         RestartState::Assistant => "updates.draftPending",
         RestartState::Combine => "updates.combinePending",
+        RestartState::Optimize => "updates.waitsForOptimize",
         _ if removal_failed() => "errors.workspace.openTabsTitle",
         _ => "updates.restartHeldDescription",
     }
@@ -1377,6 +1378,7 @@ pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static
     match tab_restart_state(cx) {
         RestartState::Assistant => return Some("updates.waitsForDraft"),
         RestartState::Combine => return Some("updates.waitsForCombine"),
+        RestartState::Optimize => return Some("updates.waitsForOptimize"),
         _ => {}
     }
     let (mut unsaved, mut dialog, mut place) = (unsaved(cx), about_window(cx).is_some(), false);
@@ -3315,6 +3317,7 @@ pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
     }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy
+        | crate::viewport::RestartState::Optimize
         | crate::viewport::RestartState::Assistant
         | crate::viewport::RestartState::Combine => {
             if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
@@ -3356,6 +3359,7 @@ fn continue_update_restart(cx: &mut App) {
     }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy
+        | crate::viewport::RestartState::Optimize
         | crate::viewport::RestartState::Assistant
         | crate::viewport::RestartState::Combine => {
             fail_restarting(restarting, false, cx);
