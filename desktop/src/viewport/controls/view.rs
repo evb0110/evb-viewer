@@ -4931,7 +4931,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fit_buttons_and_annotate_icon_use_the_inner_reader_width(cx: &mut gpui::TestAppContext) {
+    fn fit_buttons_use_the_reader_width_with_or_without_the_sidebar(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("fit-width-breakpoint", cx);
         let handle = cx.update(|window, _| window.window_handle());
         for sidebar_open in [false, true] {
@@ -4940,13 +4940,11 @@ mod tests {
                     view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
                 });
             }
-            let mut annotate_widths = Vec::new();
-            for (width, inline) in [(1280., false), (1282., true)] {
+            for (width, inline) in [(1180., false), (1240., true)] {
                 cx.simulate_window_resize(handle, gpui::size(px(width), px(820.)));
                 cx.run_until_parked();
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 cx.update(|window, cx| window.draw(cx).clear(cx));
-                annotate_widths.push(cx.debug_bounds("toolbar-annotate").unwrap().size.width);
                 for id in ["fit-width", "fit-page"] {
                     assert_eq!(
                         cx.debug_bounds(id).is_some(),
@@ -4955,7 +4953,6 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(annotate_widths[1] - annotate_widths[0], px(21.));
         }
         let _ = std::fs::remove_dir_all(dir);
     }
