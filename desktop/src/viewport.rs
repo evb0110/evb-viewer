@@ -464,8 +464,9 @@ impl Document {
                     }
                 }
             }
-            Delivery::Stale => Ok(None),
-            Delivery::Unexpected => Err(Error::new("protocol", "a tile answers no request")),
+            // The reader matched the reply to its request. Without a slot here, a restart
+            // dropped it, and the cells after the first of a row can still follow.
+            Delivery::Stale | Delivery::Unexpected => Ok(None),
         }
     }
 }
@@ -2218,6 +2219,7 @@ impl Viewer {
                     mut reply,
                     rejected,
                     text_box,
+                    spans,
                 } in replies
                 {
                     if sender.is_closed() {
@@ -2233,17 +2235,20 @@ impl Viewer {
                     }
                     // Build the inventory off the UI thread after the worker
                     // admitted the envelope and checked its generation.
-                    let text = match &mut reply {
+                    let mut text = match &mut reply {
                         Ok(Reply::Data { data, .. }) if kind != reader::RequestKind::Measure => {
                             data.take()
                                 .and_then(|data| PageData::decode_for_page(data, text_box))
                         }
                         _ => None,
                     };
-                    if sender
-                        .unbounded_send((kind, rejected, reply, text))
-                        .is_err()
-                    {
+                    let sent = reader::Message::cells(reply, &spans)
+                        .into_iter()
+                        .all(|reply| {
+                            let message = (kind, rejected.clone(), reply, text.take());
+                            sender.unbounded_send(message).is_ok()
+                        });
+                    if !sent {
                         break;
                     }
                 }
@@ -4950,6 +4955,9 @@ impl Viewer {
             self.generation += 1;
             self.planned = wanted;
         }
+        if !driven && let Some(document) = self.document.as_mut() {
+            document.tiles.rest_at(&viewport_wanted);
+        }
         let retry = self.document.as_ref().is_some_and(|document| {
             // Retired tiles gave their bytes back, or another window joined
             // and this one must shed down to its share.
@@ -5058,7 +5066,7 @@ impl Viewer {
                         continue;
                     };
                     let visible = placed_page.viewport_rect(viewport, sf);
-                    for key in self.page_keys(&placed_page, visible, None) {
+                    for key in self.page_keys(&placed_page, visible, Some(1)) {
                         if seen.insert(key.clone()) {
                             ahead.push(key);
                         }
@@ -5344,7 +5352,7 @@ impl Viewer {
                     request.slice = json!({"intent": "display"});
                     return result
                         .session
-                        .render(key, request, Vec::new())
+                        .render(key, request, Vec::new(), document.tiles.spans(next_id))
                         .map(|_| true)
                         .map_err(|error| error.to_string());
                 }
@@ -5355,7 +5363,12 @@ impl Viewer {
                 } else {
                     document
                         .session
-                        .render(key, request, document.previews.clone())
+                        .render(
+                            key,
+                            request,
+                            document.previews.clone(),
+                            document.tiles.spans(next_id),
+                        )
                         .map(|_| true)
                 }
                 .map_err(|error| error.to_string())
@@ -5410,10 +5423,13 @@ impl Viewer {
         {
             while document.tiles.in_flight_len() < max_in_flight {
                 let next_id = self.tile_request_id.wrapping_add(1);
-                let Some(key) = document.tiles.next_ahead_request(next_id, &self.ledger) else {
+                let Some(mut key) = document.tiles.next_ahead_request(next_id, &self.ledger) else {
                     break;
                 };
                 self.tile_request_id = next_id;
+                if matches!(document.source, Source::Pdf(_)) {
+                    key = document.tiles.take_row(key);
+                }
                 if let Err(error) = send_tile(document, key, next_id) {
                     failed = Some(error);
                     break;
@@ -5636,7 +5652,7 @@ impl Viewer {
         };
         if document
             .session
-            .render(key.clone(), request, Vec::new())
+            .render(key.clone(), request, Vec::new(), Vec::new())
             .is_ok()
         {
             document.idle_preview_in_flight = Some((next_id, key));
@@ -11194,6 +11210,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The view that a zoom step holds keeps its graphics copies while it is shown, and only then.
+    #[gpui::test]
+    fn a_held_zoom_keeps_the_graphics_copies_it_shows(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("zoom-copies", cx);
+        let mut generation = 1000;
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                (viewer.ledger.gpu(), viewer.page_turn_hold.is_some())
+            })
+        };
+        view.update(cx, |viewer, _| viewer.zoom = Zoom::Manual(1.0));
+        draw(cx);
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        let bytes = |viewer: &Viewer| viewer.planned.iter().map(TileKey::bytes).sum::<u64>();
+        let sharp = draw(cx);
+        let (old, size) = cx.read(|cx| (view.read(cx).planned.clone(), bytes(view.read(cx))));
+        assert_eq!(sharp, (size, false));
+        view.update(cx, |viewer, cx| {
+            let at = viewer.page_hitbox.as_ref().unwrap().bounds.center();
+            viewer.zoom_by(1.2, at, Duration::ZERO, cx);
+        });
+        for _ in 0..5 {
+            assert_eq!(draw(cx), (size, true));
+        }
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        for _ in 0..4 {
+            draw(cx);
+        }
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.ledger.gpu(), bytes(viewer));
+            assert!(viewer.document.as_ref().unwrap().tiles.all_ready(&old));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn a_zoom_switches_atomically_without_a_stretched_fade(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("sharpen-fade", cx);
@@ -14274,6 +14331,58 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// The cells of a row are on their way when a restart drops its request.
+    #[gpui::test]
+    fn cells_that_come_after_a_restart_leave_the_new_requests_alone(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            close_tiles(viewer);
+            set_pages(viewer, vec![sheet(1200., 480.); 5]);
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(1.);
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(1240.), px(450.)));
+            viewer.jump(1);
+            viewer.turn(true);
+            viewer.prepare(area, 1., false, cx);
+            deliver_tiles(viewer, &mut 100);
+            let doc = viewer.document.as_mut().unwrap();
+            let document = doc.id;
+            let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+            doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+            doc.session = doc.reader.subscribe().0;
+            doc.text = crate::selection::layer::Layer::default();
+            viewer.send_requests(cx);
+            let sent = tiles_of(viewer).in_flight_entries();
+            let row: Vec<_> = sent.iter().filter(|(_, id)| *id == sent[0].1).collect();
+            assert_eq!(row.len(), 3, "{sent:?}");
+            let arrive = |viewer: &mut Viewer, sent: &(TileKey, u64), cx: &mut Context<Viewer>| {
+                let (key, generation) = sent;
+                let [_, _, width, height] = key.rect;
+                let tile = crate::engine::Tile {
+                    generation: *generation,
+                    width,
+                    height,
+                    reused: false,
+                    fonts: None,
+                    pixels: vec![255; (width * height * 4) as usize],
+                };
+                let kind = reader::RequestKind::Tile;
+                answer(viewer, document, kind, Ok(Reply::Tile(tile)), cx);
+            };
+            arrive(viewer, row[0], cx);
+            viewer.restart("a request could not be sent");
+            let (visible, ahead) = (viewer.planned.clone(), viewer.ahead.clone());
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.plan_ahead(visible, ahead, &mut viewer.ledger);
+            let asked = doc.tiles.next_ahead_request(900, &viewer.ledger).unwrap();
+            for &cell in &row[1..] {
+                arrive(viewer, cell, cx);
+            }
+            assert_eq!(tiles_of(viewer).in_flight_entries(), [(asked, 900)]);
+        });
     }
 
     #[gpui::test]

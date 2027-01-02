@@ -860,26 +860,32 @@ mod tests {
         let (dir, view, cx) = editable_tab("quiet-images", cx);
         let mut generation = 1000;
         view.update(cx, |viewer, cx| book(viewer, 600, &mut generation, cx));
-        let first = {
-            let image = &tick(&view, 0.0, cx).images[0].1;
-            (image.id, Arc::downgrade(image))
-        };
-        let mut dropped = 0;
+        let first = tick(&view, 0.0, cx).images[0].1.id;
+        let mut left = 0;
         for dy in fling() {
             let frame = tick(&view, dy, cx);
+            let shown = frame.images.iter().any(|(_, image, _)| image.id == first);
             let keys = (frame.images.into_iter())
                 .filter_map(|(_, _, key)| key)
                 .collect();
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     let gone = viewer.painted(keys, false, window, cx);
-                    dropped += gone.iter().filter(|image| image.id == first.0).count();
+                    let gone = gone.iter().filter(|image| image.id == first).count();
+                    assert!(gone == 0 || !shown, "handed back while the frame shows it");
+                    left += gone;
                     deliver_tiles(viewer, &mut generation);
                 });
             });
         }
-        // The page cache may still keep it. Nothing else does.
-        assert_eq!(dropped, usize::from(first.1.upgrade().is_none()));
+        // The test window draws frames of its own between these, and none of them takes it.
+        assert_eq!(left, 1);
+        // The page cache may keep copies in memory. The window has what it shows.
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let shown: u64 = viewer.planned.iter().map(TileKey::bytes).sum();
+            assert_eq!(viewer.ledger.gpu(), shown);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2891,6 +2897,49 @@ mod tests {
                     .all(|mask| f32::from(mask.bottom()) <= painted_bottom_y + 1.0),
             "committed ink must remain clipped to the painted strip seam ({painted_bottom_y}), got {committed_masks:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Eight views on and eight back in one motion, as fast as their tiles come.
+    #[gpui::test]
+    fn a_motion_back_to_its_start_finds_that_view_whole(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("rested-view", cx);
+        let mut generation = 1000;
+        let draw = |viewer: &mut Viewer, generation: &mut u64, cx: &mut Context<Viewer>| {
+            next(viewer, cx);
+            deliver_tiles(viewer, generation);
+            let doc = viewer.document.as_mut().unwrap();
+            for key in &viewer.planned {
+                doc.tiles.painted(key, &mut viewer.ledger);
+            }
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            next(viewer, cx);
+        };
+        let (began, height) = view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(36 << 30)).join();
+            book(viewer, 30, &mut generation, cx);
+            viewer.zoom = super::super::Zoom::Manual(4.04);
+            viewer.jump(3);
+            draw(viewer, &mut generation, cx);
+            (viewer.planned.clone(), viewer.viewport.1)
+        });
+        for way in [[1.0; 8], [-1.0; 8]].concat() {
+            view.update(cx, |viewer, cx| draw(viewer, &mut generation, cx));
+            cx.executor().advance_clock(Duration::from_millis(100));
+            view.update(cx, |viewer, cx| {
+                viewer.scroll_by(0.0, way * height);
+                next(viewer, cx);
+            });
+        }
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.planned, began);
+            assert!(viewer.document.as_ref().unwrap().tiles.all_ready(&began));
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -86,6 +86,16 @@ impl TileKey {
             && self.scale == other.scale
             && self.raster == other.raster
     }
+
+    /// Whether `other` is this rectangle, or a part of this row of the same page raster.
+    pub fn holds(&self, other: &Self) -> bool {
+        let [x, y, width, height] = self.rect;
+        let [left, top, part, tall] = other.rect;
+        self.same_raster(other)
+            && (y, height) == (top, tall)
+            && x <= left
+            && left + part <= x + width
+    }
 }
 
 /// One exact, lower-resolution whole-page raster for the existing sharp picture.
@@ -380,7 +390,7 @@ pub enum Delivery {
     Ready(TileKey),
     /// The tile is no longer wanted and was retired.
     Stale,
-    /// The reply answers no request this cache sent.
+    /// The reply answers no request this cache still waits for.
     Unexpected,
 }
 
@@ -409,16 +419,35 @@ pub struct Counts {
     pub partial_visible_tile_frames: u64,
 }
 
+/// Less than this is one picture at the most: the Mac maps larger buffers afresh each time.
+const ROW_BYTES: u64 = 8 * 1024 * 1024;
+
+/// One request at the reader with the cells its picture fills, from left to right: one, or
+/// the missing neighbours of a row that is read ahead.
 #[derive(Debug)]
 struct InFlight {
-    key: TileKey,
+    cells: VecDeque<Cell>,
     generation: u64,
     base: bool,
+}
+
+#[derive(Debug)]
+struct Cell {
+    key: TileKey,
     /// When `Some`, this decoding request was withdrawn from the reader and
     /// detached from `entries` so returning to `key` can dispatch a fresh
     /// request immediately while this CPU lease stays charged until the
     /// abandoned reply or cancellation arrives.
     abandoned_lease: Option<Lease>,
+}
+
+impl Cell {
+    fn new(key: &TileKey) -> Self {
+        Self {
+            key: key.clone(),
+            abandoned_lease: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -439,6 +468,8 @@ pub struct Tiles<I> {
     damaged: HashMap<u32, Vec<TileKey>>,
     /// Keys pinned by the viewer's active held frame, kept with real CPU + GPU leases.
     held: std::collections::HashSet<TileKey>,
+    /// The last whole view at rest, where a motion began: what was passed goes before it.
+    rested: std::collections::HashSet<TileKey>,
     replan: bool,
     /// Paged read-ahead waited for retired GPU leases to finish draining.
     ahead_deferred: bool,
@@ -476,6 +507,7 @@ impl<I> Default for Tiles<I> {
             refusals: HashMap::new(),
             damaged: HashMap::new(),
             held: Default::default(),
+            rested: Default::default(),
             replan: false,
             ahead_deferred: false,
             held_deferred: false,
@@ -620,8 +652,8 @@ impl<I> Tiles<I> {
         for (_, l, _) in &self.draining {
             pending = pending.saturating_add(lease_bytes(l));
         }
-        for s in &self.in_flight {
-            pending = pending.saturating_add(s.abandoned_lease.as_ref().map_or(0, lease_bytes));
+        for lease in self.abandoned() {
+            pending = pending.saturating_add(lease_bytes(lease));
         }
         if pending > 0 && fits(ledger.pool().total_used().saturating_sub(pending)) {
             for (k, e) in &mut self.entries {
@@ -638,6 +670,14 @@ impl<I> Tiles<I> {
             return HeldCoexistence::WaitForRelease;
         }
         HeldCoexistence::CannotCoexist
+    }
+
+    /// Nothing moves. Once `view` is whole, it takes the place of the one before it.
+    pub fn rest_at(&mut self, view: &[TileKey]) {
+        let known = view.len() == self.rested.len() && view.iter().all(|k| self.rested.contains(k));
+        if !known && self.all_ready(view) {
+            self.rested = view.iter().cloned().collect();
+        }
     }
 
     /// None keeps continuous scrolling on leading-edge admission.
@@ -1068,15 +1108,21 @@ impl<I> Tiles<I> {
             let ahead_cap_cpu = headroom_cpu
                 .saturating_mul(ledger.policy().read_ahead_views() as u64)
                 .clamp(16 << 20, 48 << 20);
-            let mut ahead_bytes: u64 = self
-                .entries
-                .iter()
-                .filter(|(_, entry)| entry.ahead && !entry.thumbnail)
-                .map(|(key, _)| key.bytes())
+            // The limit is a distance. A view kept further on the way takes
+            // nothing from the next rows.
+            let underlays = self.base_plan.iter();
+            let mut way: u64 = underlays
+                .filter(|key| self.entries.contains_key(*key))
+                .map(TileKey::bytes)
                 .sum();
+            let within = |key: &&TileKey| {
+                way = way.saturating_add(key.bytes());
+                way <= ahead_cap_cpu
+            };
+            let next = &ahead[..ahead.iter().take_while(within).count()];
             // Views left behind give way to the rows to come. Without this they
             // fill the share up to the headroom, and nothing is read ahead.
-            let missing: u64 = ahead
+            let missing: u64 = next
                 .iter()
                 .filter(|key| !self.entries.contains_key(*key))
                 .map(TileKey::bytes)
@@ -1088,17 +1134,14 @@ impl<I> Tiles<I> {
                 .map(|entry| lease_bytes(&entry.lease))
                 .sum();
             let room = missing
-                .min(ahead_cap_cpu.saturating_sub(ahead_bytes))
                 .saturating_mul(2)
                 .saturating_add(base_gpu)
                 .min(left_behind);
             if missing > 0 && room > 0 {
                 self.shed(headroom_combined + room, &viewport_plan, true, ledger);
             }
-            for key in &ahead {
-                if self.entries.contains_key(key)
-                    || ahead_bytes.saturating_add(key.bytes()) > ahead_cap_cpu
-                {
+            for key in next {
+                if self.entries.contains_key(key) {
                     continue;
                 }
                 if ledger
@@ -1114,7 +1157,6 @@ impl<I> Tiles<I> {
                 let Some(lease) = ledger.reserve(key.bytes()) else {
                     break;
                 };
-                ahead_bytes += key.bytes();
                 self.entries.insert(
                     key.clone(),
                     Entry {
@@ -1134,11 +1176,26 @@ impl<I> Tiles<I> {
 
     /// Tiles given up still hold bytes that a later frame or reply frees.
     fn bytes_coming_back(&self) -> bool {
-        !self.draining.is_empty()
-            || self
-                .in_flight
-                .iter()
-                .any(|slot| slot.abandoned_lease.is_some())
+        !self.draining.is_empty() || self.abandoned().next().is_some()
+    }
+
+    fn cells(&self) -> impl Iterator<Item = &Cell> {
+        self.in_flight.iter().flat_map(|slot| &slot.cells)
+    }
+
+    fn abandoned(&self) -> impl Iterator<Item = &Lease> {
+        self.cells()
+            .filter_map(|cell| cell.abandoned_lease.as_ref())
+    }
+
+    fn sent(&mut self, key: &TileKey, generation: u64, base: bool) {
+        self.entries.get_mut(key).expect("found").state = State::Decoding;
+        self.in_flight.push_back(InFlight {
+            cells: VecDeque::from([Cell::new(key)]),
+            generation,
+            base,
+        });
+        self.counts.requests += 1;
     }
 
     /// Paged mode: admit read-ahead whole-row atomically in strict direction
@@ -1421,14 +1478,17 @@ impl<I> Tiles<I> {
                 .filter(|(_, entry)| !entry.wanted)
                 .map(|(key, entry)| (false, true, false, entry.painted, true, key.clone())),
         );
-        // The page just left goes last and page 1 before it: a reader returns to them.
+        // The view where a motion began goes last, before it the page just left and page 1:
+        // a reader returns to them.
         let just_left = retained
             .iter()
             .filter(|(_, _, wanted, _, _, key)| !wanted && !self.is_thumbnail(key))
             .max_by_key(|(_, _, _, painted, ..)| *painted)
             .map(|(.., key)| key.page);
         retained.sort_by_key(|(stand_in, same_active_scale, wanted, painted, _, key)| {
-            let returned_to = if just_left == Some(key.page) {
+            let returned_to = if self.rested.contains(key) {
+                3
+            } else if just_left == Some(key.page) {
                 2
             } else {
                 u8::from(key.page == 1)
@@ -1634,51 +1694,38 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
-        self.in_flight.push_back(InFlight {
-            key: key.clone(),
-            generation,
-            base: false,
-            abandoned_lease: None,
-        });
-        self.counts.requests += 1;
+        self.sent(&key, generation, false);
         Some(key)
     }
 
-    /// The area around the tiles of `key`'s page that are still to be drawn
-    /// for the same view, `[x, y, width, height]` from `key`'s corner. `None`
-    /// for the last one and for thumbnails.
+    /// The area around the visible tiles of `key`'s page that are still to be drawn,
+    /// `[x, y, width, height]` from `key`'s corner. `None` for the last one and for
+    /// everything that is not visible.
     pub fn unfinished_area(&self, key: &TileKey) -> Option<[i32; 4]> {
-        let area = |keys: &[TileKey]| {
-            let [mut left, mut top, width, height] = key.rect;
-            let (mut right, mut bottom) = (left + width, top + height);
-            for other in keys.iter().filter(|other| {
-                other.same_raster(key)
-                    && self.entries.get(*other).is_some_and(|entry| {
-                        matches!(entry.state, State::Reserved | State::Decoding)
-                    })
-            }) {
-                let [x, y, width, height] = other.rect;
-                (left, top) = (left.min(x), top.min(y));
-                (right, bottom) = (right.max(x + width), bottom.max(y + height));
-            }
-            [left, top, right - left, bottom - top]
-        };
         let visible = &self.plan[..self.viewport_plan_len];
-        let area = if visible.contains(key) {
-            area(visible)
-        } else if self.ahead.contains(key) {
-            area(&self.ahead)
-        } else {
+        if !visible.contains(key) {
             return None;
-        };
-        let [x, y, width, height] = area;
+        }
+        let [mut left, mut top, width, height] = key.rect;
+        let (mut right, mut bottom) = (left + width, top + height);
+        for other in visible.iter().filter(|other| {
+            other.same_raster(key)
+                && self
+                    .entries
+                    .get(*other)
+                    .is_some_and(|entry| matches!(entry.state, State::Reserved | State::Decoding))
+        }) {
+            let [x, y, width, height] = other.rect;
+            (left, top) = (left.min(x), top.min(y));
+            (right, bottom) = (right.max(x + width), bottom.max(y + height));
+        }
+        let area = [left, top, right - left, bottom - top];
         (area != key.rect).then(|| {
             [
-                x as i32 - key.rect[0] as i32,
-                y as i32 - key.rect[1] as i32,
-                width as i32,
-                height as i32,
+                left as i32 - key.rect[0] as i32,
+                top as i32 - key.rect[1] as i32,
+                area[2] as i32,
+                area[3] as i32,
             ]
         })
     }
@@ -1700,23 +1747,16 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| entry.base && matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
-        self.in_flight.push_back(InFlight {
-            key: key.clone(),
-            generation,
-            base: true,
-            abandoned_lease: None,
-        });
-        self.counts.requests += 1;
+        self.sent(&key, generation, true);
         Some(key)
     }
 
     pub fn defer_base(&mut self, generation: u64) {
         if let Some(position) = self.in_flight.iter().position(|slot| {
-            slot.generation == generation && slot.base && slot.abandoned_lease.is_none()
+            slot.generation == generation && slot.base && slot.cells[0].abandoned_lease.is_none()
         }) {
             let slot = self.in_flight.remove(position).expect("positioned");
-            if let Some(entry) = self.entries.get_mut(&slot.key) {
+            if let Some(entry) = self.entries.get_mut(&slot.cells[0].key) {
                 entry.state = State::Reserved;
             }
             self.counts.requests = self.counts.requests.saturating_sub(1);
@@ -1787,11 +1827,11 @@ impl<I> Tiles<I> {
             .iter()
             .find(|slot| slot.generation == generation)
             && slot.base
-            && slot.abandoned_lease.is_none()
+            && slot.cells[0].abandoned_lease.is_none()
             && !cancelled
-            && self.base_plan.contains(&slot.key)
+            && self.base_plan.contains(&slot.cells[0].key)
         {
-            self.base_failures.insert(slot.key.clone());
+            self.base_failures.insert(slot.cells[0].key.clone());
         }
         self.deliver(generation, false, cancelled, ledger);
     }
@@ -1810,15 +1850,51 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
-        self.in_flight.push_back(InFlight {
-            key: key.clone(),
-            generation,
-            base: false,
-            abandoned_lease: None,
-        });
-        self.counts.requests += 1;
+        self.sent(&key, generation, false);
         Some(key)
+    }
+
+    /// The missing cells beside `key`, which was just asked for, join its request: a row is
+    /// drawn as one picture. Returns the rectangle of them all.
+    pub fn take_row(&mut self, key: TileKey) -> TileKey {
+        let slot = self.in_flight.back_mut().expect("just sent");
+        let mut row = key;
+        while let Some(next) = self.ahead.iter().find(|next| {
+            let [x, y, width, height] = next.rect;
+            let bytes = u64::from(row.rect[2] + width) * u64::from(height) * 4;
+            next.same_raster(&row)
+                && (y, height) == (row.rect[1], row.rect[3])
+                && (x == row.rect[0] + row.rect[2] || x + width == row.rect[0])
+                && bytes < ROW_BYTES
+                && self
+                    .entries
+                    .get(*next)
+                    .is_some_and(|entry| matches!(entry.state, State::Reserved))
+        }) {
+            self.entries.get_mut(next).expect("found").state = State::Decoding;
+            if next.rect[0] < row.rect[0] {
+                row.rect[0] = next.rect[0];
+                slot.cells.push_front(Cell::new(next));
+            } else {
+                slot.cells.push_back(Cell::new(next));
+            }
+            row.rect[2] += next.rect[2];
+        }
+        row
+    }
+
+    /// Where the cells of a request lie in its picture, `[x, width]` each. None for a
+    /// picture that is one cell.
+    pub fn spans(&self, generation: u64) -> Vec<[u32; 2]> {
+        let slot = |slot: &&InFlight| slot.generation == generation && slot.cells.len() > 1;
+        self.in_flight
+            .iter()
+            .find(slot)
+            .map_or_else(Vec::new, |slot| {
+                let left = slot.cells[0].key.rect[0];
+                let span = |cell: &Cell| [cell.key.rect[0] - left, cell.key.rect[2]];
+                slot.cells.iter().map(span).collect()
+            })
     }
 
     /// The next viewport tile request to send, if the policy allows one more in flight.
@@ -1966,23 +2042,24 @@ impl<I> Tiles<I> {
     /// its reply or cancellation arrives so returning to `key` can dispatch a
     /// fresh decode immediately.
     fn abandon_decoding(&mut self, key: &TileKey) {
-        let Some(slot) = self
+        let Some(cell) = self
             .in_flight
             .iter_mut()
-            .find(|slot| slot.abandoned_lease.is_none() && slot.key == *key)
+            .flat_map(|slot| &mut slot.cells)
+            .find(|cell| cell.abandoned_lease.is_none() && cell.key == *key)
         else {
             return;
         };
         if let Some(entry) = self.entries.remove(key) {
-            slot.abandoned_lease = Some(entry.lease);
+            cell.abandoned_lease = Some(entry.lease);
         }
     }
 
-    fn retire_in_flight(&mut self, slot: InFlight, ledger: &mut Ledger) {
-        if let Some(lease) = slot.abandoned_lease {
+    fn retire_in_flight(&mut self, cell: Cell, ledger: &mut Ledger) {
+        if let Some(lease) = cell.abandoned_lease {
             ledger.release(lease);
         } else {
-            let _ = self.retire(&slot.key, ledger);
+            let _ = self.retire(&cell.key, ledger);
         }
     }
 
@@ -2028,10 +2105,9 @@ impl<I> Tiles<I> {
     /// Only requests already sent need interest renewed. The same admission
     /// decision keeps their leases and accepts their replies.
     pub fn reader_plan(&self) -> Vec<TileKey> {
-        self.in_flight
-            .iter()
-            .filter(|slot| slot.abandoned_lease.is_none())
-            .map(|slot| &slot.key)
+        self.cells()
+            .filter(|cell| cell.abandoned_lease.is_none())
+            .map(|cell| &cell.key)
             .chain(self.rail_in_flight.iter().map(|(key, ..)| key))
             .filter(|key| self.still_wanted(key) && !self.refused(key))
             .cloned()
@@ -2066,12 +2142,17 @@ impl<I> Tiles<I> {
     }
 
     /// The view process replies in send order. A tile reply carries no
-    /// page number, so only its queued request can identify that page.
+    /// page number, so only its queued request can identify that page. Of a row it is a
+    /// cell that is still wanted, if there is one.
     pub fn pending(&self, generation: u64) -> Option<&TileKey> {
         self.in_flight
             .iter()
             .find(|slot| slot.generation == generation)
-            .map(|slot| &slot.key)
+            .and_then(|slot| {
+                let mut keys = slot.cells.iter().map(|cell| &cell.key);
+                let first = keys.clone().next();
+                keys.find(|key| self.still_wanted(key)).or(first)
+            })
             .or_else(|| {
                 self.rail_in_flight
                     .iter()
@@ -2085,7 +2166,7 @@ impl<I> Tiles<I> {
         while let Some(item) = self
             .in_flight
             .iter()
-            .find(|item| item.key.document == document)
+            .find(|item| item.cells[0].key.document == document)
         {
             self.cancelled(item.generation, ledger);
         }
@@ -2116,32 +2197,33 @@ impl<I> Tiles<I> {
             .iter()
             .position(|slot| slot.generation == generation)
         {
-            let slot = self.in_flight.remove(position).expect("positioned");
-            if let Some(lease) = slot.abandoned_lease {
-                self.counts.stale += u64::from(ok);
-                ledger.release(lease);
-                self.replan |= self.held_deferred;
-                if self.ahead_deferred
-                    && self
-                        .in_flight
-                        .iter()
-                        .all(|other| other.abandoned_lease.is_none())
-                {
-                    self.replan = true;
+            // A picture fills one cell after the other. A failure ends them all.
+            let slot = &mut self.in_flight[position];
+            let answered = if ok { 1 } else { slot.cells.len() };
+            let cells: Vec<Cell> = slot.cells.drain(..answered).collect();
+            if slot.cells.is_empty() {
+                self.in_flight.remove(position);
+            }
+            for cell in cells {
+                if let Some(lease) = cell.abandoned_lease {
+                    self.counts.stale += u64::from(ok);
+                    ledger.release(lease);
+                    self.replan |= self.held_deferred
+                        || self.ahead_deferred && self.abandoned().next().is_none();
+                    continue;
                 }
-                return Delivery::Stale;
+                let key = cell.key;
+                if !ok || !self.still_wanted(&key) {
+                    self.counts.stale += u64::from(ok);
+                    let _ = self.retire(&key, ledger);
+                    self.replan |= self.held_deferred;
+                    continue;
+                }
+                self.counts.delivered += 1;
+                self.entries.get_mut(&key).expect("in flight").state = State::CpuReady;
+                return Delivery::Ready(key);
             }
-            let key = slot.key;
-            let wanted = self.entries.get(&key).is_some_and(|entry| entry.wanted);
-            if !ok || !wanted {
-                self.counts.stale += u64::from(ok);
-                let _ = self.retire(&key, ledger);
-                self.replan |= self.held_deferred;
-                return Delivery::Stale;
-            }
-            self.counts.delivered += 1;
-            self.entries.get_mut(&key).expect("in flight").state = State::CpuReady;
-            return Delivery::Ready(key);
+            return Delivery::Stale;
         }
         let Some(position) = self
             .rail_in_flight
@@ -2174,9 +2256,12 @@ impl<I> Tiles<I> {
     pub fn lost_in_flight(&mut self, ledger: &mut Ledger) {
         let had = !self.in_flight.is_empty() || !self.rail_in_flight.is_empty();
         let mut released_abandoned = false;
-        while let Some(slot) = self.in_flight.pop_front() {
-            released_abandoned |= slot.abandoned_lease.is_some();
-            self.retire_in_flight(slot, ledger);
+        for cell in std::mem::take(&mut self.in_flight)
+            .into_iter()
+            .flat_map(|slot| slot.cells)
+        {
+            released_abandoned |= cell.abandoned_lease.is_some();
+            self.retire_in_flight(cell, ledger);
         }
         if released_abandoned && self.ahead_deferred {
             self.replan = true;
@@ -2260,15 +2345,16 @@ impl<I> Tiles<I> {
     }
 
     /// Whether the in-flight request for `generation` belongs to a tile in the
-    /// current visible viewport plan.
+    /// current visible viewport plan. Of a row, one cell in view is enough.
     pub fn pending_in_viewport(&self, generation: u64) -> bool {
         self.in_flight
             .iter()
             .find(|slot| slot.generation == generation)
             .is_some_and(|slot| {
-                slot.abandoned_lease.is_none()
-                    && !slot.base
-                    && self.viewport_plan().contains(&slot.key)
+                !slot.base
+                    && slot.cells.iter().any(|cell| {
+                        cell.abandoned_lease.is_none() && self.viewport_plan().contains(&cell.key)
+                    })
             })
     }
 
@@ -3305,8 +3391,12 @@ impl<I> Tiles<I> {
 
     /// Ends a painted frame. Tiles retired before the previous frame are no
     /// longer referenced by the renderer: their images drop and their
-    /// leases go back. Returns the images to drop from the window.
-    pub fn frame_painted(&mut self, ledger: &mut Ledger) -> Vec<I> {
+    /// leases go back. What neither of the last two frames showed keeps one copy:
+    /// it is uploaded again when it comes back. Returns the images to drop from the window.
+    pub fn frame_painted(&mut self, ledger: &mut Ledger) -> Vec<I>
+    where
+        I: Clone,
+    {
         self.frame += 1;
         let frame = self.frame;
         let mut dropped = Vec::new();
@@ -3320,6 +3410,18 @@ impl<I> Tiles<I> {
                 dropped.extend(image);
             } else {
                 index += 1;
+            }
+        }
+        for (key, entry) in &mut self.entries {
+            // A held frame paints its tiles without naming them here.
+            if let State::Retained(image) = &entry.state
+                && entry.lease.gpu() > 0
+                && entry.painted + 2 < frame
+                && !(entry.thumbnail || entry.base || self.held.contains(key))
+            {
+                ledger.charge_gpu(&mut entry.lease, 0);
+                dropped.push(image.clone());
+                released = true;
             }
         }
         if released && (self.ahead_deferred || self.held_deferred) {
@@ -3442,11 +3544,11 @@ impl<I> Tiles<I> {
         if self.held_deferred {
             return false;
         }
-        self.in_flight.iter().all(|slot| {
-            slot.abandoned_lease.is_none()
+        self.cells().all(|cell| {
+            cell.abandoned_lease.is_none()
                 && self
                     .entries
-                    .get(&slot.key)
+                    .get(&cell.key)
                     .is_some_and(|entry| entry.ahead && entry.wanted)
         }) && self.rail_in_flight.iter().all(|(key, _, _)| {
             self.entries
@@ -3470,11 +3572,13 @@ impl<I> Tiles<I> {
         self.in_flight
             .iter()
             .filter(|slot| {
-                slot.abandoned_lease.is_none()
-                    && self
-                        .entries
-                        .get(&slot.key)
-                        .is_some_and(|entry| entry.wanted && !entry.ahead)
+                slot.cells.iter().any(|cell| {
+                    cell.abandoned_lease.is_none()
+                        && self
+                            .entries
+                            .get(&cell.key)
+                            .is_some_and(|entry| entry.wanted && !entry.ahead)
+                })
             })
             .count()
     }
@@ -3498,16 +3602,19 @@ impl<I> Tiles<I> {
     }
 
     pub fn has_in_flight_outside(&self, keep: &[TileKey]) -> bool {
-        self.in_flight
-            .iter()
-            .any(|s| s.abandoned_lease.is_none() && !keep.contains(&s.key))
+        self.cells()
+            .any(|cell| cell.abandoned_lease.is_none() && !keep.contains(&cell.key))
     }
 
     #[cfg(test)]
     pub fn in_flight_entries(&self) -> Vec<(TileKey, u64)> {
         self.in_flight
             .iter()
-            .map(|slot| (slot.key.clone(), slot.generation))
+            .flat_map(|slot| {
+                slot.cells
+                    .iter()
+                    .map(|cell| (cell.key.clone(), slot.generation))
+            })
             .collect()
     }
 
@@ -3765,6 +3872,47 @@ mod tests {
 
     const PADDED_512_BYTES: u64 = 514 * 514 * 4;
 
+    /// The pictures in a window's graphics memory, each with its bytes and the frames since it
+    /// was last shown. An upload leaves once, after two frames without it, and the ledger counts
+    /// exactly what is here. The end of a hold can be one frame sooner: GPUI then keeps what the
+    /// last frame showed.
+    #[derive(Default)]
+    struct Glass(std::collections::HashMap<u32, (u64, u32)>);
+
+    impl Glass {
+        /// A frame showed these pictures, and then the view handed back what `left`.
+        #[track_caller]
+        fn frame(&mut self, shown: Vec<(u32, u64)>, left: Vec<u32>, ledger: &Ledger) {
+            self.0.values_mut().for_each(|(_, unseen)| *unseen += 1);
+            for (image, bytes) in shown {
+                self.0.entry(image).or_insert((bytes, 0)).1 = 0;
+            }
+            for image in left {
+                let was = self.0.remove(&image);
+                assert!(
+                    was.is_some_and(|(_, unseen)| unseen >= 2),
+                    "{image} {was:?}"
+                );
+            }
+            self.counted(ledger);
+        }
+
+        /// The view handed these back without a frame. What was never uploaded is not here.
+        #[track_caller]
+        fn released(&mut self, left: Vec<u32>, ledger: &Ledger) {
+            for image in left {
+                self.0.remove(&image);
+            }
+            self.counted(ledger);
+        }
+
+        #[track_caller]
+        fn counted(&self, ledger: &Ledger) {
+            let bytes: u64 = self.0.values().map(|(bytes, _)| bytes).sum();
+            assert_eq!(bytes, ledger.gpu(), "in the window, in the ledger");
+        }
+    }
+
     fn key(document: u64, page: u32, scale: f64, x: u32) -> TileKey {
         TileKey {
             document,
@@ -3992,16 +4140,49 @@ mod tests {
 
     /// Requests and delivers every wanted tile and rail thumbnail, then paints two frames.
     fn settle(tiles: &mut Tiles<u32>, ledger: &mut Ledger, generation: u64) {
+        decode(tiles, ledger, generation);
+        paint(tiles, ledger);
+    }
+
+    /// Everything asked for arrives, each as its own picture.
+    fn decode(tiles: &mut Tiles<u32>, ledger: &mut Ledger, generation: u64) {
         let mut seq = generation * 100;
         while let Some(key) = tiles.next_request(seq, ledger) {
-            arrive(tiles, seq, &key, 0, ledger);
+            arrive(tiles, seq, &key, seq as u32, ledger);
             seq += 1;
         }
         while let Some(key) = tiles.next_rail_request(seq, ledger) {
-            arrive(tiles, seq, &key, 0, ledger);
+            arrive(tiles, seq, &key, seq as u32, ledger);
             seq += 1;
         }
-        paint(tiles, ledger);
+    }
+
+    /// A frame that shows the plan and these stand-ins.
+    #[track_caller]
+    fn show(glass: &mut Glass, tiles: &mut Tiles<u32>, ledger: &mut Ledger, also: &[TileKey]) {
+        let keys: Vec<TileKey> = tiles.plan.iter().chain(also).cloned().collect();
+        let mut shown = Vec::new();
+        for key in &keys {
+            let preview = tiles.disk_thumbnails.get(key).map(|entry| &entry.image);
+            if let Some(&image) = tiles.image(key).or(preview) {
+                let uploaded = tiles.painted(key, ledger);
+                let new = !glass.0.contains_key(&image);
+                assert_eq!(uploaded, new, "uploaded when it is not in the window");
+                shown.push((image, key.bytes()));
+            }
+        }
+        let left = tiles.frame_painted(ledger);
+        glass.frame(shown, left, ledger);
+    }
+
+    /// Closed, the view leaves nothing in the window and nothing in the ledger.
+    #[track_caller]
+    fn leaves_nothing(mut glass: Glass, tiles: &mut Tiles<u32>, ledger: &mut Ledger) {
+        tiles.close(ledger);
+        for _ in 0..2 {
+            show(&mut glass, tiles, ledger, &[]);
+        }
+        assert!(glass.0.is_empty() && ledger.is_empty());
     }
 
     fn paint(tiles: &mut Tiles<u32>, ledger: &mut Ledger) {
@@ -4054,7 +4235,8 @@ mod tests {
                 Some([-512, 0, 1536, 512]),
                 Some([0, 0, 1536, 512]),
                 None,
-                Some([0, 0, 1024, 512]),
+                // What is read ahead is asked by rows and needs no area.
+                None,
                 None,
             ]
         );
@@ -4123,7 +4305,7 @@ mod tests {
         assert_eq!(ledger.cpu(), PADDED_512_BYTES);
         tiles.close(&mut ledger);
         assert_eq!(tiles.frame_painted(&mut ledger), Vec::<u32>::new());
-        assert_eq!(tiles.frame_painted(&mut ledger), vec![0]);
+        assert_eq!(tiles.frame_painted(&mut ledger), vec![100]);
         assert!(ledger.is_empty());
     }
 
@@ -4374,10 +4556,12 @@ mod tests {
         // them as stand-ins during decode, and zooming back uses fitWidth as stand-ins.
         let mut ledger = limited(3 * PADDED_512_BYTES, 1, 1);
         let mut tiles = Tiles::<u32>::default();
+        let mut glass = Glass::default();
 
         // 1. Zoom to 2.1x (8 tiles = 8 MiB CPU + 8 MiB GPU).
         tiles.plan(at_2p1.clone(), &mut ledger);
-        settle(&mut tiles, &mut ledger, 1);
+        decode(&mut tiles, &mut ledger, 1);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
         assert!(tiles.at_rest());
         assert_eq!(
             (ledger.cpu(), ledger.gpu()),
@@ -4394,7 +4578,8 @@ mod tests {
         assert_eq!(tiles.stand_ins(&at_fit[0]).count(), 8);
 
         // 3. Finish fitWidth decode/paint -> at_rest -> tight budget reclaims all 2.1x tiles.
-        settle(&mut tiles, &mut ledger, 2);
+        decode(&mut tiles, &mut ledger, 2);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
         assert!(tiles.at_rest());
         assert_eq!(
             (ledger.cpu(), ledger.gpu()),
@@ -4402,9 +4587,10 @@ mod tests {
         );
         assert_eq!(tiles.retire_other_scales(&mut ledger), 8);
         assert_eq!(tiles.draining(), 8);
-        assert!(tiles.frame_painted(&mut ledger).is_empty());
-        let dropped = tiles.frame_painted(&mut ledger);
-        assert_eq!(dropped.len(), 8);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
+        assert_eq!(glass.0.len(), 8 + 3);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
+        assert_eq!(glass.0.len(), 3);
         assert_eq!(tiles.draining(), 0);
         // Only the 3 fitWidth tiles remain.
         assert_eq!(
@@ -4423,17 +4609,21 @@ mod tests {
         );
         assert_eq!(tiles.next_request(4, &ledger), Some(at_2p1[0].clone()));
         arrive(&mut tiles, 4, &at_2p1[0], 99, &mut ledger);
-        settle(&mut tiles, &mut ledger, 5);
+        show(&mut glass, &mut tiles, &mut ledger, &at_fit);
+        decode(&mut tiles, &mut ledger, 5);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
         assert!(tiles.at_rest());
         // Settling at 2.1x sheds the remaining 1.0x tiles under the tight pool.
         assert_eq!(tiles.retire_other_scales(&mut ledger), 3);
-        assert!(tiles.frame_painted(&mut ledger).is_empty());
-        assert_eq!(tiles.frame_painted(&mut ledger).len(), 3);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
+        assert_eq!(glass.0.len(), 8);
         assert!(at_fit.iter().all(|k| tiles.image(k).is_none()));
         assert_eq!(
             (ledger.cpu(), ledger.gpu()),
             (8 * PADDED_512_BYTES, 8 * PADDED_512_BYTES)
         );
+        leaves_nothing(glass, &mut tiles, &mut ledger);
     }
 
     /// Regression test for zoom-grace blanks after retiring older scales:
@@ -7408,7 +7598,7 @@ mod tests {
         assert_eq!(ledger.used(), charged);
         assert_eq!(
             tiles.release_non_visible(&mut ledger, false, |_| false),
-            vec![0]
+            vec![100]
         );
         assert_eq!(ledger.used(), 0);
     }
@@ -7417,13 +7607,14 @@ mod tests {
     fn release_non_visible_keeps_only_current_viewport_and_active_stand_in() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
         let mut tiles = Tiles::<u32>::default();
+        let mut glass = Glass::default();
 
         // Page 2 painted first, then move to Page 1 with read-ahead Page 3,
         // a rail thumbnail, a disk thumbnail, and a whole-page base on Page 1.
         let page2 = vec![key(1, 2, 1.0, 0), key(1, 2, 1.0, 512)];
         tiles.plan(page2.clone(), &mut ledger);
-        settle(&mut tiles, &mut ledger, 20);
-        paint(&mut tiles, &mut ledger);
+        decode(&mut tiles, &mut ledger, 20);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
 
         let page1 = vec![key(1, 1, 1.0, 0), key(1, 1, 1.0, 512)];
         let ahead3 = vec![key(1, 3, 1.0, 0)];
@@ -7441,46 +7632,54 @@ mod tests {
             vec![base_key.clone()],
             &mut ledger,
         );
-        settle(&mut tiles, &mut ledger, 10);
+        decode(&mut tiles, &mut ledger, 10);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
         // Settle the pending base tile so read-ahead (`ahead3`) is unblocked
         // and uploaded before testing hidden-window vs low-memory release.
         let mut base_seq = 1050;
         while let Some(key) = tiles.next_base_request(base_seq) {
-            arrive(&mut tiles, base_seq, &key, 0, &mut ledger);
+            arrive(&mut tiles, base_seq, &key, base_seq as u32, &mut ledger);
             base_seq += 1;
         }
-        settle(&mut tiles, &mut ledger, 11);
+        decode(&mut tiles, &mut ledger, 11);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
         assert!(tiles.insert_cached_thumbnail(disk_thumb.clone(), 50, &mut ledger));
-        paint(&mut tiles, &mut ledger);
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
         assert!(tiles.len() > page1.len());
 
         // Page 2 is the page beside the one in view. At rest it stays, and so does the plan.
-        let before = tiles.len();
+        let (before, used) = (tiles.len(), ledger.used());
         assert!(tiles.release_left_behind(0..=2, &mut ledger).is_empty());
-        assert_eq!(tiles.len(), before);
-        // Two pages away it goes, without waiting for another frame.
-        assert_eq!(
-            tiles.release_left_behind(3..=3, &mut ledger).len(),
-            page2.len()
+        assert_eq!((tiles.len(), ledger.used()), (before, used));
+        // Two pages away it goes at once. Its one copy is in memory, the window has none left.
+        assert!(
+            page2
+                .iter()
+                .all(|key| !glass.0.contains_key(tiles.image(key).unwrap()))
         );
-        assert_eq!(tiles.len(), before - page2.len());
+        assert!(tiles.release_left_behind(3..=3, &mut ledger).is_empty());
+        let freed: u64 = page2.iter().map(TileKey::bytes).sum();
+        assert_eq!(
+            (tiles.len(), ledger.used()),
+            (before - page2.len(), used - freed)
+        );
 
         // A tab behind another one keeps its page and the thumbnail on screen, without textures.
-        tiles.release_non_visible(&mut ledger, true, |_| false);
+        let behind = tiles.release_non_visible(&mut ledger, true, |_| false);
+        glass.released(behind, &ledger);
         assert_eq!(tiles.len(), page1.len() + 1);
-        assert!(!tiles.release_textures(&mut ledger).is_empty());
-        assert_eq!(ledger.gpu(), 0);
-        for key in &page1 {
-            assert!(
-                tiles.painted(key, &mut ledger),
-                "shown again, it is uploaded again"
-            );
-        }
+        let textures = tiles.release_textures(&mut ledger);
+        glass.released(textures, &ledger);
+        assert_eq!((glass.0.len(), ledger.gpu()), (0, 0));
+        // Shown again, it is uploaded again.
+        show(&mut glass, &mut tiles, &mut ledger, &[]);
+        assert!(glass.0.len() >= page1.len());
 
         // Low-memory release drops older off-screen pages, read-ahead,
         // thumbnails, and unneeded bases, keeping only visible page 1 intact.
         let dropped = tiles.release_non_visible(&mut ledger, false, |_| false);
         assert!(!dropped.is_empty(), "off-screen images must be returned");
+        glass.released(dropped, &ledger);
         assert_eq!(tiles.len(), page1.len(), "only visible page 1 tiles remain");
         assert_eq!(tiles.draining(), 0, "immediate drain clears draining queue");
         let expected_visible_bytes: u64 = page1.iter().map(|k| k.bytes() * 2).sum();
@@ -7494,7 +7693,8 @@ mod tests {
         // the active stand-in group so restoring never shows a blank shell.
         let zoomed = vec![key(1, 1, 2.0, 0), key(1, 1, 2.0, 512)];
         tiles.plan(zoomed.clone(), &mut ledger);
-        let _ = tiles.release_non_visible(&mut ledger, false, |_| false);
+        let dropped = tiles.release_non_visible(&mut ledger, false, |_| false);
+        glass.released(dropped, &ledger);
         assert!(
             matches!(
                 tiles.reveal_page(&zoomed[0], &zoomed),
@@ -7502,6 +7702,7 @@ mod tests {
             ),
             "incomplete visible page keeps its active stand-in"
         );
+        leaves_nothing(glass, &mut tiles, &mut ledger);
     }
 
     #[test]
@@ -7780,6 +7981,26 @@ mod tests {
         ends_empty(&mut tiles, &mut ledger);
     }
 
+    /// A request that fails only stops what is in view: one cell of its row in view is enough.
+    #[test]
+    fn a_row_half_in_view_counts_as_in_view() {
+        let mut ledger = limited(1 << 28, 2, 1);
+        let mut tiles = Tiles::<u32>::default();
+        let (shown, row) = (key(1, 2, 1.0, 0), [0, 512, 1024].map(|x| key(1, 3, 1.0, x)));
+        tiles.plan_ahead(vec![shown.clone()], row.to_vec(), &mut ledger);
+        assert_eq!(tiles.next_request(1, &ledger), Some(shown.clone()));
+        assert!(tiles.pending_in_viewport(1));
+        arrive(&mut tiles, 1, &shown, 0, &mut ledger);
+        let first = tiles.next_ahead_request(2, &ledger).unwrap();
+        tiles.take_row(first);
+        assert_eq!(tiles.spans(2).len(), 3);
+        assert!(!tiles.pending_in_viewport(2), "read ahead only");
+        tiles.plan(vec![row[2].clone()], &mut ledger);
+        assert!(tiles.pending_in_viewport(2), "its last cell came into view");
+        tiles.plan(vec![shown], &mut ledger);
+        assert!(!tiles.pending_in_viewport(2), "nobody waits for it");
+    }
+
     #[test]
     fn views_left_behind_make_room_for_the_rows_a_scroll_comes_to() {
         let bytes = key(1, 1, 1.0, 0).bytes();
@@ -7789,7 +8010,7 @@ mod tests {
             (8, 48, 6, vec![], vec![1, 4, 5]),
             (8, 64, 6, vec![5], vec![1, 4]),
             (8, 66, 6, vec![5], vec![1, 4]),
-            (2, 64, 20, vec![1, 19], vec![2, 3]),
+            (2, 64, 40, vec![1, 39], vec![2, 3, 9]),
         ] {
             let view = |page: u32| -> Vec<TileKey> {
                 let rows = 0..rows;
@@ -7797,6 +8018,7 @@ mod tests {
             };
             let mut ledger = limited(bytes * share / 2, 2, 1);
             let mut tiles = Tiles::<u32>::default();
+            let mut glass = Glass::default();
             let ready = |tiles: &Tiles<u32>, page| {
                 let mut keys = view(page).into_iter();
                 keys.all(|key| tiles.image(&key).is_some())
@@ -7805,13 +8027,15 @@ mod tests {
                 if share == 66 && page == last {
                     let preview = key(1, 9, 0.25, 0);
                     assert!(tiles.insert_cached_thumbnail(preview.clone(), 9, &mut ledger));
-                    tiles.painted(&preview, &mut ledger);
-                    tiles.frame_painted(&mut ledger);
+                    show(&mut glass, &mut tiles, &mut ledger, &[preview]);
                 }
                 // Frames follow only while the view asks for them, and that ends.
                 let ended = (0..6).any(|frame| {
                     tiles.plan_ahead(view(page), view(page + 1), &mut ledger);
-                    settle(&mut tiles, &mut ledger, u64::from(page) * 10 + frame);
+                    decode(&mut tiles, &mut ledger, u64::from(page) * 10 + frame);
+                    show(&mut glass, &mut tiles, &mut ledger, &[]);
+                    let (.., target) = tiles.reserve_budget(&ledger);
+                    assert!(ledger.used() <= target, "{} {target}", ledger.used());
                     tiles.draining() == 0 && !tiles.needs_plan()
                 });
                 assert!(ended, "page {page} kept asking for a new plan");
@@ -7826,8 +8050,101 @@ mod tests {
             for page in go {
                 assert!(!ready(&tiles, page), "page {page} stayed, share {share}");
             }
-            ends_empty(&mut tiles, &mut ledger);
+            leaves_nothing(glass, &mut tiles, &mut ledger);
         }
+    }
+
+    /// A tile that left the glass gives its graphics copy back two frames later, and is uploaded
+    /// again when it returns. What a frame still shows keeps both, planned or not.
+    #[test]
+    fn what_left_the_glass_keeps_one_copy() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let (old, new) = (key(1, 2, 1.0, 0), key(1, 2, 2.0, 0));
+        tiles.plan(vec![old.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(1, &ledger), Some(old.clone()));
+        arrive(&mut tiles, 1, &old, 7, &mut ledger);
+        paint(&mut tiles, &mut ledger);
+        // A zoom step: the old picture stands in, named by the frame or held by it.
+        tiles.plan(vec![new.clone()], &mut ledger);
+        for held in [false, true] {
+            tiles.set_held(held.then(|| old.clone()), &mut ledger);
+            for _ in 0..4 {
+                if !held {
+                    tiles.painted(&old, &mut ledger);
+                }
+                assert!(tiles.frame_painted(&mut ledger).is_empty());
+            }
+            assert_eq!(ledger.gpu(), old.bytes());
+        }
+        assert_eq!(tiles.next_request(2, &ledger), Some(new.clone()));
+        arrive(&mut tiles, 2, &new, 8, &mut ledger);
+        tiles.painted(&old, &mut ledger);
+        tiles.clear_held(false, &mut ledger);
+        let mut gone = Vec::new();
+        for _ in 0..4 {
+            tiles.painted(&new, &mut ledger);
+            gone.push(tiles.frame_painted(&mut ledger));
+        }
+        assert_eq!(gone, [vec![], vec![], vec![7], vec![]]);
+        assert_eq!(ledger.gpu(), new.bytes());
+        tiles.plan(vec![old.clone()], &mut ledger);
+        assert_eq!(tiles.image(&old), Some(&7));
+        assert!(tiles.painted(&old, &mut ledger), "uploaded again");
+        ends_empty(&mut tiles, &mut ledger);
+    }
+
+    /// What a motion passes gives way before the view it began at, and the room stays the same.
+    #[test]
+    fn the_view_a_motion_began_at_goes_last() {
+        let bytes = key(1, 1, 1.0, 0).bytes();
+        let view = |page: u32| -> Vec<TileKey> {
+            let tiles = 0..8;
+            tiles.map(|x| key(1, page, 1.0, x * 512)).collect()
+        };
+        let run = |share: u64, rests: bool| {
+            let mut ledger = limited(bytes * share / 2, 2, 1);
+            let mut tiles = Tiles::<u32>::default();
+            let mut peak = 0;
+            for page in 2..=10 {
+                for frame in 0..6 {
+                    tiles.plan_ahead(view(page), view(page + 1), &mut ledger);
+                    settle(&mut tiles, &mut ledger, u64::from(page) * 10 + frame);
+                    peak = peak.max(ledger.used());
+                }
+                if rests && page == 2 {
+                    tiles.rest_at(&view(page));
+                }
+                let ahead = view(page + 1);
+                assert!(tiles.all_ready(&ahead), "nothing read ahead after {page}");
+            }
+            let whole = tiles.all_ready(&view(2));
+            ends_empty(&mut tiles, &mut ledger);
+            (whole, peak)
+        };
+        let ((gone, before), (stays, after)) = (run(200, false), run(200, true));
+        assert!(!gone && stays && after <= before, "{before} {after}");
+        assert!(!run(48, true).0, "the rows ahead need its room here");
+    }
+
+    #[test]
+    fn a_view_kept_on_the_way_leaves_the_next_rows_their_room() {
+        let view = |page: u32| -> Vec<TileKey> {
+            let tiles = 0..8;
+            tiles.map(|x| key(1, page, 1.0, x * 512)).collect()
+        };
+        let mut ledger = limited(200 * PADDED_512_BYTES, 2, 1);
+        let mut tiles = Tiles::<u32>::default();
+        for page in [5, 4] {
+            tiles.plan(view(page), &mut ledger);
+            settle(&mut tiles, &mut ledger, u64::from(page));
+        }
+        // Pages 4 and 5 alone are as much as is read ahead.
+        let way = (2..=5).flat_map(view).collect();
+        tiles.plan_ahead(view(1), way, &mut ledger);
+        settle(&mut tiles, &mut ledger, 6);
+        assert!(tiles.all_ready(&view(2)), "the next view waits");
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
