@@ -45,21 +45,23 @@ jq -ceS \
     . as $listing
     | artifact("native-release-"+$v+"-"+$attempt) + {version:$v,
         legs: ["mac-arm64","win-x64","win-arm64","linux-x64","linux-arm64"]
-          | map(. as $leg | $listing | artifact("stable-"+$leg+"-"+$prefix+$attempt).id)};
+          | map(. as $leg | {key:$leg, value:($listing | artifact("stable-"+$leg+"-"+$prefix+$attempt))})
+          | from_entries};
   select(.total_count == (.artifacts|length))
   | {run:$run,attempt:$attempt,commit:$sha,appleTeam:$team,windowsPublisher:$publisher,
      outgoing:package("0.1.999";"low_"),incoming:package($version;""),
      # Both pins are compiled into the APK. A changed one needs a new rehearsal.
      android:(artifact("EVB-Viewer-"+$version+"-android-arm64-unsigned-"+$attempt+".apk") + {certificate:$certificate,otaKeys:$otaKeys})}
-  | select(([.android.id,.incoming.id,.outgoing.id,.incoming.legs[],.outgoing.legs[]] | unique | length) == 13)' paired-artifacts.json > paired-stable.json
+  | select(([.android.id,.incoming.id,.outgoing.id,(.incoming.legs[]|.id),(.outgoing.legs[]|.id)] | unique | length) == 13)' paired-artifacts.json > paired-stable.json
 
 if [[ "$1" == seal ]]; then
   jq -e --arg low "$OUTGOING_ID" --arg high "$INCOMING_ID" \
     --arg lowLegs "$OUTGOING_LEGS" --arg highLegs "$INCOMING_LEGS" \
     --arg lowHash "sha256:${OUTGOING_DIGEST#sha256:}" --arg highHash "sha256:${INCOMING_DIGEST#sha256:}" \
-    --arg android "$ANDROID_ID" --arg androidHash "sha256:$ANDROID_SHA256" \
-    '.android.id == $android and .android.digest == $androidHash and .outgoing.id == $low and .incoming.id == $high and
-     .outgoing.legs == ($lowLegs|split(",")) and .incoming.legs == ($highLegs|split(",")) and
+    --arg android "$ANDROID_ID" --arg androidHash "sha256:$ANDROID_SHA256" '
+    def leg_ids($pkg): ["mac-arm64","win-x64","win-arm64","linux-x64","linux-arm64"] | map($pkg.legs[.].id);
+    .android.id == $android and .android.digest == $androidHash and .outgoing.id == $low and .incoming.id == $high and
+     leg_ids(.outgoing) == ($lowLegs|split(",")) and leg_ids(.incoming) == ($highLegs|split(",")) and
      .outgoing.digest == $lowHash and .incoming.digest == $highHash' paired-stable.json
   exit 0
 fi
@@ -112,10 +114,11 @@ for system in mac-arm64 win-x64 win-arm64 linux-x64 linux-arm64; do
     def published($proof):
       [$latest[0].assets[] | select(.state == "uploaded" and .size > 0
         and .name == $proof.name and .digest == ("sha256:"+$proof.sha256))] | length == 1;
+    def leg($pkg): $pkg.legs[$system] + {version:$pkg.version};
     $pair[0] as $p
     | .schemaVersion == 1 and .commit == $p.commit and .system == $system and .result == "passed"
     and .routes == ["outgoing-to-public","public-to-incoming-replacement"]
-    and .paired == ($p | {run,attempt,outgoing:(.outgoing|{id,digest,version}),incoming:(.incoming|{id,digest,version})} + {publicVersion:$public})
+    and .paired == ($p | {run,attempt,outgoing:leg(.outgoing),incoming:leg(.incoming)} + {publicVersion:$public})
     and package(.outgoing;$p.outgoing.version) and package(.incoming;$p.incoming.version)
     and package(.public;$public) and published(.public)
     and (if $system == "mac-arm64" then published(.public.zip) else true end)

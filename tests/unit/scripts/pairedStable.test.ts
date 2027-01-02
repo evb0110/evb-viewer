@@ -47,13 +47,14 @@ it.skipIf(process.platform === 'win32')('promotes only the attested pair from th
         digest,
         size_in_bytes: readFileSync(join(root, 'archive.zip')).length,
     }));
+    const legDigest = (index: number, prefix: string) => 'sha256:' + createHash('sha256').update(`${prefix}:${index}`).digest('hex');
     for (const [index, prefix] of ['low_', ''].entries()) {
         for (const [i, leg] of ['mac-arm64', 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64'].entries()) {
             packages.push({
                 name: 'stable-' + leg + '-' + prefix + '1',
                 id: 20 + 10 * index + i,
                 expired: false,
-                digest,
+                digest: legDigest(i, prefix),
                 size_in_bytes: 1,
             });
         }
@@ -96,8 +97,8 @@ it.skipIf(process.platform === 'win32')('promotes only the attested pair from th
             paired: {
                 run: '123',
                 attempt: '1',
-                outgoing: { id: '10', digest, version: '0.1.999' },
-                incoming: { id: '11', digest, version: '0.2.3' },
+                outgoing: { id: String(20 + index), digest: legDigest(index, 'low_'), version: '0.1.999' },
+                incoming: { id: String(30 + index), digest: legDigest(index, ''), version: '0.2.3' },
                 publicVersion: '0.2.2',
             },
             ...(system.startsWith('win-') ? { installScope: 'current user', notCovered: ['all users, with elevation'] } : {}),
@@ -253,6 +254,15 @@ esac
         { commit: 'b'.repeat(40) },
         { routes: ['outgoing-to-public'] },
         { paired: { run: 'other' } },
+        {
+            paired: {
+                run: '123',
+                attempt: '1',
+                outgoing: { id: '21', digest: legDigest(1, 'low_'), version: '0.1.999' },
+                incoming: { id: '32', digest: legDigest(2, ''), version: '0.2.3' },
+                publicVersion: '0.2.2',
+            },
+        },
         { incoming: { name: 'EVB-Viewer-0.2.3-arm64-setup.exe', sha256: 'b'.repeat(64) } },
     ]) {
         const bad = receiptArtifact(2, patch);
@@ -271,3 +281,125 @@ esac
     expect(changed.status).not.toBe(0);
     expect(changed.stdout).toContain('differs from the attested rehearsal');
 });
+
+it.skipIf(process.platform === 'win32')(
+    'installedInputs.py downloads and verifies only the system own paired leg artifacts',
+    ({ onTestFinished }) => {
+        const root = mkdtempSync(join(tmpdir(), 'installed-inputs-'));
+        onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+        const repo = 'evb0110/evb-viewer';
+        const sha = 'a'.repeat(40);
+        const installerBytes = Buffer.from('signed linux deb payload');
+        const installerSha = createHash('sha256').update(installerBytes).digest('hex');
+
+        function makeLegZip(zipName: string, version: string, overrideReceipt: Record<string, unknown> = {}) {
+            const debName = `EVB-Viewer-${version}-amd64.deb`;
+            const bindingName = 'native-build-binding-linux-x64.json';
+            writeFileSync(join(root, debName), installerBytes);
+            writeFileSync(
+                join(root, bindingName),
+                JSON.stringify({
+                    schemaVersion: 1,
+                    leg: 'linux-x64',
+                    commit: sha,
+                    version,
+                    identity: 'stable',
+                    assets: [{ name: debName, sha256: installerSha, size: installerBytes.length }],
+                    ...overrideReceipt,
+                }),
+            );
+            rmSync(join(root, zipName), { force: true });
+            execFileSync('zip', ['-q', zipName, debName, bindingName], { cwd: root });
+            const zipBytes = readFileSync(join(root, zipName));
+            return {
+                digest: 'sha256:' + createHash('sha256').update(zipBytes).digest('hex'),
+                size_in_bytes: zipBytes.length,
+            };
+        }
+
+        const outgoing = makeLegZip('outgoing.zip', '0.1.999');
+        const incoming = makeLegZip('incoming.zip', '0.2.8');
+        const badCommit = makeLegZip('bad-commit.zip', '0.2.8', { commit: 'b'.repeat(40) });
+        const publicDeb = 'EVB-Viewer-0.2.7-amd64.deb';
+        writeFileSync(join(root, publicDeb), installerBytes);
+        writeFileSync(
+            join(root, 'public.json'),
+            JSON.stringify({
+                tag_name: 'v0.2.7',
+                draft: false,
+                prerelease: false,
+                assets: [{ name: publicDeb, state: 'uploaded', size: installerBytes.length, digest: 'sha256:' + installerSha }],
+            }),
+        );
+        writeFileSync(
+            join(root, 'gh'),
+            `#!/bin/bash
+set -eu
+case "$*" in
+  'api repos/evb0110/evb-viewer/actions/runs/55/artifacts?per_page=100') cat "${root}/artifacts.json" ;;
+  'api repos/evb0110/evb-viewer/actions/artifacts/201/zip') cat "${root}/outgoing.zip" ;;
+  'api repos/evb0110/evb-viewer/actions/artifacts/202/zip') cat "${root}/incoming.zip" ;;
+  'api repos/evb0110/evb-viewer/actions/artifacts/203/zip') cat "${root}/bad-commit.zip" ;;
+  'api repos/evb0110/evb-viewer/releases/latest') cat "${root}/public.json" ;;
+  release\\ download\\ v0.2.7*) cp "${root}/${publicDeb}" "$9/${publicDeb}" ;;
+  *) echo "unexpected gh: $*" >&2; exit 2 ;;
+esac
+`,
+            { mode: 0o755 },
+        );
+
+        const script = join(process.cwd(), 'scripts/release/rehearsal/installedInputs.py');
+        function runInputs(incomingId: string, incomingDigest: string, artifacts: unknown[]) {
+            const work = mkdtempSync(join(root, 'run-'));
+            const output = join(work, 'gh-out');
+            writeFileSync(join(root, 'artifacts.json'), JSON.stringify({ total_count: artifacts.length, artifacts }));
+            const result = spawnSync('python3', ['-I', script], {
+                cwd: work,
+                encoding: 'utf8',
+                env: {
+                    PATH: root + ':' + process.env.PATH,
+                    GITHUB_REPOSITORY: repo,
+                    RUNNER_ENVIRONMENT: 'github-hosted',
+                    GITHUB_REF: 'refs/heads/main',
+                    GITHUB_REF_PROTECTED: 'true',
+                    GITHUB_SHA: sha,
+                    GITHUB_RUN_ID: '55',
+                    GITHUB_RUN_ATTEMPT: '1',
+                    GITHUB_OUTPUT: output,
+                    EVB_RELEASE_TARGET_SHA: sha,
+                    EVB_RELEASE_VERSION: '0.2.8',
+                    SYSTEM: 'linux-x64',
+                    SUFFIX: 'amd64.deb',
+                    OUTGOING_ID: '201',
+                    OUTGOING_DIGEST: outgoing.digest,
+                    INCOMING_ID: incomingId,
+                    INCOMING_DIGEST: incomingDigest,
+                },
+            });
+            return { result, work, output };
+        }
+
+        const baseArtifacts = [
+            { id: 201, name: 'stable-linux-x64-low_1', expired: false, workflow_run: { id: 55 }, ...outgoing },
+            { id: 202, name: 'stable-linux-x64-1', expired: false, workflow_run: { id: 55 }, ...incoming },
+        ];
+        const ok = runInputs('202', incoming.digest, baseArtifacts);
+        expect(ok.result.status, ok.result.stderr).toBe(0);
+        expect(readFileSync(ok.output, 'utf8')).toBe('outgoing=0.1.999\npublic=0.2.7\n');
+        expect(JSON.parse(readFileSync(join(ok.work, 'installed-packages/binding.json'), 'utf8'))).toEqual({
+            run: '55',
+            attempt: '1',
+            outgoing: { id: '201', digest: outgoing.digest, version: '0.1.999' },
+            incoming: { id: '202', digest: incoming.digest, version: '0.2.8' },
+            publicVersion: '0.2.7',
+        });
+
+        const wrongDigest = runInputs('202', 'sha256:' + '0'.repeat(64), baseArtifacts);
+        expect(wrongDigest.result.status).not.toBe(0);
+        const wrongCommit = runInputs('203', badCommit.digest, [
+            baseArtifacts[0],
+            { id: 203, name: 'stable-linux-x64-1', expired: false, workflow_run: { id: 55 }, ...badCommit },
+        ]);
+        expect(wrongCommit.result.status).not.toBe(0);
+    },
+);

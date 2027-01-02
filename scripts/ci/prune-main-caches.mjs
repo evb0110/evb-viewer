@@ -20,7 +20,7 @@ const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-(?<shard>native-test-fast-v3|native-ci-linux-x64|scan-cleanup-catastrophe-v2)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<winShard>windows-native-ci-v2)-Windows_NT-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v0-rust-(?<armShard>arm64-native-test-fast)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^v0-rust-(?<releaseDeps>release-deps-v1-release-(?:aarch64-apple-darwin(?:-engine)?-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64|aarch64-pc-windows-msvc-Windows_NT-arm64|x86_64-unknown-linux-gnu-Linux-x64|aarch64-unknown-linux-gnu-Linux-arm64))-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-(?<releaseDeps>release-deps-v1-release-(?:aarch64-apple-darwin(?:-engine)?-Darwin-arm64|x86_64-pc-windows-msvc(?:-engine)?-Windows_NT-x64|aarch64-pc-windows-msvc(?:-engine)?-Windows_NT-arm64|x86_64-unknown-linux-gnu(?:-engine)?-Linux-x64|aarch64-unknown-linux-gnu(?:-engine)?-Linux-arm64))-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^(?<rolling>vitest-modules-unit-app-v1|vitest-modules-unit-v1|lint-caches-v2|typecheck-v2|gradle-v1-Linux-X64|native-tools-v3-ubuntu-26\.04-Linux-X64|windows-job-launcher-Windows-X64)-.+$/u,

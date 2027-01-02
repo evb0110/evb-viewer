@@ -16,6 +16,7 @@ assert env['RUNNER_ENVIRONMENT'] == 'github-hosted'
 assert env['GITHUB_REF'] == 'refs/heads/main' and env['GITHUB_REF_PROTECTED'] == 'true'
 assert env['GITHUB_SHA'] == env['EVB_RELEASE_TARGET_SHA']
 assert re.fullmatch(r'[1-9][0-9]*', run) and re.fullmatch(r'[1-9][0-9]*', attempt)
+system = env['SYSTEM']
 suffix = env['SUFFIX']
 root = pathlib.Path('installed-packages')
 root.mkdir()
@@ -36,22 +37,21 @@ def names(version):
     prefix = 'EVB-Viewer-' + version + '-'
     return [prefix + suffix] + ([prefix + 'arm64.zip'] if suffix == 'arm64.dmg' else [])
 
+feeds = {'mac-arm64': ['latest-mac.yml'], 'win-x64': ['latest-win-x64.yml'], 'win-arm64': ['latest-win-arm64.yml']}
 listing = api('actions/runs/' + run + '/artifacts?per_page=100')
 if listing['total_count'] != len(listing['artifacts']):
     raise ValueError('Incomplete artifact list')
 binding = dict(run=run, attempt=attempt)
-marker = 'evb-viewer-native.json'
-for role in ['outgoing', 'incoming']:
+leg_binding_name = 'native-build-binding-' + system + '.json'
+roles = [('outgoing', 'low_', '0.1.999'), ('incoming', '', env['EVB_RELEASE_VERSION'])]
+for role, prefix, version in roles:
     identifier = env[role.upper() + '_ID']
     digest = 'sha256:' + env[role.upper() + '_DIGEST'].removeprefix('sha256:')
+    expected_name = f'stable-{system}-{prefix}{attempt}'
     item, = [a for a in listing['artifacts'] if str(a['id']) == identifier and not a['expired']
              and a['workflow_run']['id'] == int(run)]
-    match = re.fullmatch(r'native-release-((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-' + attempt, item['name'])
-    if not match or item['digest'] != digest:
-        raise ValueError('Wrong paired artifact for ' + role)
-    version = match[1]
-    if role == 'incoming' and version != env['EVB_RELEASE_VERSION']:
-        raise ValueError('Wrong incoming version')
+    if item['name'] != expected_name or item['digest'] != digest:
+        raise ValueError('Wrong paired leg artifact for ' + role)
     binding[role] = dict(id=identifier, digest=digest, version=version)
     archive = root / (role + '.zip')
     with archive.open('xb') as dest:
@@ -59,17 +59,22 @@ for role in ['outgoing', 'incoming']:
     verify(archive, item['size_in_bytes'], digest)
     directory = root / role
     directory.mkdir()
-    expected = [marker, 'latest-mac.yml', 'latest-win-x64.yml', 'latest-win-arm64.yml']
-    expected += ['EVB-Viewer-' + version + '-' + end for end in
-                 ['arm64.dmg', 'arm64.zip', 'x64-setup.exe', 'arm64-setup.exe', 'amd64.deb', 'arm64.deb']]
+    expected = names(version) + feeds.get(system, []) + [leg_binding_name]
     with zipfile.ZipFile(archive) as z:
         if sorted(z.namelist()) != sorted(expected):
-            raise ValueError('Unexpected paired aggregate contents')
-        if json.loads(z.read(marker)) != dict(schema=1, version=version, commit=env['EVB_RELEASE_TARGET_SHA']):
-            raise ValueError('Wrong paired release marker')
-        for name in names(version) + [marker]:
-            with z.open(name) as src, (directory / name).open('xb') as dest:
+            raise ValueError('Unexpected paired leg contents')
+        receipt = json.loads(z.read(leg_binding_name))
+        if (receipt.get('schemaVersion') != 1 or receipt.get('leg') != system
+                or receipt.get('commit') != env['EVB_RELEASE_TARGET_SHA']
+                or receipt.get('version') != version or receipt.get('identity') != 'stable'):
+            raise ValueError('Wrong paired leg binding')
+        by_name = {entry['name']: entry for entry in receipt['assets']}
+        for name in names(version):
+            dest_path = directory / name
+            with z.open(name) as src, dest_path.open('xb') as dest:
                 shutil.copyfileobj(src, dest)
+            asset = by_name[name]
+            verify(dest_path, asset['size'], 'sha256:' + asset['sha256'])
     archive.unlink()
 
 release = api('releases/latest')

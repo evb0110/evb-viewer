@@ -30,8 +30,8 @@ const fastProfile = values.fast || process.env.EVB_FAST_PAYLOAD === '1';
 const bin = path.resolve(values.bin);
 const plan = hostPackagePlan(values);
 const { distribution, windowsPublisher, macTeam } = plan.expected;
-if (values.part !== undefined && (plan.platform !== 'darwin' || !['app', 'engine'].includes(values.part))) {
-    throw new Error('Only Mac builds have separate payload parts');
+if (values.part !== undefined && !['app', 'engine'].includes(values.part)) {
+    throw new Error('Expected --part app or engine');
 }
 reserveOutput(bin);
 const win = plan.platform === 'win32';

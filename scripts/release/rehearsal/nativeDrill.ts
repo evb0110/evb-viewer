@@ -110,11 +110,11 @@ async function run(script: string, args: string[], env: NodeJS.ProcessEnv, secre
 }
 
 async function buildLeg(build: INativeBuild, out: string, stage: string, signing: NodeJS.ProcessEnv, feedEnv: NodeJS.ProcessEnv) {
-    // Compiled on other runners. Nothing of it may start beside the signing keys.
-    const verifiedMac = platform === 'darwin';
-    const bin = verifiedMac ? join(v.parse(v.string(), process.env.RUNNER_TEMP), 'verified-mac') : out + '-bin';
+    // Compiled on separate part-builder runners. On macOS nothing of it starts beside signing keys.
+    const verifiedParts = platform === 'darwin' || process.env.EVB_VERIFIED_PARTS === 'true';
+    const bin = verifiedParts ? join(v.parse(v.string(), process.env.RUNNER_TEMP), 'verified-parts') : out + '-bin';
     const args = ['--identity', build.identity, '--version', build.version, '--bin', bin];
-    if (!verifiedMac) {
+    if (!verifiedParts) {
         console.log('Building native payload', build.version);
         await run('build-payload.mjs', args, { ...process.env, ...feedEnv });
     }

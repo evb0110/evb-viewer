@@ -115,7 +115,8 @@ try {
         copyFileSync(input, path.join(payload, destination));
     }
     const app = path.join(payload, executable + plan.extension);
-    const verifiedMac = mac && plan.signed && process.env.EVB_MAC_VERIFIED_PARTS === 'true';
+    const verifiedParts = plan.signed && (process.env.EVB_VERIFIED_PARTS === 'true' || process.env.EVB_MAC_VERIFIED_PARTS === 'true');
+    const verifiedMac = mac && verifiedParts;
     const checkBinaries = () => {
         // The app builder and a clean runner checking both signed installers
         // own these executions. Never launch the candidate beside signing keys.
@@ -138,7 +139,7 @@ try {
     }
 
     const notices = path.join(resources, 'THIRD-PARTY-NOTICES.txt');
-    if (verifiedMac) {
+    if (verifiedParts) {
         copyFileSync(path.join(bin, 'THIRD-PARTY-NOTICES.txt'), notices);
     } else {
         const generator = path.join(desktop, 'scripts', 'notices.mjs');
