@@ -21,7 +21,6 @@
                 :is-resizing="isResizing"
                 :section-title="sectionTitle"
                 @go-to-page="forwardThumbnailActivation"
-                @contextmenu="handleThumbnailContextMenu"
             />
             <template #footer>
                 <PdfSidebarPageNumbering
@@ -65,18 +64,8 @@
                 :active-path-ids="activeBookmarkPathIds"
                 :display-mode="bookmarkDisplayMode"
                 :expanded-ids="expandedBookmarkIds"
-                context-menu
-                @click="closeBookmarkContextMenu"
                 @activate="activateBookmark"
-                @open-actions="openBookmarkContextMenu"
                 @toggle-expand="toggleBookmarkExpanded"
-            />
-            <PdfOutlineContextMenu
-                :visible="bookmarkContextMenu.visible"
-                :x="bookmarkContextMenu.x"
-                :y="bookmarkContextMenu.y"
-                :bookmark="bookmarkContextMenu.itemId ? { id: bookmarkContextMenu.itemId } : null"
-                disabled
             />
         </div>
 
@@ -90,14 +79,11 @@
 </template>
 
 <script setup lang="ts">
-import type { TPageSelection } from '@contracts/pageNumbers';
-import type { IBookmarkMenuPayload } from '@app/types/pdfOutline';
 import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import type { IDocumentSearchSession } from '@app/modules/document-viewer/public/search';
 import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
 import { createDocumentSectionLookup, useDocumentBookmarkSession } from '@app/modules/document-viewer/public/bookmarks';
-import { PdfOutlineContextMenu, PdfSidebarPageNumbering } from '@app/modules/pdf-viewer/public/component-exports/pdfSidebar';
-import { usePositionedMenu } from '@app/composables/usePositionedMenu';
+import { PdfSidebarPageNumbering } from '@app/modules/pdf-viewer/public/component-exports/pdfSidebar';
 import AppSidebarShell from '@app/components/sidebar/AppSidebarShell.vue';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import DocumentBookmarkToolbar from '@app/components/document-viewer/DocumentBookmarkToolbar.vue';
@@ -127,44 +113,7 @@ const emit = defineEmits<{
     // IDocumentThumbnailListEmits for what the thumbnail rail hands over.
     'go-to-page': [pageNumber: number, event?: MouseEvent];
     'update:activeTab': [value: TDocumentSidebarTab];
-    'page-context-menu': [
-        payload: {
-            clientX: number;
-            clientY: number;
-            clickedPage: number;
-            pages: number[];
-            selection: TPageSelection;
-        },
-    ];
 }>();
-
-interface IBookmarkContextMenuState {
-    visible: boolean;
-    x: number;
-    y: number;
-    itemId: string | null;
-}
-
-function createInitialBookmarkContextMenuState(): IBookmarkContextMenuState {
-    return {
-        visible: false,
-        x: 0,
-        y: 0,
-        itemId: null,
-    };
-}
-
-const {
-    menu: bookmarkContextMenu,
-    showPositionedMenu,
-    resetMenu: closeBookmarkContextMenu,
-} = usePositionedMenu<IBookmarkContextMenuState>('.bookmarks-context-menu', createInitialBookmarkContextMenuState, {
-    autoDismiss: {
-        onOutsideClick: true,
-        onResize: true,
-        onScroll: true,
-    },
-});
 
 const bookmarkSession = useDocumentBookmarkSession({
     source: computed(() => source),
@@ -227,42 +176,6 @@ function handleShellTabUpdate(value: string) {
  */
 function forwardThumbnailActivation(pageNumber: number, event: MouseEvent) {
     emit('go-to-page', pageNumber, event);
-}
-
-function handleThumbnailContextMenu(event: MouseEvent) {
-    const page = Number(
-        (event.target instanceof Element ? event.target : null)?.closest<HTMLElement>('[data-thumbnail-page]')?.dataset.thumbnailPage,
-    );
-    if (!Number.isSafeInteger(page) || page < 1) {
-        return;
-    }
-    event.preventDefault();
-    emit('page-context-menu', {
-        clientX: event.clientX,
-        clientY: event.clientY,
-        clickedPage: page,
-        pages: [page],
-        selection: {
-            kind: 'explicit',
-            pageCount: source?.pageCount ?? page,
-            pages: [page],
-        },
-    });
-}
-
-function openBookmarkContextMenu(payload: IBookmarkMenuPayload) {
-    showPositionedMenu({
-        x: payload.x,
-        y: payload.y,
-        fallbackWidth: 320,
-        fallbackHeight: 380,
-        buildState: (position) => ({
-            visible: true,
-            x: position.x,
-            y: position.y,
-            itemId: payload.id,
-        }),
-    });
 }
 
 function activateBookmark(id: string) {

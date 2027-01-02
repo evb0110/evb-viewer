@@ -5,7 +5,6 @@ import { computed, createApp, defineComponent, h, shallowRef, nextTick, ref } fr
 import type { TPageSelection } from '@contracts/pageNumbers';
 import { usePdfThumbnailSelection } from '@app/modules/pdf-viewer/thumbnails/usePdfThumbnailSelection';
 
-import PdfPageContextMenu from '@app/modules/pdf-viewer/components/PdfPageContextMenu.vue';
 import PdfSidebarPageNumbering from '@app/modules/pdf-viewer/components/PdfSidebarPageNumbering.vue';
 import {
     createEmptyPageSelection,
@@ -168,43 +167,6 @@ describe('page numbering selection input', () => {
         expect(djvuOpeningInput?.disabled).toBe(true);
         expect(djvuReset).not.toBeNull();
         expect(djvuReset?.disabled).toBe(true);
-    });
-
-    it('keeps Set opening page visible and disabled in the page context menu on DjVu', async () => {
-        const setOpening = vi.fn();
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp(() =>
-            h(PdfPageContextMenu, {
-                menu: {
-                    visible: true,
-                    x: 10,
-                    y: 20,
-                    clickedPage: 2,
-                    pages: [2],
-                },
-                style: {},
-                isOperationInProgress: false,
-                isDjvuMode: true,
-                openingPage: null,
-                'onSet-opening-page': setOpening,
-            }),
-        );
-        app.component('AppIcon', { render: () => h('span') });
-        app.mount(host);
-        onTestFinished(() => {
-            app.unmount();
-            host.remove();
-        });
-        await nextTick();
-
-        const setButton = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find((button) =>
-            button.textContent?.includes('pageOps.setOpeningPage'),
-        );
-        expect(setButton).not.toBeUndefined();
-        expect(setButton?.disabled).toBe(true);
-        setButton?.click();
-        expect(setOpening).not.toHaveBeenCalled();
     });
 });
 

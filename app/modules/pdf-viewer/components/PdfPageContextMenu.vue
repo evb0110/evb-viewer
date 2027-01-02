@@ -113,7 +113,7 @@
             {{ t('pageOps.insertAfter') }}
         </button>
 
-        <template v-if="singleTargetPage !== null">
+        <template v-if="!isDjvuMode && singleTargetPage !== null">
             <div class="pdf-context-menu__divider" />
 
             <button
@@ -121,7 +121,7 @@
                 type="button"
                 class="pdf-context-menu__action"
                 role="menuitem"
-                :disabled="isOperationInProgress || isDjvuMode"
+                :disabled="isOperationInProgress"
                 @click="onClearOpeningPage"
             >
                 <AppIcon
@@ -136,7 +136,7 @@
                 type="button"
                 class="pdf-context-menu__action"
                 role="menuitem"
-                :disabled="isOperationInProgress || isDjvuMode || isAlreadyDefaultOpeningPage"
+                :disabled="isOperationInProgress || isAlreadyDefaultOpeningPage"
                 @click="onSetOpeningPage"
             >
                 <AppIcon
@@ -153,7 +153,6 @@
             type="button"
             class="pdf-context-menu__action"
             role="menuitem"
-            :disabled="isDjvuMode"
             @click="onSelectAll"
         >
             {{ t('pageOps.selectAll') }}
@@ -163,7 +162,6 @@
             type="button"
             class="pdf-context-menu__action"
             role="menuitem"
-            :disabled="isDjvuMode"
             @click="onInvertSelection"
         >
             {{ t('pageOps.invertSelection') }}

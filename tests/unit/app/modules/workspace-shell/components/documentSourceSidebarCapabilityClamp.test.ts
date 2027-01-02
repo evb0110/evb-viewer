@@ -45,7 +45,6 @@ function panelStub(marker: string) {
 }
 
 vi.mock('@app/modules/pdf-viewer/public/component-exports/pdfSidebar', () => ({
-    PdfOutlineContextMenu: defineComponent({ render: () => null }),
     PdfSidebarPageNumbering: defineComponent({ render: () => null }),
 }));
 vi.mock('@app/components/document-viewer/DocumentBookmarkToolbar.vue', () => panelStub('data-bookmark-toolbar-stub'));

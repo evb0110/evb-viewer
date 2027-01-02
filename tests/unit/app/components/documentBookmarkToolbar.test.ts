@@ -5,8 +5,6 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
 import DocumentBookmarkToolbar from '@app/components/document-viewer/DocumentBookmarkToolbar.vue';
-import DocumentBookmarkTreeItem from '@app/components/document-viewer/DocumentBookmarkTreeItem.vue';
-import PdfOutlineContextMenu from '@app/modules/pdf-viewer/components/PdfOutlineContextMenu.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -110,90 +108,5 @@ describe('DocumentBookmarkToolbar', () => {
         expect(editButton?.disabled).toBe(true);
         editButton?.click();
         expect(editToggles).toHaveLength(0);
-    });
-});
-
-describe('read-only bookmark context menu', () => {
-    it('opens bookmark actions on right-click and Shift+F10 when contextMenu is enabled', async () => {
-        const opened: unknown[] = [];
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp(() =>
-            h(DocumentBookmarkTreeItem, {
-                item: {
-                    id: 'bm-1',
-                    title: 'Chapter 1',
-                    pageNumber: 1,
-                    children: [],
-                },
-                depth: 0,
-                isExpanded: false,
-                isActive: false,
-                contextMenu: true,
-                'onOpen-actions': (payload: unknown) => opened.push(payload),
-            }),
-        );
-        app.component('AppTooltip', PassThrough);
-        app.component('AppIcon', { render: () => h('span') });
-        app.mount(host);
-        await nextTick();
-        activeUnmounts.add(() => {
-            app.unmount();
-            host.remove();
-        });
-
-        const row = host.querySelector<HTMLElement>('[data-bookmark-id="bm-1"]')!;
-        const contextEvent = new MouseEvent('contextmenu', {
-            bubbles: true,
-            cancelable: true,
-            clientX: 40,
-            clientY: 60,
-        });
-        row.dispatchEvent(contextEvent);
-        expect(contextEvent.defaultPrevented).toBe(true);
-
-        const keyEvent = new KeyboardEvent('keydown', {
-            key: 'F10',
-            shiftKey: true,
-            bubbles: true,
-            cancelable: true,
-        });
-        row.dispatchEvent(keyEvent);
-        expect(keyEvent.defaultPrevented).toBe(true);
-        expect(opened).toHaveLength(2);
-    });
-
-    it('renders every PdfOutlineContextMenu control disabled when read-only', async () => {
-        const actions: string[] = [];
-        const host = document.createElement('div');
-        document.body.append(host);
-        const app = createApp(() =>
-            h(PdfOutlineContextMenu, {
-                visible: true,
-                x: 10,
-                y: 20,
-                bookmark: { id: 'bm-1' },
-                disabled: true,
-                onEdit: () => actions.push('edit'),
-                onRemove: () => actions.push('remove'),
-                'onToggle-bold': () => actions.push('bold'),
-                'onSet-color': () => actions.push('color'),
-            }),
-        );
-        app.component('AppIcon', { render: () => h('span') });
-        app.mount(host);
-        await nextTick();
-        activeUnmounts.add(() => {
-            app.unmount();
-            host.remove();
-        });
-
-        const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('button'));
-        expect(buttons.length).toBeGreaterThanOrEqual(8);
-        expect(buttons.every((button) => button.disabled)).toBe(true);
-        for (const button of buttons) {
-            button.click();
-        }
-        expect(actions).toEqual([]);
     });
 });

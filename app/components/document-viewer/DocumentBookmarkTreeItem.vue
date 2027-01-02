@@ -20,7 +20,6 @@
         @click="activate"
         @keydown.enter.exact.prevent="activate"
         @keydown.space.exact.prevent="activate"
-        @keydown="handleRowKeydown"
         @contextmenu="openActionsFromPointer"
         @dragstart="handleDragStart"
         @dragover.prevent="handleDragOver"
@@ -120,7 +119,6 @@ const {
     isExpanded,
     isActive,
     editMode = false,
-    contextMenu = false,
     isSelected,
     isEditing = false,
     isDragging,
@@ -132,7 +130,6 @@ const {
     isExpanded: boolean;
     isActive: boolean;
     editMode?: boolean;
-    contextMenu?: boolean;
     isSelected?: boolean | undefined;
     isEditing?: boolean;
     isDragging?: boolean | undefined;
@@ -182,7 +179,7 @@ function activate(event: MouseEvent | KeyboardEvent) {
 }
 
 function openActionsFromPointer(event: MouseEvent) {
-    if (editMode || contextMenu) {
+    if (editMode) {
         event.preventDefault();
         event.stopPropagation();
         emit('open-actions', {
@@ -191,22 +188,6 @@ function openActionsFromPointer(event: MouseEvent) {
             y: event.clientY,
         });
     }
-}
-
-function handleRowKeydown(event: KeyboardEvent) {
-    if (!(editMode || contextMenu) || isEditing || event.target !== event.currentTarget) {
-        return;
-    }
-    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) {
-        return;
-    }
-    const rect = getEventCurrentTarget(event, HTMLElement)?.getBoundingClientRect();
-    event.preventDefault();
-    emit('open-actions', {
-        id: item.id,
-        x: rect?.left ?? 0,
-        y: rect?.bottom ?? 0,
-    });
 }
 
 function openActionsFromButton(event: MouseEvent) {
