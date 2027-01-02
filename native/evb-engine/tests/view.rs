@@ -584,6 +584,64 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
     assert!((1..picture).contains(&bytes()), "the page itself stays");
 }
 
+/// The rows of a page that is read ahead. The first names the rest, so the engine
+/// decodes their part of the picture with its own, and draws only itself.
+#[test]
+fn rows_decoded_for_the_tiles_to_come_look_the_same() {
+    let scratch = Scratch::new("coming");
+    let pdf = scratch.0.join("page.pdf");
+    let (width, height, row) = (2480_u32, 3508_u32, 512_u32);
+    let jp2 = include_bytes!("fixtures/codecs/page.jp2");
+    let content = format!("q {width} 0 0 {height} 0 0 cm /Im Do Q");
+    let mut picture = format!(
+        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JPXDecode /Length {} >>\nstream\n",
+        jp2.len()
+    )
+    .into_bytes();
+    picture.extend_from_slice(jp2);
+    picture.extend_from_slice(b"\nendstream");
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>").into_bytes(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        picture,
+    ];
+    fs::write(&pdf, test_pdf(&objects)).unwrap();
+    let rows = 4;
+    let draw = |count: u32, coming: bool| {
+        let mut lines = vec![open(&pdf, "r")];
+        for index in 0..count {
+            let top = height - index * row;
+            let coming = if coming && index == 0 {
+                format!(r#""coming":[0,0,{width},{}],"#, rows * row)
+            } else {
+                String::new()
+            };
+            lines.push(format!(
+                r#"{{"render":{{"generation":{},"page":1,"matrix":[1,0,0,-1,0,{top}],"width":{width},"height":{row},"opaque":true,{coming}"slice":{PLAIN}}}}}"#,
+                index + 1
+            ));
+        }
+        let replies = view(&lines);
+        let pixels: Vec<_> = replies[1..]
+            .iter()
+            .map(|reply| {
+                assert_eq!(reply.header["type"], "tile", "{}", reply.header);
+                hex(&Sha256::digest(&reply.payload))
+            })
+            .collect();
+        (pixels, evb_pdf_page_ops::prepared_tile_page_bytes())
+    };
+    let (plain, all) = draw(rows, false);
+    assert_eq!(draw(rows, true).0, plain);
+    assert!(plain.windows(2).all(|pair| pair[0] != pair[1]));
+    // The first row alone keeps the picture's rows of all of them, and no more.
+    let (one, at_once) = (draw(1, false).1, draw(1, true).1);
+    assert!(one + (width * row) as usize <= at_once, "{one} {at_once}");
+    assert!(at_once <= all + (width * 64) as usize, "{at_once} {all}");
+}
+
 /// Pages that each show one gray picture of the given size.
 fn scan_pdf(sizes: &[(usize, usize)]) -> Vec<u8> {
     use std::io::Write as _;
