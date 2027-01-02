@@ -463,8 +463,9 @@ impl Document {
                     }
                 }
             }
-            Delivery::Stale => Ok(None),
-            Delivery::Unexpected => Err(Error::new("protocol", "a tile answers no request")),
+            // The reader matched the reply to its request. Without a slot here, a restart
+            // dropped it, and the cells after the first of a row can still follow.
+            Delivery::Stale | Delivery::Unexpected => Ok(None),
         }
     }
 }
@@ -14267,6 +14268,64 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// The cells of a row are on their way when a restart drops its request.
+    #[gpui::test]
+    fn cells_that_come_after_a_restart_leave_the_new_requests_alone(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            close_tiles(viewer);
+            set_pages(viewer, vec![sheet(1200., 480.); 5]);
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(1.);
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(1240.), px(450.)));
+            viewer.jump(1);
+            viewer.turn(true);
+            viewer.prepare(area, 1., false, cx);
+            deliver_tiles(viewer, &mut 100);
+            let doc = viewer.document.as_mut().unwrap();
+            let document = doc.id;
+            let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+            doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+            doc.session = doc.reader.subscribe().0;
+            doc.text = crate::selection::layer::Layer::default();
+            viewer.send_requests(cx);
+            let sent = tiles_of(viewer).in_flight_entries();
+            let row: Vec<_> = sent.iter().filter(|(_, id)| *id == sent[0].1).collect();
+            assert_eq!(row.len(), 3, "{sent:?}");
+            let arrive = |viewer: &mut Viewer, sent: &(TileKey, u64), cx: &mut Context<Viewer>| {
+                let (key, generation) = sent;
+                let [_, _, width, height] = key.rect;
+                let tile = crate::engine::Tile {
+                    generation: *generation,
+                    width,
+                    height,
+                    reused: false,
+                    fonts: None,
+                    pixels: vec![255; (width * height * 4) as usize],
+                };
+                let kind = reader::RequestKind::Tile;
+                answer(viewer, document, kind, Ok(Reply::Tile(tile)), cx);
+            };
+            arrive(viewer, row[0], cx);
+            viewer.restart("a request could not be sent");
+            // The reader has a process again.
+            viewer.health.start_refused = None;
+            viewer.prepare(area, 1., false, cx);
+            viewer.send_requests(cx);
+            let asked = tiles_of(viewer).in_flight_entries();
+            assert!(asked.iter().any(|(key, _)| *key == row[1].0), "{asked:?}");
+            for &cell in &row[1..] {
+                arrive(viewer, cell, cx);
+            }
+            let left = tiles_of(viewer).in_flight_entries();
+            assert!(
+                asked.iter().all(|request| left.contains(request)),
+                "{left:?}"
+            );
+        });
     }
 
     #[gpui::test]

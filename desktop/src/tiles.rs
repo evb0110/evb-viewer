@@ -390,7 +390,7 @@ pub enum Delivery {
     Ready(TileKey),
     /// The tile is no longer wanted and was retired.
     Stale,
-    /// The reply answers no request this cache sent.
+    /// The reply answers no request this cache still waits for.
     Unexpected,
 }
 
