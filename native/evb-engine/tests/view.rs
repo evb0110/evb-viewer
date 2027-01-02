@@ -636,10 +636,9 @@ fn rows_decoded_for_the_tiles_to_come_look_the_same() {
     let (plain, all) = draw(rows, false);
     assert_eq!(draw(rows, true).0, plain);
     assert!(plain.windows(2).all(|pair| pair[0] != pair[1]));
-    // The first row alone keeps the picture's rows of all of them, and no more.
-    let (one, at_once) = (draw(1, false).1, draw(1, true).1);
-    assert!(one + (width * row) as usize <= at_once, "{one} {at_once}");
-    assert!(at_once <= all + (width * 64) as usize, "{at_once} {all}");
+    // The decoded picture is kept in its full size from the first row on.
+    assert_eq!(draw(1, false).1, all);
+    assert_eq!(draw(1, true).1, all);
 }
 
 /// Pages that each show one gray picture of the given size.
