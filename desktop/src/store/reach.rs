@@ -1697,13 +1697,18 @@ mod tests {
         std::fs::write(&metadata_only, b"%PDF-1.4 meta\n").unwrap();
         drives.push(drills::Dead::in_reads(&metadata_only));
 
+        // Cloud-only file in metadata-only probe: skipped before open so it never hydrates.
+        let cloud_meta = folders[0].join("cloud-meta.pdf");
+        std::fs::write(&cloud_meta, b"%PDF-1.4 cloud\n").unwrap();
+        let _cloud_meta_mark = crate::application::online::FakeOnline::mark(&cloud_meta);
+
         let read_bytes: Vec<_> = dead_files
             .iter()
             .cloned()
             .chain([slow.clone(), cloud.clone()])
             .collect();
         let since = Instant::now();
-        let found = silent_with_reads([metadata_only.clone()], read_bytes);
+        let found = silent_with_reads([metadata_only.clone(), cloud_meta.clone()], read_bytes);
         let elapsed = since.elapsed();
         wake_slow.join().unwrap();
 
@@ -1716,12 +1721,16 @@ mod tests {
         assert_eq!(found, expected);
         assert!(!is_known_silent(&slow));
         assert!(!is_known_silent(&cloud));
+        assert!(!is_known_silent(&cloud_meta));
         assert!(!is_known_silent(&metadata_only));
 
         for drive in drives {
             drive.answer();
         }
-        for file in dead_files.iter().chain([&slow, &cloud, &metadata_only]) {
+        for file in dead_files
+            .iter()
+            .chain([&slow, &cloud, &cloud_meta, &metadata_only])
+        {
             drills::next_start(file);
         }
     }

@@ -597,7 +597,10 @@ impl DocumentDirectory {
         doc.recover(&names)?;
         // The copy of a takeover that was under way shows the document without its drive
         // or an online-only original.
-        if doc.manifest.current.is_none() && (doc.is_away() || doc.is_online_only_destination()) {
+        if doc.manifest.current.is_none()
+            && doc.manifest.being_taken().is_some()
+            && (doc.is_away() || doc.is_online_only_destination())
+        {
             doc.commit_finished_copy(false)?;
         }
         if signed::read(&doc.root, id)
@@ -633,8 +636,8 @@ impl DocumentDirectory {
         };
         if self.manifest.pending_publish.is_some()
             || self.is_away()
-            || self.is_online_only_destination()
             || fsio::assert_no_symlink(destination).is_ok()
+            || self.is_online_only_destination()
         {
             return;
         }
@@ -1449,14 +1452,23 @@ impl DocumentDirectory {
     /// changed the file since it became the baseline, that settles it without a read; otherwise the file is
     /// read once, and its `witness::Seen::lasting` comes along for `rebaseline_seen`. Neither is enough to
     /// replace the file: a Save compares the bytes itself.
+    #[cfg(test)]
     pub fn judge_destination_to_show(
         &self,
+    ) -> io::Result<(publication::Destination, Option<String>, bool)> {
+        self.judge_destination_to_show_with(self.defers_destination_read())
+    }
+
+    /// As `judge_destination_to_show`, reusing a passive deferral decision already made in the same recovery.
+    pub(crate) fn judge_destination_to_show_with(
+        &self,
+        defer: bool,
     ) -> io::Result<(publication::Destination, Option<String>, bool)> {
         let manifest = &self.manifest;
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
             return Ok((publication::Destination::Missing, None, false));
         };
-        if self.defers_destination_read() {
+        if defer {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let path = Path::new(path);

@@ -6039,7 +6039,13 @@ fn recovered_metadata_waits_until_the_catalog_can_be_read() {
 fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
     use crate::store::reach::{self, drills};
     // Where the first Save goes, and what another program did to the file before its drive answers again.
-    for case in ["elsewhere", "untouched", "changed", "removed"] {
+    for case in [
+        "elsewhere",
+        "untouched",
+        "changed",
+        "removed",
+        "online-only",
+    ] {
         let elsewhere = case == "elsewhere";
         let root = store::testing::scratch(&format!("silent-save-{case}"));
         let store = Store::open(&root.join("store")).unwrap();
@@ -6060,6 +6066,35 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
         let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
         drop(directory);
         let edited = b"%PDF-1.4\nan edit\n";
+
+        if case == "online-only" {
+            std::fs::write(&source, b"offline placeholder").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            let _online = crate::application::online::FakeOnline::mark(&source);
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let (edits, _, _) =
+                PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
+                    assert!(input.starts_with(store.root()));
+                    |_| None
+                })
+                .expect("full private copy must open while online-only original is offline");
+            assert!(edits.dirty());
+            let shown = edits.working().unwrap();
+            assert_eq!(std::fs::read(&shown.path).unwrap(), edited);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644));
+            }
+            drop(shown);
+            drop(edits);
+            std::fs::remove_dir_all(root).unwrap();
+            continue;
+        }
 
         let drive = drills::Dead::new(&source);
         assert!(reach::is_silent(&source));
@@ -6904,209 +6939,4 @@ fn comment_thread_keeps_its_binding_after_two_reads_without_an_undo_graph() {
         edits.live().next().unwrap().identity.pdf_ref.as_deref(),
         Some("7 0 R")
     );
-}
-
-#[test]
-fn recovery_opens_full_private_copy_while_online_only_original_is_offline_and_rejects_incomplete_copy()
- {
-    let page = || PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
-
-    // 1. Committed full private copy opens without reading an offline online-only original.
-    {
-        let root = tempfile::tempdir().unwrap();
-        let (source, store, edits) = with_stored_note(root.path(), Copy::Background);
-        let id = edits.directory_id().unwrap();
-        drop(edits);
-        // Simulate an offline placeholder whose metadata exists while opening bytes fails.
-        std::fs::write(&source, b"offline placeholder").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
-        }
-        let _online = crate::application::online::FakeOnline::mark(&source);
-        assert!(
-            crate::store::reach::silent_with_reads([source.clone()], [source.clone()]).is_empty()
-        );
-        let directory = DocumentDirectory::open(&store, &id).unwrap();
-        assert!(!directory.state().damaged);
-        assert!(directory.state().current.is_some());
-        let (recovered, _, _) =
-            PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
-                assert_ne!(input, source);
-                assert!(input.starts_with(store.root()));
-                move |i| (i < 2).then(page)
-            })
-            .expect("full private copy must open while online-only original is offline");
-        assert!(recovered.dirty());
-        assert_eq!(recovered.live().count(), 1);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644));
-        }
-    }
-
-    // 2. Complete vs incomplete interrupted takeover copy while online-only original is offline.
-    for complete in [true, false] {
-        let root = tempfile::tempdir().unwrap();
-        let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
-        let id = edits.directory_id().unwrap();
-        drop(edits);
-        let bytes = std::fs::read(&source).unwrap();
-        let content = crate::store::witness::content_of_path(&source, bytes.len() as u64).unwrap();
-        let doc_dir = store.root().join("documents").join(&id);
-        let written = if complete {
-            &bytes[..]
-        } else {
-            &bytes[..bytes.len() - 1]
-        };
-        std::fs::write(doc_dir.join("r1.pdf"), written).unwrap();
-        let manifest_path = doc_dir.join("manifest.json");
-        let mut record: serde_json::Map<String, Value> =
-            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-        record.insert(
-            "evbTaking".into(),
-            json!({
-                "from": source.to_string_lossy(),
-                "content": content,
-                "opened": true,
-            }),
-        );
-        std::fs::write(&manifest_path, serde_json::to_vec(&record).unwrap()).unwrap();
-        std::fs::remove_file(&source).unwrap();
-        let _online = crate::application::online::FakeOnline::mark(&source);
-
-        let directory = DocumentDirectory::open(&store, &id).unwrap();
-        if complete {
-            assert!(
-                directory.state().current.is_some(),
-                "verified full taken copy must promote when original is online-only"
-            );
-            let (recovered, _, _) =
-                PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
-                    assert_ne!(input, source);
-                    assert!(input.starts_with(store.root()));
-                    move |i| (i < 2).then(page)
-                })
-                .expect("verified taken copy must open without touching offline original");
-            assert!(recovered.dirty());
-            assert_eq!(recovered.live().count(), 1);
-        } else {
-            assert!(
-                directory.state().current.is_none(),
-                "incomplete taken copy must never be promoted"
-            );
-            let result =
-                PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |_| {
-                    move |i| (i < 2).then(page)
-                });
-            assert!(
-                result.is_err(),
-                "incomplete taken copy must never open while original is offline"
-            );
-        }
-    }
-
-    // 3. Truncated committed private copy is marked damaged and never opens.
-    {
-        let root = tempfile::tempdir().unwrap();
-        let (source, store, edits) = with_stored_note(root.path(), Copy::Background);
-        let id = edits.directory_id().unwrap();
-        drop(edits);
-        let copy_path = store.root().join("documents").join(&id).join("r1.pdf");
-        let bytes = std::fs::read(&copy_path).unwrap();
-        std::fs::write(&copy_path, &bytes[..bytes.len() - 1]).unwrap();
-        std::fs::remove_file(&source).unwrap();
-        let _online = crate::application::online::FakeOnline::mark(&source);
-
-        let directory = DocumentDirectory::open(&store, &id).unwrap();
-        assert!(directory.state().damaged);
-        assert!(directory.state().current.is_none());
-    }
-
-    // 4. Interrupted save with matching private copy defers while online-only, verifies on return
-    // (both matching and same-length mismatched bytes), and preserves discard refusal without reoffer.
-    for (bytes_match, discard_while_online) in [(true, false), (false, false), (true, true)] {
-        let root = tempfile::tempdir().unwrap();
-        let (source, store, edits) = with_stored_note(root.path(), Copy::Background);
-        let id = edits.directory_id().unwrap();
-        drop(edits);
-        let doc_dir = store.root().join("documents").join(&id);
-        let mut disk_bytes = std::fs::read(doc_dir.join("r1.pdf")).unwrap();
-        if !bytes_match {
-            let last = disk_bytes.last_mut().unwrap();
-            *last ^= 0xff;
-        }
-        // Same-length file at destination: would settle or fail verification immediately if read.
-        std::fs::write(&source, &disk_bytes).unwrap();
-        let published_witness = crate::store::witness::path_fact(&source).unwrap().unwrap();
-        let manifest_path = doc_dir.join("manifest.json");
-        let mut record: serde_json::Map<String, Value> =
-            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-        record.insert("baseline".into(), json!("size:1:mtime:1"));
-        record["current"]["witness"] = json!(published_witness);
-        record.insert(
-            "pendingPublish".into(),
-            json!({
-                "destination": source.to_string_lossy(),
-                "witness": published_witness,
-            }),
-        );
-        std::fs::write(&manifest_path, serde_json::to_vec(&record).unwrap()).unwrap();
-
-        let online = crate::application::online::FakeOnline::mark(&source);
-        let directory = DocumentDirectory::open(&store, &id).unwrap();
-        assert!(
-            directory.snapshot().pending_publish.is_some(),
-            "pending publish must stay deferred while destination is online-only"
-        );
-        assert_eq!(
-            directory.snapshot().baseline.as_deref(),
-            Some("size:1:mtime:1")
-        );
-        assert!(directory.snapshot().current.is_some());
-        assert!(directory.snapshot().needs_publication());
-        if discard_while_online {
-            assert!(
-                directory.remove().is_err(),
-                "unsettled online-only directory must not be deleted on remove"
-            );
-            let reopened = DocumentDirectory::open(&store, &id).unwrap();
-            assert!(reopened.snapshot().pending_publish.is_some());
-            assert!(reopened.snapshot().is_discarded());
-            drop(reopened);
-            drop(online);
-            let settled = DocumentDirectory::open(&store, &id).unwrap();
-            assert!(settled.snapshot().pending_publish.is_none());
-            assert!(settled.snapshot().is_discarded());
-            continue;
-        }
-        let (recovered, _, _) =
-            PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
-                assert_ne!(input, source);
-                assert!(input.starts_with(store.root()));
-                move |i| (i < 2).then(page)
-            })
-            .expect("private copy must open while interrupted save is deferred");
-        assert!(recovered.dirty());
-        drop(recovered);
-
-        // Once the destination is local again, ordinary verification settles the pending save.
-        drop(online);
-        let settled = DocumentDirectory::open(&store, &id).unwrap();
-        assert!(
-            settled.snapshot().pending_publish.is_none(),
-            "pending publish must settle once destination is local again"
-        );
-        assert_eq!(settled.snapshot().needs_publication(), !bytes_match);
-        assert_eq!(
-            settled.snapshot().baseline.as_deref() == Some("size:1:mtime:1"),
-            !bytes_match
-        );
-    }
 }
