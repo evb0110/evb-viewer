@@ -235,7 +235,54 @@ pub struct ExportPageDpi {
     pub picture_dpi: Option<u64>,
     /// Finest 1-bit picture or stencil that alone covers the page.
     pub bilevel_scan_dpi: Option<u64>,
+    /// Native pixel dimensions along PDF X and Y when the page is one
+    /// unclipped, axis-aligned, square-pixel image matching the visible box
+    /// with no visible paint over it.
+    pub full_page_scan_pixels: Option<(u32, u32)>,
     pub coverage: ExportPageCoverage,
+}
+
+fn full_page_scan_pixels(inspected: &SourceDpiPageInspection, view: PdfRect) -> Option<(u32, u32)> {
+    if inspected.has_overlay || inspected.coverage_complex {
+        return None;
+    }
+    let [image] = inspected.raster_uses.as_slice() else {
+        return None;
+    };
+    if image.kind != "image" {
+        return None;
+    }
+    let width_px = u32::try_from(image.width_px).ok().filter(|&w| w > 0)?;
+    let height_px = u32::try_from(image.height_px).ok().filter(|&h| h > 0)?;
+    let bounds = placement_bounds(image.placement)?;
+    const EDGE_EPS: f64 = 1e-3;
+    if (bounds.x1 - view.x1).abs() > EDGE_EPS
+        || (bounds.y1 - view.y1).abs() > EDGE_EPS
+        || (bounds.x2 - view.x2).abs() > EDGE_EPS
+        || (bounds.y2 - view.y2).abs() > EDGE_EPS
+    {
+        return None;
+    }
+    let [a, b, c, d, _, _] = image.placement;
+    let scale_x = a.hypot(b);
+    let scale_y = c.hypot(d);
+    if !scale_x.is_finite() || !scale_y.is_finite() || scale_x <= 0.0 || scale_y <= 0.0 {
+        return None;
+    }
+    // Anisotropic scans (such as 204x98 DPI fax pages) need square-pixel resampling.
+    let density_x = f64::from(width_px) / scale_x;
+    let density_y = f64::from(height_px) / scale_y;
+    if density_x.min(density_y) < density_x.max(density_y) * 0.99 {
+        return None;
+    }
+    const AXIS_EPS: f64 = 1e-6;
+    if b.abs() <= scale_x * AXIS_EPS && c.abs() <= scale_y * AXIS_EPS {
+        Some((width_px, height_px))
+    } else if a.abs() <= scale_x * AXIS_EPS && d.abs() <= scale_y * AXIS_EPS {
+        Some((height_px, width_px))
+    } else {
+        None
+    }
 }
 
 /// Inspect only geometry and existing raster facts. Summed crop-clipped bounds
@@ -306,6 +353,7 @@ fn export_dpi_evidence(inspected: &SourceDpiPageInspection, view: PdfRect) -> Ex
         source_dpi,
         picture_dpi,
         bilevel_scan_dpi,
+        full_page_scan_pixels: full_page_scan_pixels(inspected, view),
         coverage,
     }
 }
@@ -1260,5 +1308,78 @@ mod tests {
         assert!(clipped.is_mixed(1).unwrap());
         assert!(!source.reads.borrow().is_empty());
         assert!(!source.overlaps(tail, end));
+    }
+
+    #[test]
+    fn full_page_scan_pixels_matches_only_unclipped_axis_aligned_square_scans() {
+        let view = crate::PdfRect {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 612.0,
+            y2: 792.0,
+        };
+        let inspect = |bytes: &[u8], box_rect: crate::PdfRect| {
+            let mut session =
+                super::ViewerSourceSession::request(bytes, bytes.len() as u64).unwrap();
+            super::page_export_dpi(&mut session, 1, box_rect)
+                .unwrap()
+                .unwrap()
+                .full_page_scan_pixels
+        };
+
+        // Upright full-page scan + invisible OCR text keeps native pixels.
+        let mut doc = Document::with_version("1.7");
+        let im = add_image_xobject(&mut doc, 1700, 2200, 1, false);
+        let upright = build_single_page_pdf(
+            &mut doc,
+            "q 612 0 0 792 0 0 cm /Im Do Q BT /F1 9 Tf 3 Tr 20 80 Td (OCR) Tj ET",
+            dictionary! { "Im" => im },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(inspect(&upright, view), Some((1700, 2200)));
+
+        // Content-stream 90-degree rotated scan swaps PDF X/Y pixel counts.
+        let mut rot_doc = Document::with_version("1.7");
+        let rot_im = add_image_xobject(&mut rot_doc, 2200, 1700, 1, false);
+        let rotated = build_single_page_pdf(
+            &mut rot_doc,
+            "q 0 792 -612 0 612 0 cm /Im Do Q",
+            dictionary! { "Im" => rot_im },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(inspect(&rotated, view), Some((1700, 2200)));
+
+        // Cropped box (image larger than view), anisotropic fax scan, and visible overlay return None.
+        let cropped_view = crate::PdfRect {
+            x1: 50.0,
+            y1: 50.0,
+            x2: 550.0,
+            y2: 750.0,
+        };
+        assert_eq!(inspect(&upright, cropped_view), None);
+
+        let mut fax_doc = Document::with_version("1.7");
+        let fax_im = add_image_xobject(&mut fax_doc, 1700, 850, 1, false);
+        let fax = build_single_page_pdf(
+            &mut fax_doc,
+            "q 612 0 0 792 0 0 cm /Im Do Q",
+            dictionary! { "Im" => fax_im },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(inspect(&fax, view), None);
+
+        let mut over_doc = Document::with_version("1.7");
+        let over_im = add_image_xobject(&mut over_doc, 1700, 2200, 1, false);
+        let overlaid = build_single_page_pdf(
+            &mut over_doc,
+            "q 612 0 0 792 0 0 cm /Im Do Q 0 0 1 rg 10 10 20 20 re f",
+            dictionary! { "Im" => over_im },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(inspect(&overlaid, view), None);
     }
 }

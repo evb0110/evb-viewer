@@ -129,10 +129,16 @@ describe('desktop evb-engine raster export contract', () => {
             expect(Array.from(bytes.subarray(0, 4))).toEqual([77, 77, 0, 42]);
             const frames = decodeTiff(bytes);
             expect(frames).toHaveLength(1);
-            expect(frames[0]!.compression).toBe(8);
-            expect(frames[0]!.predictor).toBe(2);
-            expect(frames[0]!.samplesPerPixel).toBe(4);
-            expect(frames[0]!.extraSamples).toEqual([2]);
+            if (kind === 'djvu') {
+                expect(frames[0]!.compression).toBe(4);
+                expect(frames[0]!.predictor).toBe(0);
+                expect(frames[0]!.samplesPerPixel).toBe(1);
+            } else {
+                expect(frames[0]!.compression).toBe(8);
+                expect(frames[0]!.predictor).toBe(2);
+                expect(frames[0]!.samplesPerPixel).toBe(3);
+            }
+            expect(frames[0]!.extraSamples).toEqual([]);
             expect(frames.map(readTiffDpi)).toEqual([PAGE_DPI]);
             expect(frames[0]!.rgba.byteLength).toBeGreaterThan(0);
             expect(readTiffResolutionDpi(bytes)).toEqual({ xDpi: 300, yDpi: 300 });
@@ -183,8 +189,9 @@ describe('desktop evb-engine raster export contract', () => {
             directory = bytes.readUInt32BE(directory + 2 + 12 * count);
             const i = page % paths.length;
             expect(frame.samplesPerPixel).toBe([1, 1, 3, 2, 4][i]);
+            expect(frame.compression).toBe(i === 0 ? 4 : 8);
             expect(frame.extraSamples).toEqual(i >= 3 ? [2] : []);
-            expect(frame.predictor).toBe(i === 0 ? 1 : 2);
+            expect(frame.predictor).toBe(i === 0 ? 0 : 2);
             expect(Buffer.from(frame.rgba)).toEqual(Buffer.from(originals[i]!));
         }
     });
