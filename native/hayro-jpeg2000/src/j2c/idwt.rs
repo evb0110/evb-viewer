@@ -209,10 +209,7 @@ fn filter_2d(
     };
 
     #[cfg(all(feature = "std", not(target_family = "wasm")))]
-    if dst.len() > 1 << 20
-        && width <= 16_384
-        && scan_primitives::parallel::current_num_threads() > 1
-    {
+    if dst.len() > 1 << 20 && width <= 16_384 {
         use scan_primitives::parallel::prelude::*;
 
         // Keep about 1 MiB of rows per worker. Even starts preserve the low/high

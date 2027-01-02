@@ -43,14 +43,17 @@ async function startSources() {
     const files = nativeRelease();
     const answers = new Map<string, IAnswer[]>();
     let latest: unknown = { release: { tag }, assets: [] };
+    const latestByOs = new Map<string, unknown>();
     const requests: string[] = [];
     const server = createServer((request, response) => {
         const path = request.url ?? '';
         requests.push(`${request.method} ${path}`);
-        const [, source = '', , name = ''] = path.split('/');
+        const parsed = new URL(path, 'http://127.0.0.1');
+        const [, source = '', , name = ''] = parsed.pathname.split('/');
+        const os = parsed.searchParams.get('os') ?? '';
         const known =
             source === 'website'
-                ? Buffer.from(JSON.stringify(latest))
+                ? Buffer.from(JSON.stringify(latestByOs.get(os) ?? latest))
                 : name === 'release-shared-build.tar' && source === 'mirror'
                   ? undefined
                   : files.get(name);
@@ -82,13 +85,14 @@ async function startSources() {
     await Promise.all([...files].map(([name, bytes]) => writeFile(join(directory, name), bytes)));
     return {
         requests,
-        setLatest: (value: unknown) => (latest = value),
+        setLatest: (value: unknown, os?: string) => (os === undefined ? (latest = value) : latestByOs.set(os, value)),
         answer: (source: 'github' | 'mirror' | 'website', name: string, ...list: IAnswer[]) => answers.set(`${source} ${name}`, list),
-        check: (stage: 'before' | 'after') =>
+        check: (stage: 'before' | 'after', common?: string) =>
             verifyUpdateDelivery({
                 stage,
                 tag,
                 directory,
+                ...(common ? { common } : {}),
                 retryDelayMs: 0,
                 sources: { github: `${origin}/github`, mirror: `${origin}/mirror`, website: `${origin}/website/latest` },
             }),
@@ -166,5 +170,19 @@ describe('what installed apps download', () => {
     ])('fails when the website answers with %s', async (_, answer, reason) => {
         sources.answer('website', '', answer);
         await expect(sources.check('after')).rejects.toThrow(reason);
+    });
+
+    it('keeps bare, Windows and Linux website answers on common during a Mac-only release', async () => {
+        sources.setLatest({ release: { tag: 'v0.1.9' } });
+        sources.setLatest({ release: { tag } }, 'macos');
+        await expect(sources.check('after', 'v0.1.9')).resolves.toBeUndefined();
+        expect(sources.requests).toContain('GET /website/latest');
+        expect(sources.requests).toContain('GET /website/latest?os=windows&arch=x64');
+        expect(sources.requests).toContain('GET /website/latest?os=linux&arch=x64');
+        expect(sources.requests).toContain('GET /website/latest?os=macos&arch=arm64');
+        expect(log.join('\n')).toContain('keeps v0.1.9 for other systems');
+
+        sources.setLatest({ release: { tag } }, 'windows');
+        await expect(sources.check('after', 'v0.1.9')).rejects.toThrow('expected common fallback v0.1.9');
     });
 });
