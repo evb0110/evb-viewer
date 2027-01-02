@@ -48,6 +48,13 @@ pub(crate) enum StateSummary {
     Suppressed,
 }
 
+impl StateSummary {
+    /// Whether the server may be asked for a newer version now, by the button or by the timer.
+    fn may_check(&self) -> bool {
+        matches!(self, Self::Idle | Self::Available { .. } | Self::Suppressed)
+    }
+}
+
 impl From<&State> for StateSummary {
     fn from(state: &State) -> Self {
         match state {
@@ -777,9 +784,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
                 let owner = cx.global::<Owner>();
                 if !owner.changing
                     && match owner.summary() {
-                        StateSummary::Idle | StateSummary::Suppressed => true,
                         StateSummary::Ready { .. } => owner.automatic(),
-                        _ => false,
+                        state => state.may_check(),
                     }
                 {
                     check(Origin::Auto, cx);
@@ -1608,7 +1614,17 @@ fn handle_event(
     });
     let owner = cx.global_mut::<Owner>();
     owner.check_result = result;
-    if matches!(event, Event::Available | Event::Ready) {
+    // Without an answer from the server nothing was tried, so the same wait goes on. A version that
+    // failed in any other way is not tried again by itself.
+    let kept = matches!(
+        (&event, &state),
+        (Event::Refused(_), StateSummary::Ready { .. })
+    );
+    let tried = installing && failure.is_some() && !kept;
+    if tried {
+        owner.attempted = version.as_deref().and_then(ReleaseTag::parse_version);
+    }
+    if tried || matches!(event, Event::Available | Event::Ready) {
         owner.waiting = None;
         owner.waits_for = None;
     }
@@ -1666,11 +1682,18 @@ fn handle_event(
             {
                 owner.notice = Notice::Off;
                 let wait = cx.spawn(async move |cx| {
+                    // A restart that could not keep everything, or got no answer from the server,
+                    // is asked for again after five minutes. What it waits for is told meanwhile.
+                    const PAUSE: u32 = 5 * 60;
+                    let mut pause = 0;
                     loop {
-                        let asked = cx.update(restart_when_quiet);
-                        // A restart that could not keep everything is not tried each second.
-                        let pause = Duration::from_secs(if asked { 60 } else { 1 });
-                        cx.background_executor().timer(pause).await;
+                        let asked = cx.update(|cx| restart_when_quiet(pause == 0, cx));
+                        pause = if asked {
+                            PAUSE
+                        } else {
+                            pause.saturating_sub(1)
+                        };
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
                     }
                 });
                 cx.global_mut::<Owner>().waiting = Some(wait);
@@ -1792,7 +1815,7 @@ impl Command {
     fn admitted_summary(self, state: &StateSummary) -> bool {
         use StateSummary::*;
         match self {
-            Self::Check => matches!(state, Idle | Available { .. } | Suppressed),
+            Self::Check => state.may_check(),
             Self::Download | Self::DownloadForMe | Self::DownloadForAdministrator => {
                 matches!(state, Available { .. })
             }
@@ -2016,7 +2039,11 @@ fn check(origin: Origin, cx: &mut App) {
         Source::Live(updates) => {
             updates.set_native_nightly(nightly);
             updates.set_skipped(skipped);
-            let job = updates.check();
+            let job = if origin == Origin::Auto {
+                updates.check_quietly()
+            } else {
+                updates.check()
+            };
             (job.is_some(), job)
         }
         #[cfg(test)]
@@ -2175,8 +2202,8 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
 }
 
 /// Restarts for a ready update at the first quiet moment in which nothing would be lost, and until
-/// then says what it waits for. Returns whether it asked for the restart.
-fn restart_when_quiet(cx: &mut App) -> bool {
+/// then says what it waits for. Returns whether it asked for the restart, which it does only if it `may`.
+fn restart_when_quiet(may: bool, cx: &mut App) -> bool {
     const QUIET: Duration = Duration::from_secs(3);
     let owner = cx.global::<Owner>();
     if owner.health != LaunchHealth::Page || !Command::Install.enabled(cx) {
@@ -2193,7 +2220,7 @@ fn restart_when_quiet(cx: &mut App) -> bool {
         }
         cx.refresh_windows();
     }
-    let restart = waits_for.is_none() && idle >= QUIET && workspace_settled(cx);
+    let restart = may && waits_for.is_none() && idle >= QUIET && workspace_settled(cx);
     if restart {
         perform(Command::Install, cx);
         cx.global_mut::<Owner>().check_origin = Origin::Auto;
@@ -2262,11 +2289,7 @@ fn finish_preservation(
             }
         }
         InstallStep::Recheck(job) => {
-            owner.waiting = None;
             owner.waits_for = None;
-            if let State::Rechecking(tag) = updates.state() {
-                owner.attempted = Some(tag.clone());
-            }
             session::seal_for_update_restart(cx);
             let (tx, mut rx) = mpsc::unbounded();
             job.when_cancel_changes(move || {
@@ -2428,7 +2451,7 @@ fn run(job: Job, cx: &mut App) {
                 download,
                 installing,
                 skipped,
-                if installing && matches!(state_summary, StateSummary::Available { .. }) {
+                if installing {
                     prior_version
                 } else {
                     offered_version

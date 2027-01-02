@@ -395,6 +395,32 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     ready("0.2.5", Origin::Auto, cx);
     assert!(quiet(3., cx).is_empty(), "this version was tried before");
 
+    // No answer at the last check before the restart: the same wait goes on. A version that failed
+    // in any other way is not tried again by itself.
+    let ended = |event: Event, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            let state = StateSummary::Ready {
+                version: "0.2.6".into(),
+            };
+            test_support::simulate_event(event, state, Origin::Auto, false, true, false, cx);
+        });
+    };
+    ready("0.2.6", Origin::Auto, cx);
+    assert_eq!(quiet(3., cx), [Command::Install]);
+    ended(Event::Refused(Refusal::Unavailable("offline".into())), cx);
+    for _ in 0..240 {
+        assert_eq!(quiet(3., cx).len(), 1, "not at once");
+    }
+    for _ in 0..60 {
+        quiet(3., cx);
+    }
+    assert_eq!(quiet(3., cx), [Command::Install; 2]);
+    ended(Event::InstallFailed("no".into()), cx);
+    for _ in 0..400 {
+        quiet(3., cx);
+    }
+    assert_eq!(quiet(3., cx), [Command::Install; 2]);
+
     let working = |on, cx: &mut gpui::TestAppContext| {
         shared.update(cx, |doc, _| {
             doc.ocr.status = if on {

@@ -691,6 +691,23 @@ fn retry_keeps_the_offer_but_rechecks_it_before_install() {
     probe.uncharged();
 }
 
+/// The timer asks also beside an offer that waits for the reader.
+#[test]
+fn a_standing_offer_stays_until_a_quiet_check_has_an_answer() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = offered(&probe, &server);
+    let stands = |app: &Updates, version| matches!(app.state(), State::Available(offer, _) if offer.tag == release(version));
+    server.set(LATEST, Response::status(502));
+    let job = app.check_quietly().unwrap();
+    assert!(stands(&app, VERSION));
+    assert_eq!(app.finish(job.run()), Event::Stale);
+    assert!(stands(&app, VERSION));
+    publish(&server, NEWER);
+    let job = app.check_quietly().unwrap();
+    assert_eq!(app.finish(job.run()), Event::Available);
+    assert!(stands(&app, NEWER));
+}
+
 #[test]
 fn a_release_replaced_before_download_needs_another_click() {
     let (probe, server) = (Probe::new(), feed());
@@ -798,18 +815,18 @@ fn regular_check_keeps_verified_bytes_until_the_feed_changes_and_respects_skip()
         if offline {
             server.set(LATEST, Response::status(502));
         }
-        let job = app.check().unwrap();
+        let job = app.check_quietly().unwrap();
         assert_eq!(app.finish(job.run()), Event::Stale);
         assert_eq!(app.state(), &State::Ready(release(VERSION)));
     }
     publish(&server, NEWER);
-    let job = app.check().unwrap();
+    let job = app.check_quietly().unwrap();
     assert_eq!(app.finish(job.run()), Event::Available);
     let job = app.download(|_| {}).unwrap();
     assert!(app.download(|_| {}).is_none());
     assert_eq!(app.finish(job.run()), Event::Ready);
     assert_eq!(app.state(), &State::Ready(release(NEWER)));
-    let job = app.check().unwrap();
+    let job = app.check_quietly().unwrap();
     let result = job.run();
     app.dismiss_offer();
     assert_eq!(app.finish(result), Event::Stale);
