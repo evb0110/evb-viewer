@@ -1392,3 +1392,86 @@ fn a_long_job_gives_one_sign_only_behind_another_program(cx: &mut gpui::TestAppC
     assert!(!is_active(&mut view), "no window came to the front");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Closing a tab, closing the window, or quitting while a print job is in
+/// `FinishingPrint` keeps the tab and window alive, surfaces the printing tab's
+/// visible "Finishing" toast without stacking a duplicate busy toast or Stop
+/// prompt, and lets Quit succeed once finishing completes.
+#[gpui::test]
+fn quit_blocked_by_finishing_print_activates_tab_without_stacking_busy_toast(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (root, handle, mut view) = window_of(
+        "quit-in-front-finishing-print",
+        &["front.pdf", "print.pdf"],
+        cx,
+    );
+    let (front_id, print_id, print_viewer) = handle
+        .update(&mut view, |w, window, cx| {
+            let tabs = w.agent_tabs().1;
+            let front_id = tabs[0].0.clone();
+            let print_id = tabs[1].0.clone();
+            let print_viewer = tabs[1].3.clone();
+            print_viewer.update(cx, |v, _| v.set_finishing_print_for_test(true));
+            w.activate(&front_id, window, cx);
+            (front_id, print_id, print_viewer)
+        })
+        .unwrap();
+
+    // Closing the printing tab keeps it alive without opening ConfirmClose.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.close_tab(&print_id, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.agent_tabs().1.len())
+            .unwrap(),
+        2
+    );
+    assert_eq!(view.read(|cx| print_viewer.read(cx).dialog_kind()), None);
+
+    // Closing the window or quitting activates print.pdf and keeps the window open
+    // without stacking a duplicate "Document is busy" toast over "Finishing".
+    assert!(!view.simulate_close());
+    view.run_until_parked();
+    assert_eq!(front_title(handle, &mut view), "print.pdf");
+    assert_eq!(view.read(|cx| print_viewer.read(cx).dialog_kind()), None);
+    assert!(view.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .toasts()
+            .read(cx)
+            .item_for_test("close-blocked")
+            .is_none()
+    }));
+
+    handle
+        .update(&mut view, |w, window, cx| w.activate(&front_id, window, cx))
+        .unwrap();
+    view.update(|_, cx| quit(cx));
+    view.run_until_parked();
+    assert!(!view.read(is_quitting));
+    assert_eq!(front_title(handle, &mut view), "print.pdf");
+    assert_eq!(view.read(|cx| print_viewer.read(cx).dialog_kind()), None);
+    assert!(view.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .toasts()
+            .read(cx)
+            .item_for_test("close-blocked")
+            .is_none()
+    }));
+
+    // Once finishing ends, Quit closes cleanly.
+    view.update(|_, cx| print_viewer.update(cx, |v, _| v.set_finishing_print_for_test(false)));
+    view.update(|_, cx| quit(cx));
+    view.run_until_parked();
+    assert!(gpui::TestAppContext::read(&view, workspaces).is_empty());
+
+    let _ = std::fs::remove_dir_all(root);
+}

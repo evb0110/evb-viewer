@@ -1408,10 +1408,13 @@ impl Viewer {
             }
     }
 
-    /// Whether the open dialog, native picker, or conversion banner visibly explains
-    /// why this view cannot close right now.
+    /// Whether the open dialog, native picker, conversion banner, or finishing print
+    /// visibly explains why this view cannot close right now.
     pub(crate) fn holds_close_visibly(&self) -> bool {
-        self.dialog_holds_close() || self.controls.picker || self.converting()
+        self.dialog_holds_close()
+            || self.controls.picker
+            || self.converting()
+            || self.finishing_print()
     }
 
     /// Whether this view currently blocks closing without opening a new confirmation dialog.
@@ -1440,6 +1443,7 @@ impl Viewer {
                 })
                 || self.controls.picker
                 || self.converting()
+                || self.finishing_print()
                 || self.dialog_holds_close()
                 || (self.review_applying(cx)
                     && self

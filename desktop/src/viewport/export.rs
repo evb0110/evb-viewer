@@ -233,18 +233,22 @@ impl Viewer {
         self.export.running.is_some()
     }
 
+    pub(super) fn finishing_print(&self) -> bool {
+        matches!(self.export.running, Some((Running::FinishingPrint, ..)))
+    }
+
     pub(super) fn export_label(&self) -> Option<&'static str> {
         Some(self.export.running.as_ref()?.0.label())
     }
 
-    /// The export or print that ends with this view. A print the system has taken over does not.
+    /// The export or print that a close can ask to stop. A print the system has taken over
+    /// does not hold the close; a finishing print holds it through `close_blocked` without
+    /// offering Stop.
     pub(super) fn export_job(&self) -> Option<(Job, Option<(u32, u32)>)> {
         let (running, done, total) = self.export.running.as_ref()?;
         let stop = running.handle()?;
         let kind = match running {
-            Running::PreparingPrint(..) | Running::SystemPrint(_) | Running::FinishingPrint => {
-                JobKind::Print
-            }
+            Running::PreparingPrint(..) | Running::SystemPrint(_) => JobKind::Print,
             _ => JobKind::Export,
         };
         // The counts of a print or of one step among several are not pages of the result.
@@ -264,6 +268,11 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn set_exporting_for_test(&mut self, running: bool) {
         self.export.running = running.then_some((Running::SystemPrint(None), 0, 1));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_finishing_print_for_test(&mut self, finishing: bool) {
+        self.export.running = finishing.then_some((Running::FinishingPrint, 0, 1));
     }
 
     #[cfg(test)]
@@ -1735,11 +1744,11 @@ impl Viewer {
         &mut self,
         prepared: output::Prepared,
         printer: Option<String>,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         #[cfg(any(target_os = "linux", windows))]
-        let parent = crate::print::dialog_parent(_window);
+        let parent = crate::print::dialog_parent(window);
         #[cfg(any(target_os = "linux", windows))]
         let stop = Stop::default();
         #[cfg(any(target_os = "linux", windows))]
@@ -1747,19 +1756,31 @@ impl Viewer {
         #[cfg(not(any(target_os = "linux", windows)))]
         let running = Running::SystemPrint(None);
         let attempt = prepared.attempt;
-        self.export.running = Some((running, 0, prepared.sheets));
-        self.export._task = Some(cx.spawn_in(_window,async move |viewer, cx| {
-            let (finishing_tx, finishing_rx) = futures::channel::oneshot::channel();
-            let work = cx.background_executor().spawn(async move {
-                prepared.deliver(
-                    printer,
-                    #[cfg(any(target_os = "linux", windows))]
-                    stop,
-                    #[cfg(any(target_os = "linux", windows))]
-                    parent,
-                    finishing_tx,
-                )
-            });
+        let sheets = prepared.sheets;
+        let (finishing_tx, finishing_rx) = futures::channel::oneshot::channel();
+        let work = cx.background_executor().spawn(async move {
+            prepared.deliver(
+                printer,
+                #[cfg(any(target_os = "linux", windows))]
+                stop,
+                #[cfg(any(target_os = "linux", windows))]
+                parent,
+                finishing_tx,
+            )
+        });
+        self.track_print_delivery((running, sheets, attempt), work, finishing_rx, window, cx);
+    }
+
+    fn track_print_delivery(
+        &mut self,
+        (running, sheets, attempt): (Running, u32, Option<u64>),
+        work: impl std::future::Future<Output = Result<serde_json::Value, Error>> + 'static,
+        finishing_rx: futures::channel::oneshot::Receiver<()>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export.running = Some((running, 0, sheets));
+        self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             let mut finishing_cx = cx.clone();
             let finishing_viewer = viewer.clone();
             let watch = async move {
@@ -1775,19 +1796,26 @@ impl Viewer {
                 }
             };
             let (result, ()) = futures::join!(work, watch);
-            let _ = viewer.update_in(cx, |viewer,window, cx| {
+            let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
-                viewer.finish_pdf(attempt,result.is_err(),window,cx);
+                viewer.finish_pdf(attempt, result.is_err(), window, cx);
                 match result {
                     Ok(report) => {
                         let unconfirmed = report["confirmed"] == false;
-                        let key = if unconfirmed { "print.unconfirmed" } else { "print.submitted" };
+                        let key = if unconfirmed {
+                            "print.unconfirmed"
+                        } else {
+                            "print.submitted"
+                        };
                         let strings = &cx.global::<Settings>().active.strings;
                         let description = report.get("reducedResolution").map(|limit| {
-                            fill(strings.text("print.reducedResolution"), &[
-                                ("count", limit["sheets"].to_string()),
-                                ("dpi", limit["lowestDpi"].to_string()),
-                            ])
+                            fill(
+                                strings.text("print.reducedResolution"),
+                                &[
+                                    ("count", limit["sheets"].to_string()),
+                                    ("dpi", limit["lowestDpi"].to_string()),
+                                ],
+                            )
                         });
                         viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
                         viewer.export.outcome = Some(ExportOutcome {
@@ -2268,6 +2296,186 @@ mod tests {
             assert_eq!(still.title.as_ref(), strings.text("pageOps.finishing"));
             assert!(!still.actions[0].enabled);
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn print_finishing_blocks_close_and_quit_until_delivery_finishes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::close::{Changes, Confirmations, Decision, Scope};
+        let (dir, view, cx) = editable_tab("print-finishing-close", cx);
+        let strings = cx.read(|cx| cx.global::<Settings>().active.strings.clone());
+        let all_scopes = [
+            (Scope::Tab, false),
+            (Scope::Tab, true),
+            (Scope::Window, false),
+            (Scope::Quit, false),
+            (Scope::UpdateRestart, false),
+        ];
+        let close = |cx: &mut gpui::VisualTestContext, scope, survives, answers: &Confirmations| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(scope, survives, answers, window, cx)
+            })
+        };
+
+        // 1. Both successful and failed EndDoc hold Tab/Window/Quit/UpdateRestart without a Stop
+        // prompt, keep disabled Cancel in place, and unblock with the result toast once finished.
+        for (label, outcome, expected_key, expected_tone) in [
+            (
+                "submitted",
+                Ok(serde_json::json!({"route": "gdi", "pages": 2})),
+                "print.submitted",
+                ToastTone::Success,
+            ),
+            (
+                "failed",
+                Err(Error::new("printer", "EndDoc failed")),
+                "print.failed",
+                ToastTone::Error,
+            ),
+        ] {
+            let stop = Stop::default();
+            let (finishing_tx, finishing_rx) = futures::channel::oneshot::channel();
+            let (result_tx, result_rx) = futures::channel::oneshot::channel();
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.track_print_delivery(
+                    (Running::SystemPrint(Some(stop.clone())), 2, None),
+                    async move { result_rx.await.unwrap() },
+                    finishing_rx,
+                    window,
+                    cx,
+                );
+            });
+
+            // Before EndDoc, SystemPrint(Some(stop)) prompts on Tab/Window/Quit and blocks restart.
+            let mut stale_answers = Confirmations::default();
+            let print_job = cx.read(|cx| view.read(cx).export_job().expect("cancellable print").0);
+            stale_answers.record(&Changes {
+                jobs: vec![print_job],
+                ..Changes::default()
+            });
+            for scope in [Scope::Tab, Scope::Window, Scope::Quit] {
+                assert_eq!(
+                    close(cx, scope, false, &Confirmations::default()),
+                    Decision::Prompted,
+                    "{label}: pre-enddoc {scope:?}"
+                );
+                cx.run_until_parked();
+                assert_eq!(
+                    cx.read(|cx| view.read(cx).dialog_kind()),
+                    Some("confirm-close")
+                );
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+            }
+            assert_eq!(
+                close(cx, Scope::UpdateRestart, false, &Confirmations::default()),
+                Decision::Blocked,
+                "{label}: pre-enddoc restart"
+            );
+
+            // Transition to FinishingPrint (Windows EndDoc started in-process).
+            finishing_tx.send(()).unwrap();
+            cx.run_until_parked();
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.finishing_print(), "{label}");
+                assert!(viewer.holds_close_visibly(), "{label}");
+                assert!(!viewer.can_restart(cx), "{label}");
+                viewer.cancel_export(cx);
+                let toast = viewer
+                    .export_toast("tab-1", &cx.entity(), cx)
+                    .expect("finishing");
+                assert_eq!(toast.title.as_ref(), strings.text("pageOps.finishing"));
+                assert_eq!(toast.actions.len(), 1);
+                assert!(!toast.actions[0].enabled);
+            });
+            for (scope, survives) in all_scopes {
+                for answers in [&Confirmations::default(), &stale_answers] {
+                    assert_eq!(
+                        close(cx, scope, survives, answers),
+                        Decision::Blocked,
+                        "{label}: finishing {scope:?} survives={survives}"
+                    );
+                }
+                cx.read(|cx| {
+                    let viewer = view.read(cx);
+                    assert_eq!(viewer.dialog_kind(), None, "{label}: no false Stop prompt");
+                    assert!(
+                        viewer.is_close_blocked(scope, survives, cx),
+                        "{label}: blocked {scope:?}"
+                    );
+                });
+            }
+
+            // Deliver EndDoc outcome: view stayed alive to show the notice and now closes freely.
+            result_tx.send(outcome).unwrap();
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert!(!viewer.exporting(), "{label}");
+                assert!(!viewer.finishing_print(), "{label}");
+                assert!(viewer.can_restart(cx), "{label}");
+                let toast = viewer.export_toast("tab-1", &view, cx).expect("outcome");
+                assert_eq!(toast.title.as_ref(), strings.text(expected_key));
+                assert_eq!(toast.tone, expected_tone);
+            });
+            for (scope, survives) in all_scopes {
+                assert_eq!(
+                    close(cx, scope, survives, &Confirmations::default()),
+                    Decision::Ready,
+                    "{label}: after finish {scope:?} survives={survives}"
+                );
+            }
+        }
+
+        // 2. Other print routes: PreparingPrint prompts on close, while macOS SystemPrint(None)
+        // never blocks Tab/Window/Quit and still blocks UpdateRestart.
+        let prep_stop = Stop::default();
+        view.update(cx, |viewer, cx| {
+            let (queued, _work) =
+                files::run(PathBuf::new(), cx.background_executor(), || ()).cancellable();
+            viewer.export.running =
+                Some((Running::PreparingPrint(prep_stop.clone(), queued), 1, 2));
+        });
+        for scope in [Scope::Tab, Scope::Window, Scope::Quit] {
+            assert_eq!(
+                close(cx, scope, false, &Confirmations::default()),
+                Decision::Prompted,
+                "preparing {scope:?}"
+            );
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert!(!prep_stop.stopped());
+        }
+        assert_eq!(
+            close(cx, Scope::UpdateRestart, false, &Confirmations::default()),
+            Decision::Blocked
+        );
+
+        view.update(cx, |viewer, _| {
+            viewer.export.running = Some((Running::SystemPrint(None), 0, 2));
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.holds_close_visibly());
+            assert!(!viewer.can_restart(cx));
+        });
+        for (scope, survives, expected) in [
+            (Scope::Tab, false, Decision::Ready),
+            (Scope::Tab, true, Decision::Ready),
+            (Scope::Window, false, Decision::Ready),
+            (Scope::Quit, false, Decision::Ready),
+            (Scope::UpdateRestart, false, Decision::Blocked),
+        ] {
+            assert_eq!(
+                close(cx, scope, survives, &Confirmations::default()),
+                expected,
+                "native-panel {scope:?} survives={survives}"
+            );
+        }
+
         let _ = fs::remove_dir_all(dir);
     }
 
