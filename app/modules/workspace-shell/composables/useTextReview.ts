@@ -1,5 +1,4 @@
 import type { IDocumentTextCatalogPage } from '@contracts/documentTextCatalog';
-import type { TDocumentRef } from '@contracts/documentRef';
 import { reviewedPage, createReviewLayout, type IReviewParagraph } from '@app/utils/textReview';
 
 interface IReviewChange {
@@ -10,9 +9,9 @@ interface IReviewChange {
 function change(paragraph: IReviewParagraph): IReviewChange {
     return { index: paragraph.id, text: paragraph.text, direction: paragraph.direction };
 }
-export function useTextReview(path: Readonly<Ref<TDocumentRef | null>>) {
+export function useTextReview(documentSession: Readonly<Ref<string | null>>) {
     const drafts = shallowReactive(new Map<string, ReturnType<typeof createDraft>>());
-    watch(path, () => drafts.clear(), { flush: 'sync' });
+    watch(documentSession, () => drafts.clear(), { flush: 'sync' });
 
     function createDraft(page: IDocumentTextCatalogPage) {
         const { paragraphs, regions } = reactive(createReviewLayout(page));

@@ -1,5 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IDocumentTextCatalogPage } from '@contracts/documentTextCatalog';
 import type { TRunWithDocumentOperationLease } from '@app/types/documentOperationKind';
 import { computed, createApp, nextTick, ref, shallowRef, type App } from 'vue';
 import type { IOcrUiProgress } from '@app/utils/ocr/ocrTypes';
@@ -149,6 +152,27 @@ describe('the document mutation lock', () => {
     function startedKinds() {
         return runExclusive.mock.calls.map(([kind]) => kind);
     }
+
+    it('preserves Text Review on Save As but not when another document opens in the same tab', () => {
+        const source = requireDocumentRef('/working/source.pdf');
+        const saved = requireDocumentRef('/working/saved.pdf');
+        controller.commitFile({ originalPath: source, workingCopyPath: source });
+        const page: IDocumentTextCatalogPage = {
+            pageNumber: requirePageNumber(1),
+            text: 'Original',
+            source: 'pdf-native',
+            contentDigest: 'same-page',
+        };
+        const draft = context.textReview.draft(page);
+        draft.edit(draft.paragraphs[0]!, 'Corrected');
+
+        controller.commitFile({ originalPath: saved, workingCopyPath: saved });
+        expect(context.textReview.snapshot()(page).text).toBe('Corrected');
+
+        const target = { originalPath: source, workingCopyPath: source };
+        controller.commitFile(target, controller.claimOpen({ kind: 'open', target }));
+        expect(context.textReview.snapshot()(page).text).toBe('Original');
+    });
 
     it('locks commits while OCR recognizes and refuses Save, Undo, Redo and page operations without queueing them', async () => {
         context.file.markDirty();

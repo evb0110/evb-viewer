@@ -203,11 +203,12 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         setWorkspaceCommandSink: file.setWorkspaceCommandSink,
         preservesSavedSource: () => pdfDocumentSessionSlot.running()?.intent === 'adopt-preserved',
     });
+    const documentSession = computed(() => controller.snapshot.value.identity.documentSessionKey);
     const pdfDocumentAnnotations = createPdfDocumentAnnotations({
         workingCopyPath: file.workingCopyPath,
         source: file.pdfSrc,
         documentRevisionToken: file.documentRevisionToken,
-        documentSession: computed(() => controller.snapshot.value.identity.documentSessionKey),
+        documentSession,
         isSaving: isAnySaving,
     });
 
@@ -262,7 +263,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 isSavingAs,
             },
             document: {
-                sessionKey: computed(() => controller.snapshot.value.identity.documentSessionKey),
+                sessionKey: documentSession,
                 workingCopyPath: file.workingCopyPath,
                 originalPath: file.originalPath,
                 revisionToken: file.documentRevisionToken,
@@ -451,7 +452,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         optimizeDialog: useDocumentWorkspaceOptimizeDialog(saveService, controller.readMutationFrontier),
     };
 
-    const textReview = useTextReview(file.workingCopyPath);
+    const textReview = useTextReview(documentSession);
     const docx = useDocxExport();
     let docxExportCancellationVersion = 0;
     function cancelDocxExport() {
