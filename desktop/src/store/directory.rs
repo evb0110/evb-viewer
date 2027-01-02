@@ -597,8 +597,12 @@ impl DocumentDirectory {
         }
         let mut doc = Self::blank(store, id.into(), manifest);
         doc.recover(&names)?;
-        // The copy of a takeover that was under way shows the document without its drive.
-        if doc.manifest.current.is_none() && doc.is_away() {
+        // The copy of a takeover that was under way shows the document without its drive
+        // or an online-only original.
+        if doc.manifest.current.is_none()
+            && doc.manifest.being_taken().is_some()
+            && (doc.is_away() || doc.is_online_only_destination())
+        {
             doc.commit_finished_copy(false)?;
         }
         if signed::read(&doc.root, id)
@@ -635,6 +639,7 @@ impl DocumentDirectory {
         if self.manifest.pending_publish.is_some()
             || self.is_away()
             || fsio::assert_no_symlink(destination).is_ok()
+            || self.is_online_only_destination()
         {
             return;
         }
@@ -695,7 +700,7 @@ impl DocumentDirectory {
             self.drafts_seen = self.check_drafts(&self.manifest)?;
         }
         // 3. Settle a publish that was under way.
-        self.resolve_pending().map(drop)
+        self.resolve_pending(true).map(drop)
     }
 
     fn retire_unused(&mut self, names: &[String]) -> Result<(), StoreError> {
@@ -1449,14 +1454,23 @@ impl DocumentDirectory {
     /// changed the file since it became the baseline, that settles it without a read; otherwise the file is
     /// read once, and its `witness::Seen::lasting` comes along for `rebaseline_seen`. Neither is enough to
     /// replace the file: a Save compares the bytes itself.
+    #[cfg(test)]
     pub fn judge_destination_to_show(
         &self,
+    ) -> io::Result<(publication::Destination, Option<String>, bool)> {
+        self.judge_destination_to_show_with(self.defers_destination_read())
+    }
+
+    /// As `judge_destination_to_show`, reusing a passive deferral decision already made in the same recovery.
+    pub(crate) fn judge_destination_to_show_with(
+        &self,
+        defer: bool,
     ) -> io::Result<(publication::Destination, Option<String>, bool)> {
         let manifest = &self.manifest;
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
             return Ok((publication::Destination::Missing, None, false));
         };
-        if self.is_away() {
+        if defer {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let path = Path::new(path);
@@ -1474,6 +1488,18 @@ impl DocumentDirectory {
     pub fn is_away(&self) -> bool {
         let destination = self.manifest.destination.as_deref();
         destination.is_some_and(|path| reach::is_known_silent(Path::new(path)))
+    }
+
+    /// Whether recovery and display skip reading the external destination: its drive
+    /// does not answer, or it is an online-only cloud file with a full private copy.
+    pub fn defers_destination_read(&self) -> bool {
+        self.is_away() || (self.manifest.current.is_some() && self.is_online_only_destination())
+    }
+
+    /// Whether the document's external file is marked online-only in the cloud.
+    fn is_online_only_destination(&self) -> bool {
+        let destination = self.manifest.destination.as_deref();
+        destination.is_some_and(|path| crate::application::online::is_online_only(Path::new(path)))
     }
 
     pub(crate) fn is_destination(&self, path: &Path) -> bool {
@@ -1625,7 +1651,7 @@ impl DocumentDirectory {
     /// It notes there that the work was given up, so no later start offers it (`Manifest::is_discarded`).
     /// Answers the versions settling kept beside their files.
     pub fn remove(mut self) -> Result<Vec<KeptOriginal>, StoreError> {
-        self.resolve_pending()?;
+        self.resolve_pending(true)?;
         if !self.manifest.is_settled() && !self.manifest.is_discarded() {
             let mut next = self.manifest.discarding();
             self.replace_meanwhile(&mut next);
@@ -1653,7 +1679,7 @@ impl DocumentDirectory {
         mut self,
         record: impl FnOnce(&Path, &str),
     ) -> Result<Vec<KeptOriginal>, StoreError> {
-        self.resolve_pending()?;
+        self.resolve_pending(true)?;
         if !self.manifest.is_settled() {
             return Err(StoreError::Io(io::Error::other(
                 "an interrupted save is not settled yet",
@@ -1787,7 +1813,7 @@ impl DocumentDirectory {
                 ..manifest
             })?;
         }
-        if let Some(error) = self.resolve_pending()?
+        if let Some(error) = self.resolve_pending(false)?
             && save_as.is_none()
             && let Some(pending) = self.manifest.pending_publish.clone()
         {
@@ -2535,7 +2561,10 @@ impl DocumentDirectory {
     /// the latest when its destination holds what it published. A record whose destination cannot be read
     /// now stays for the next open or Save.
     /// A failed installation flush is reported on Save, but must not prevent opening the edits.
-    fn resolve_pending(&mut self) -> Result<Option<io::Error>, StoreError> {
+    fn resolve_pending(
+        &mut self,
+        defer_online_only: bool,
+    ) -> Result<Option<io::Error>, StoreError> {
         let manifest = self.manifest.clone();
         let pending = manifest.pending_publish.clone();
         let unsettled = manifest.unsettled.clone().unwrap_or_default();
@@ -2585,11 +2614,17 @@ impl DocumentDirectory {
         let mut pending_sync_error = None;
         let mut next = manifest.clone();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
-            if reach::is_known_silent(Path::new(&record.destination))
+            let defer = |path: &Path| {
+                reach::is_known_silent(path)
+                    || (defer_online_only
+                        && manifest.current.is_some()
+                        && crate::application::online::is_online_only(path))
+            };
+            if defer(Path::new(&record.destination))
                 || publication::owed_files(record)
                     .into_iter()
                     .flatten()
-                    .any(reach::is_known_silent)
+                    .any(defer)
             {
                 return None;
             }

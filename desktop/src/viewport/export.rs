@@ -233,18 +233,22 @@ impl Viewer {
         self.export.running.is_some()
     }
 
+    pub(super) fn finishing_print(&self) -> bool {
+        matches!(self.export.running, Some((Running::FinishingPrint, ..)))
+    }
+
     pub(super) fn export_label(&self) -> Option<&'static str> {
         Some(self.export.running.as_ref()?.0.label())
     }
 
-    /// The export or print that ends with this view. A print the system has taken over does not.
+    /// The export or print that a close can ask to stop. A print the system has taken over
+    /// does not hold the close; a finishing print holds it through `close_blocked` without
+    /// offering Stop.
     pub(super) fn export_job(&self) -> Option<(Job, Option<(u32, u32)>)> {
         let (running, done, total) = self.export.running.as_ref()?;
         let stop = running.handle()?;
         let kind = match running {
-            Running::PreparingPrint(..) | Running::SystemPrint(_) | Running::FinishingPrint => {
-                JobKind::Print
-            }
+            Running::PreparingPrint(..) | Running::SystemPrint(_) => JobKind::Print,
             _ => JobKind::Export,
         };
         // The counts of a print or of one step among several are not pages of the result.
@@ -264,6 +268,11 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn set_exporting_for_test(&mut self, running: bool) {
         self.export.running = running.then_some((Running::SystemPrint(None), 0, 1));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_finishing_print_for_test(&mut self, finishing: bool) {
+        self.export.running = finishing.then_some((Running::FinishingPrint, 0, 1));
     }
 
     #[cfg(test)]
@@ -2242,15 +2251,40 @@ mod tests {
 
     #[gpui::test]
     fn print_finishing_shows_finishing_and_disables_cancel_in_place(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Changes, Confirmations, Decision, Scope};
         let (dir, view, cx) = editable_tab("print-finishing", cx);
+        let strings = cx.read(|cx| cx.global::<Settings>().active.strings.clone());
+        let scopes = [
+            (Scope::Tab, false),
+            (Scope::Tab, true),
+            (Scope::Window, false),
+            (Scope::Quit, false),
+            (Scope::UpdateRestart, false),
+        ];
+        let mut stale = Confirmations::default();
+        stale.record(&Changes {
+            jobs: vec![Job {
+                document: 0,
+                kind: JobKind::Print,
+                run: Stop::default().run(),
+            }],
+            ..Changes::default()
+        });
+        let close = |cx: &mut gpui::VisualTestContext, scope, survives, answers: &Confirmations| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(scope, survives, answers, window, cx)
+            })
+        };
+
         view.update(cx, |viewer, cx| {
             viewer.export.running = Some((Running::FinishingPrint, 0, 1));
             assert!(viewer.exporting());
             assert!(viewer.export_job().is_none());
+            assert!(viewer.holds_close_visibly());
+            assert!(!viewer.can_restart(cx));
             let toast = viewer
                 .export_toast("tab-1", &cx.entity(), cx)
                 .expect("finishing print toast");
-            let strings = cx.global::<Settings>().active.strings.clone();
             assert_eq!(toast.title.as_ref(), strings.text("pageOps.finishing"));
             assert_eq!(toast.actions.len(), 1);
             assert_eq!(
@@ -2268,6 +2302,67 @@ mod tests {
             assert_eq!(still.title.as_ref(), strings.text("pageOps.finishing"));
             assert!(!still.actions[0].enabled);
         });
+
+        // FinishingPrint blocks Tab/Window/Quit/UpdateRestart without a false Stop prompt,
+        // even if earlier ConfirmClose answers already covered a print job.
+        for (scope, survives) in scopes {
+            for answers in [&Confirmations::default(), &stale] {
+                assert_eq!(
+                    close(cx, scope, survives, answers),
+                    Decision::Blocked,
+                    "{scope:?} survives={survives}"
+                );
+            }
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.dialog_kind(), None);
+                assert!(viewer.is_close_blocked(scope, survives, cx));
+            });
+        }
+
+        // SystemPrint(None) (macOS native panel) still lets Tab/Window/Quit close, while holding UpdateRestart.
+        view.update(cx, |viewer, _| {
+            viewer.export.running = Some((Running::SystemPrint(None), 0, 1));
+        });
+        for (scope, survives) in scopes {
+            let expected = if scope == Scope::UpdateRestart {
+                Decision::Blocked
+            } else {
+                Decision::Ready
+            };
+            assert_eq!(
+                close(cx, scope, survives, &Confirmations::default()),
+                expected,
+                "native {scope:?} survives={survives}"
+            );
+        }
+
+        // Once delivery ends (submitted or failed), the result toast stays on the live view and close unblocks.
+        for (failed, key, tone) in [
+            (false, "print.submitted", ToastTone::Success),
+            (true, "print.failed", ToastTone::Error),
+        ] {
+            view.update(cx, |viewer, cx| {
+                viewer.export.running = None;
+                if failed {
+                    viewer.print_failure(Error::new("printer", "EndDoc failed"), cx);
+                } else {
+                    viewer.export.outcome =
+                        Some(ExportOutcome::plain(strings.text(key).to_owned(), false));
+                }
+                assert!(viewer.can_restart(cx));
+                let toast = viewer.export_toast("tab-1", &cx.entity(), cx).unwrap();
+                assert_eq!(toast.title.as_ref(), strings.text(key));
+                assert_eq!(toast.tone, tone);
+            });
+            for (scope, survives) in scopes {
+                assert_eq!(
+                    close(cx, scope, survives, &Confirmations::default()),
+                    Decision::Ready,
+                    "after finish failed={failed} {scope:?} survives={survives}"
+                );
+            }
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
