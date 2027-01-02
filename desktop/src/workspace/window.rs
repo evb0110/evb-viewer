@@ -1120,6 +1120,15 @@ impl WorkspaceWindow {
         toasts.update(cx, |host, cx| {
             host.set_window_active(window.is_window_active(), cx)
         });
+        let mut had_toasts = false;
+        cx.observe(&toasts, move |workspace, toasts, cx| {
+            let empty = toasts.read(cx).is_empty();
+            if had_toasts && empty && workspace.notices.is_empty() {
+                cx.defer(crate::default_app::maybe_show_offer);
+            }
+            had_toasts = !empty;
+        })
+        .detach();
         let chrome = SharedChrome::new(cx);
         let mut workspace = Self {
             id: id.unwrap_or_else(|| new_id("window")),
@@ -1389,15 +1398,21 @@ impl WorkspaceWindow {
                 workspace.on_tab_event(&id, event, window, cx)
             }
         });
+        let mut had_modal = viewer.read(cx).modal_open(cx);
         let changes = cx.observe_in(&viewer, window, {
             let id = id.clone();
-            move |workspace, _, window, cx| {
+            move |workspace, viewer, window, cx| {
                 if workspace.opening.front().is_some_and(|o| o.id == id) {
                     cx.notify();
                 }
                 workspace.check_kept_notice(&id, cx);
                 workspace.check_missing_pages(&id, cx);
                 workspace.sync_toasts(window, cx);
+                let modal_open = viewer.read(cx).modal_open(cx);
+                if had_modal && !modal_open {
+                    cx.defer(crate::default_app::maybe_show_offer);
+                }
+                had_modal = modal_open;
                 if workspace
                     .model
                     .active_tab()
@@ -2671,6 +2686,9 @@ impl WorkspaceWindow {
                     if let Some(failure_id) = removed.scan_failure {
                         session::acknowledge_scan_write_failure(failure_id, cx);
                     }
+                    if workspace.notices.is_empty() {
+                        cx.defer(crate::default_app::maybe_show_offer);
+                    }
                 }
                 cx.notify();
             });
@@ -3245,6 +3263,9 @@ impl WorkspaceWindow {
             }
             if let Some(failure_id) = removed.scan_failure {
                 session::acknowledge_scan_write_failure(failure_id, cx);
+            }
+            if self.notices.is_empty() {
+                cx.defer(crate::default_app::maybe_show_offer);
             }
         }
         cx.notify();
@@ -4905,8 +4926,12 @@ impl WorkspaceWindow {
             return;
         };
         let was_settings = viewer.read(cx).is_settings_page();
+        let had_modal = viewer.read(cx).modal_open(cx);
         let removed = self.model.remove(tab);
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
+        if had_modal {
+            cx.defer(crate::default_app::maybe_show_offer);
+        }
         if let Some(Removed::NeedsPlaceholder(pane)) = removed {
             self.add(
                 Seed {

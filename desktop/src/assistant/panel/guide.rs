@@ -496,6 +496,7 @@ pub(crate) fn retire_guide(window_id: u64, cx: &mut App) -> Option<OpenGuide> {
     {
         runtime::answer(false, cx);
     }
+    cx.defer(crate::default_app::maybe_show_offer);
     Some(open)
 }
 

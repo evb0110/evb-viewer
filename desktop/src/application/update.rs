@@ -2042,6 +2042,14 @@ fn check(origin: Origin, cx: &mut App) {
     }
 }
 
+fn nightly_choice_for(
+    identity: Identity,
+    saved: Option<bool>,
+    running_nightly: bool,
+) -> Option<bool> {
+    (identity == Identity::Stable).then_some(saved.unwrap_or(running_nightly))
+}
+
 pub(crate) fn nightly_choice(cx: &App) -> Option<bool> {
     #[cfg(test)]
     if let Some(Owner {
@@ -2053,12 +2061,11 @@ pub(crate) fn nightly_choice(cx: &App) -> Option<bool> {
             .native_build
             .map(|running| cx.global::<Settings>().native_nightly().unwrap_or(running));
     }
-    if !cfg!(target_os = "macos") || Identity::THIS_BUILD != Identity::Stable {
-        return None;
-    }
-    Some(cx.global::<Settings>().native_nightly().unwrap_or_else(|| {
-        ReleaseTag::this_build().is_some_and(|tag| tag.channel() == Channel::Nightly)
-    }))
+    nightly_choice_for(
+        Identity::THIS_BUILD,
+        cx.global::<Settings>().native_nightly(),
+        ReleaseTag::this_build().is_some_and(|tag| tag.channel() == Channel::Nightly),
+    )
 }
 
 pub(crate) fn can_choose(cx: &App) -> bool {
@@ -2851,6 +2858,30 @@ mod tests {
             test_support::native_build(false, cx);
             assert_eq!(nightly_choice(cx), Some(true));
         });
+    }
+
+    #[test]
+    fn nightly_choice_requires_stable_build() {
+        assert_eq!(
+            nightly_choice_for(Identity::Stable, None, false),
+            Some(false)
+        );
+        assert_eq!(nightly_choice_for(Identity::Stable, None, true), Some(true));
+        assert_eq!(
+            nightly_choice_for(Identity::Stable, Some(true), false),
+            Some(true)
+        );
+        assert_eq!(
+            nightly_choice_for(Identity::Stable, Some(false), true),
+            Some(false)
+        );
+        for identity in [Identity::Store, Identity::Next, Identity::Development] {
+            assert_eq!(
+                nightly_choice_for(identity, Some(true), true),
+                None,
+                "{identity:?}"
+            );
+        }
     }
 
     #[gpui::test]

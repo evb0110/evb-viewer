@@ -11126,7 +11126,7 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
         );
     });
 
-    // Clear the blocking notice -> offer toast appears with EVB Viewer Next wording and buttons.
+    // Clear the blocking notice -> offer toast appears automatically with product wording and buttons.
     let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
     handle
         .window()
@@ -11136,18 +11136,13 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
             });
         })
         .unwrap();
+    cx.run_until_parked();
     let (dismiss_x, dont_ask) = cx.update(|cx| {
-        assert_eq!(
-            default_app_offer_target(cx).map(|(_, rested, blocker)| (rested, blocker)),
-            Some((true, false)),
-            "expected rested document and no blockers"
-        );
-        crate::default_app::maybe_show_offer(cx);
         let toasts = handle.read(cx).unwrap().toasts();
         let host = toasts.read(cx);
         let item = host
             .item_for_test(crate::default_app::OFFER_TOAST_ID)
-            .expect("default-app offer toast must appear");
+            .expect("closing the blocking notice must automatically show the default-app offer");
         assert!(
             item.description
                 .as_deref()
