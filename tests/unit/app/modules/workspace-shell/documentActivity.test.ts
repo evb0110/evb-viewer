@@ -16,8 +16,9 @@ import {
     describeBlockingActivity,
     describeDjvuConversionActivity,
     describeOptimizeActivity,
+    describePrintPreparationActivity,
     describeSharePdfActivity,
-    hasBlockingExportActivity,
+    hasBlockingCloseActivity,
     hasRunningDocumentActivity,
     isTabSessionBusy,
     syncBlockingCloseToast,
@@ -301,9 +302,9 @@ describe('the document activity projection', () => {
                 surface: 'chip',
             },
         ]);
-        // The print dialog shows its own preparation.
+        // The print dialog shows its own preparation, so the activity drops off the chip but still blocks close.
         context.print.printDialogOpen.value = true;
-        expect(context.documentActivity.value).toEqual([]);
+        expect(context.documentActivity.value).toEqual([expect.objectContaining({ id: 'print-prep', surface: 'overlay' })]);
         context.print.printDialogOpen.value = false;
 
         context.documentActivity.value[0]!.cancel!();
@@ -494,7 +495,7 @@ describe('the Optimize activity', () => {
     });
 });
 
-describe('describeBlockingActivity and hasBlockingExportActivity', () => {
+describe('describeBlockingActivity and hasBlockingCloseActivity', () => {
     const t = cast<TTranslateFn>((key: string, params?: unknown) => (params === undefined ? key : `${key}:${JSON.stringify(params)}`));
 
     function createSessionWithLease(activeKind: 'save' | 'page-operation' | 'history' | 'share-pdf' | null) {
@@ -540,12 +541,12 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
         };
 
         expect(describeBlockingActivity(createSessionWithLease(null), [settledOptimize], t)).toBeNull();
-        expect(hasBlockingExportActivity([settledOptimize])).toBe(false);
+        expect(hasBlockingCloseActivity([settledOptimize])).toBe(false);
 
         const blocking = describeBlockingActivity(createSessionWithLease(null), [settledOptimize, runningRaster], t);
         expect(blocking).toBe(runningRaster);
         expect(blocking?.cancel).toBe(cancelExport);
-        expect(hasBlockingExportActivity([settledOptimize, runningRaster])).toBe(true);
+        expect(hasBlockingCloseActivity([settledOptimize, runningRaster])).toBe(true);
     });
 
     it('prefers the activity matching the active lease turn when concurrent jobs exist', () => {
@@ -591,20 +592,18 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
     });
 
     it('selects only actual close blockers when non-blocking jobs run concurrently with raster export or a lease', () => {
-        const cancelOcr = vi.fn();
         const cancelRaster = vi.fn();
-        const ocr: IDocumentActivity = {
-            id: 'ocr',
-            kind: 'ocr',
-            label: 'ocr.button',
-            cancel: cancelOcr,
-            surface: 'chip',
-        };
         const optimize: IDocumentActivity = {
             id: 'optimize',
             kind: 'optimize',
             label: 'optimizePdf.title',
             cancel: vi.fn(),
+            surface: 'chip',
+        };
+        const scanCleanup: IDocumentActivity = {
+            id: 'scan-cleanup',
+            kind: 'scan-cleanup',
+            label: 'scanCleanup.button',
             surface: 'chip',
         };
         const raster: IDocumentActivity = {
@@ -615,36 +614,42 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
             surface: 'chip',
         };
 
-        // Concurrent OCR (listed first) + raster export with idle lease: close waits only on raster export.
-        const blockingExport = describeBlockingActivity(createSessionWithLease(null), [ocr, raster], t);
+        // Concurrent non-blocking job (listed first) + raster export with idle lease: close waits only on raster export.
+        const blockingExport = describeBlockingActivity(createSessionWithLease(null), [optimize, scanCleanup, raster], t);
         expect(blockingExport).toBe(raster);
         expect(blockingExport?.cancel).toBe(cancelRaster);
 
-        // Concurrent OCR + lease-holding Save (no activity row): falls back to Save label, never OCR.
-        expect(describeBlockingActivity(createSessionWithLease('save'), [ocr, optimize], t)).toEqual({
+        // Concurrent non-blocking jobs + lease-holding Save (no activity row): falls back to Save label.
+        expect(describeBlockingActivity(createSessionWithLease('save'), [optimize, scanCleanup], t)).toEqual({
             label: 'status.savingChanges',
         });
 
         // Non-close-blocking activities alone with idle lease return null.
-        expect(describeBlockingActivity(createSessionWithLease(null), [ocr, optimize], t)).toBeNull();
+        expect(describeBlockingActivity(createSessionWithLease(null), [optimize, scanCleanup], t)).toBeNull();
     });
 
-    it('treats only active raster and DOCX exports as close-blocking exports', () => {
+    it('treats active exports, OCR, and print preparation as close-blocking activities', () => {
         expect(
-            hasBlockingExportActivity([
-                { id: 'ocr', kind: 'ocr', label: 'ocr.button', surface: 'chip' },
+            hasBlockingCloseActivity([
                 { id: 'optimize', kind: 'optimize', label: 'optimizePdf.title', surface: 'chip' },
+                { id: 'scan-cleanup', kind: 'scan-cleanup', label: 'scanCleanup.button', surface: 'chip' },
             ]),
         ).toBe(false);
         expect(
-            hasBlockingExportActivity([{ id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip' }]),
+            hasBlockingCloseActivity([{ id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip' }]),
         ).toBe(true);
-        expect(hasBlockingExportActivity([{ id: 'docx-export', kind: 'docx-export', label: 'export.statusDocx', surface: 'chip' }])).toBe(
+        expect(hasBlockingCloseActivity([{ id: 'docx-export', kind: 'docx-export', label: 'export.statusDocx', surface: 'chip' }])).toBe(
             true,
         );
+        expect(hasBlockingCloseActivity([{ id: 'ocr', kind: 'ocr', label: 'ocr.button', surface: 'chip' }])).toBe(true);
+        const overlayPrint = describePrintPreparationActivity(true, vi.fn(), t, 'overlay')!;
+        expect(overlayPrint.surface).toBe('overlay');
+        expect(hasBlockingCloseActivity([overlayPrint])).toBe(true);
+        expect(describeBlockingActivity(createSessionWithLease(null), [overlayPrint], t)).toBe(overlayPrint);
         expect(
-            hasBlockingExportActivity([
+            hasBlockingCloseActivity([
                 { id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip', settled: 'success' },
+                { id: 'ocr', kind: 'ocr', label: 'ocr.button', surface: 'chip', settled: 'warning' },
             ]),
         ).toBe(false);
     });
