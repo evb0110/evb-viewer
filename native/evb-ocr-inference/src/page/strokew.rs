@@ -18,18 +18,23 @@ use super::outline::Bitmap;
 pub fn distance_function_4_8(pix: &Bitmap) -> Vec<u8> {
     let (w, h) = (pix.w as usize, pix.h as usize);
     let mut d: Vec<u8> = pix.data.iter().map(|&v| (v != 0) as u8).collect();
-    if w == 0 || h == 0 {
-        return d;
+    distance_in_place(&mut d, w, h, w);
+    d
+}
+
+fn distance_in_place(d: &mut [u8], w: usize, h: usize, stride: usize) {
+    if w < 3 || h < 3 {
+        return;
     }
     let (imax, jmax) = (h as i64 - 1, w as i64 - 1);
     let mut i = 1i64;
     while i < imax {
-        let row = i as usize * w;
+        let row = i as usize * stride;
         let mut j = 1i64;
         while j < jmax {
             let ju = j as usize;
             if d[row + ju] > 0 {
-                let v2 = d[row - w + ju] as i32;
+                let v2 = d[row - stride + ju] as i32;
                 let v4 = d[row + ju - 1] as i32;
                 let m = v2.min(v4).min(254);
                 d[row + ju] = (m + 1) as u8;
@@ -40,13 +45,13 @@ pub fn distance_function_4_8(pix: &Bitmap) -> Vec<u8> {
     }
     let mut i = imax - 1;
     while i > 0 {
-        let row = i as usize * w;
+        let row = i as usize * stride;
         let mut j = jmax - 1;
         while j > 0 {
             let ju = j as usize;
             let val = d[row + ju] as i32;
             if val > 0 {
-                let v7 = d[row + w + ju] as i32;
+                let v7 = d[row + stride + ju] as i32;
                 let v5 = d[row + ju + 1] as i32;
                 let m = (v5.min(v7) + 1).min(val);
                 d[row + ju] = m as u8;
@@ -55,7 +60,6 @@ pub fn distance_function_4_8(pix: &Bitmap) -> Vec<u8> {
         }
         i -= 1;
     }
-    d
 }
 
 /// `SetBlobStrokeWidth(pix, blob)`
@@ -77,14 +81,6 @@ pub fn blob_stroke_width(bx: TBox, pix: &Bitmap) -> (f32, f32) {
     let cx1 = (x0 + width).min(pix.w);
     let cy1 = (y0 + height).min(pix.h);
     let (cw, ch) = ((cx1 - cx0).max(0), (cy1 - cy0).max(0));
-    let mut clip = Bitmap::new(cw, ch);
-    if cw > 0 {
-        for (y, row) in clip.data.chunks_exact_mut(cw as usize).enumerate() {
-            let src = ((cy0 + y as i32) * pix.w + cx0) as usize;
-            row.copy_from_slice(&pix.data[src..src + cw as usize]);
-        }
-    }
-    let dist = distance_function_4_8(&clip);
     // Tesseract scans with the box dimensions (width/height); if the crop falls outside the bounds, 0 is read
     // (pixGetPixel fails). `pd`: the values with a zero border of 1 pixel, (width + 2) x (height + 2), so that
     // every neighbour read (x-1..=x+1, y-1..=y+1) is a plain load; the reads are identical to the bounds-checked ones.
@@ -94,9 +90,15 @@ pub fn blob_stroke_width(bx: TBox, pix: &Bitmap) -> (f32, f32) {
         cw.min(width).max(0) as usize,
         ch.min(height).max(0) as usize,
     );
-    for y in 0..rh {
-        let o = (y + 1) * pw + 1;
-        pd[o..o + rw].copy_from_slice(&dist[y * cw as usize..y * cw as usize + rw]);
+    if rw > 0 {
+        for y in 0..rh {
+            let src = (cy0 as usize + y) * pix.w as usize + cx0 as usize;
+            let dst = (y + 1) * pw + 1;
+            for (pixel, &ink) in pd[dst..dst + rw].iter_mut().zip(&pix.data[src..src + rw]) {
+                *pixel = u8::from(ink != 0);
+            }
+        }
+        distance_in_place(&mut pd[pw + 1..], rw, rh, pw);
     }
     let get = |x: i32, y: i32| -> i32 { pd[(y + 1) as usize * pw + (x + 1) as usize] as i32 };
     let mut h_stats = Stats::new(0, width);

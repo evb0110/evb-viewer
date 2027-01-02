@@ -1589,7 +1589,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível apresentar esta página',
-        pageImageIncomplete: 'Uma imagem desta página está danificada. Só é apresentada uma parte.',
+        pageImageIncomplete: 'Não foi possível apresentar parte desta página.',
         selectionUnavailable: 'Não foi possível selecionar esse texto.',
         pageInteractionFailed: 'Não foi possível carregar as ligações e as interações com as anotações da página {page}.',
     },
@@ -2298,6 +2298,7 @@ export default {
         newBookmark: 'Novo marcador',
     },
     status: {
+        earlierVersion: 'Versão anterior',
         saved: 'Guardado',
         noFileOpen: 'Nenhum ficheiro aberto',
         unsavedChanges: 'Alterações por guardar: clique para guardar',

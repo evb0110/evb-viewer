@@ -434,6 +434,7 @@ pub fn items(
     strings: &Strings,
 ) -> Vec<Item> {
     let query = query.trim().to_lowercase();
+    let regional = registry::of_interface(&query);
     let order = NAME_ORDER[strings.language];
     let at_limit = settings.languages.len() >= MAX_LANGUAGES_PER_PAGE;
     let mut items: Vec<(usize, Item)> = LANGUAGES
@@ -448,6 +449,7 @@ pub fn items(
                 _ => Group::Missing,
             };
             let matches = query.is_empty()
+                || regional == Some(language.code)
                 || [
                     Some(language.code),
                     language.short,
@@ -588,6 +590,14 @@ mod tests {
             .map(|item| item.code)
             .collect();
         assert_eq!(found, ["eng", "syr", "fra"]);
+        for (tag, code) in [("pt-BR", "por"), ("fr-CA", "fra"), ("he-IL", "heb")] {
+            let found: Vec<_> = items(&settings, &installed, &[], tag, &strings)
+                .into_iter()
+                .filter(|item| item.group != Group::Selected)
+                .map(|item| item.code)
+                .collect();
+            assert_eq!(found, [code]);
+        }
         let none = items(&settings, &installed, &[], "zzz", &strings);
         assert_eq!(none.len(), 2);
         // A localized name with diacritics, in its interface language.

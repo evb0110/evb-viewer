@@ -325,19 +325,24 @@ pub fn prepare_pix_input(
     int_mode: bool,
     rng: &mut TRand,
 ) -> Result<Tensor, String> {
-    let normed = if shape.2 == 3 {
-        Pix::Rgb(pix.to_rgb())
-    } else {
-        Pix::Gray(pix.to_gray())
+    let converted;
+    let input = match (pix, shape.2 == 3) {
+        (Pix::Rgb(_), true) | (Pix::Gray(_), false) => pix,
+        (_, color) => {
+            converted = if color {
+                Pix::Rgb(pix.to_rgb())
+            } else {
+                Pix::Gray(pix.to_gray())
+            };
+            &converted
+        }
     };
     let target = if shape.0 == 1 { shape.2 } else { shape.0 };
-    let normed = if target != 0 && target != normed.h() {
-        let f = target as f32 / normed.h() as f32;
-        normed.scale(f, f)
-    } else {
-        normed
-    };
-    from_pix(&normed, shape, int_mode, rng)
+    if target != 0 && target != input.h() {
+        let f = target as f32 / input.h() as f32;
+        return from_pix(&input.scale(f, f), shape, int_mode, rng);
+    }
+    from_pix(input, shape, int_mode, rng)
 }
 
 /// The input part of LSTMRecognizer::RecognizeLine: PrepareLSTMInputs (PreScale + minimum size

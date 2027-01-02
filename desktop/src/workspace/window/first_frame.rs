@@ -770,9 +770,22 @@ fn the_automatic_size_follows_the_display_scale(cx: &mut TestAppContext) {
         .view
         .update(|window, cx| evb_ui::Look::of(cx).scale(window));
     assert!((kept - 0.92).abs() < 1e-4, "{kept}");
+    // Windows' own text size enlarges the text and the controls, as far as the size "Large".
+    for (percent, text, controls) in [(110, 1.1, 1.012), (225, 1.25, 1.15), (100, 1., 0.92)] {
+        rig.view
+            .update(|_, cx| Settings::set_text_size(percent, cx));
+        rig.view.run_until_parked();
+        let (shown, scale) = rig.view.update(|window, cx| {
+            let look = evb_ui::Look::of(cx);
+            (look.text_scale(), look.scale(window))
+        });
+        assert!((shown - text).abs() < 1e-4, "{percent}: {shown}");
+        assert!((scale - controls).abs() < 1e-4, "{percent}: {scale}");
+    }
     // A size the user chose is that size on every display.
     rig.view
         .update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(2), cx));
+    rig.view.update(|_, cx| Settings::set_text_size(225, cx));
     assert_eq!(size(&mut rig, 1.5), 1.);
 }
 

@@ -960,7 +960,6 @@ fn assemble<R: UnitRecognizer>(
         let blk = &h.ocr.blocks[b as usize];
         let rows = h.ocr.rowl.ids(blk.rows);
         // PageIterator: the boxes and baseline ends are rotated back into the image with the block `re_rotation`
-        // (except symbol boxes: box_word stays in inner coordinates)
         let rr = blk.re_rotation;
         let identity = rr.x == 1.0 && rr.y == 0.0;
         let rot = |b: &TBox| -> TBox {
@@ -1103,7 +1102,7 @@ fn assemble<R: UnitRecognizer>(
                             .cloned()
                             .unwrap_or_default();
                     let mut sym = result::SymbolResult {
-                        bbox: to_bbox(sb, iw, ih),
+                        bbox: to_bbox(&rot(sb), iw, ih),
                         text: us.id_to_unichar_ext(id).to_string(),
                         choices,
                         // WERD_RES::SymbolDirection: unicharset direction

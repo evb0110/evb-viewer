@@ -653,6 +653,8 @@ pub struct WorkspaceWindow {
     menu_snapshot: MenuSnapshot,
     frame_rendered: bool,
     placement: Placement,
+    /// `Placement::below` when the last update restart began, and after it what to put back.
+    pub(super) below: Option<u32>,
     /// Focus handle for the window-wide handover cover shown while `update::sealed(cx)`.
     seal_focus: FocusHandle,
     /// Focus captured when the handover cover opened, restored when the seal opens.
@@ -918,6 +920,7 @@ pub fn open_restored(
     }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
     let (sidebar, assistant) = workspace.sides();
+    let below = workspace.native_placement.as_ref().and_then(|p| p.below);
     let task = open_window(
         workspace.native_placement.clone(),
         true,
@@ -926,6 +929,7 @@ pub fn open_restored(
             let mut workspace =
                 WorkspaceWindow::new(options, model, seeds, initial, Some(id), window, cx);
             workspace.sides.start(sidebar, assistant);
+            workspace.below = below;
             if assistant {
                 // Nobody presses its button, which reads the providers.
                 crate::assistant::runtime::recheck_on_return(cx);
@@ -978,6 +982,7 @@ impl WorkspaceWindow {
                     workspace.focus_active(window, cx);
                 }
                 workspace.record_placement(window, cx);
+                crate::shell::settings::Settings::follow_text_size(cx);
                 ui::motion::follow_system(cx);
                 ui::contrast::follow_system(cx);
                 let settings_shown = workspace.has_visible_settings_page(cx);
@@ -1071,6 +1076,7 @@ impl WorkspaceWindow {
             menu_snapshot: MenuSnapshot::default(),
             frame_rendered: false,
             placement,
+            below: None,
             seal_focus: cx.focus_handle(),
             seal_return: None,
             _bounds: cx.observe_window_bounds(window, Self::record_placement),
@@ -1260,7 +1266,7 @@ impl WorkspaceWindow {
             && (viewer.read(cx).has_last_complete_frame() || !self.opening.is_empty())
         {
             let id = self.create_tab(seed.tab, window, cx);
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
             self.opening
                 .push_back(Opening::new(id, Some(source), closed, cx));
             self.schedule_checkpoint(cx);
@@ -1540,7 +1546,7 @@ impl WorkspaceWindow {
         // A new tab is already the active one here, so compare with the tab that asks.
         let asks = |viewer: &Entity<Viewer>| viewer.read(cx).deciding_close().is_some();
         if !self.tabs.get(tab).is_some_and(asks) {
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
         }
         if self.model.active_tab().map(String::as_str) != Some(tab)
             && let Some(prev) = self.active_viewer().cloned()
@@ -3386,7 +3392,7 @@ impl WorkspaceWindow {
             .iter()
             .any(|o| o.pending.strong_count() > 0 && shows(&o.id))
         {
-            session::call_off_close(window, cx);
+            session::call_off_close(Some(window), cx);
         } else {
             return false;
         }
@@ -5298,7 +5304,7 @@ impl WorkspaceWindow {
         if matches!(target, Target::Window(handle) if handle.window_id() == source.window_id()) {
             return;
         }
-        session::call_off_close(window, cx);
+        session::call_off_close(Some(window), cx);
         let attempt = Rc::new(());
         let pending = Rc::downgrade(&attempt);
         self.outgoing.insert(tab.to_owned(), attempt);
@@ -5650,6 +5656,11 @@ impl WorkspaceWindow {
         .detach();
     }
 
+    /// The next checkpoint is written even if only its time is new.
+    pub(super) fn forget_written(&mut self) {
+        self.last_written = None;
+    }
+
     /// Writes the checkpoint at once, unless it is unchanged since the last write.
     pub(super) fn write_checkpoint_now(&mut self, cx: &mut Context<Self>) {
         self.checkpoint_due = true;
@@ -5750,16 +5761,15 @@ impl WorkspaceWindow {
                 tabs.push(state);
             }
         }
+        let mut placement = self.placement.clone();
+        placement.below = (self.below).filter(|_| session::restarting_for_update(cx));
         Stored {
             partial: false,
             directories,
             workspace: Workspace {
-                native_placement: Some(self.placement.clone()),
+                native_placement: Some(placement),
                 version: 1,
-                captured_at: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64,
+                captured_at: session::capture_time(cx),
                 active_pane_id: Some(model.active_pane.clone()),
                 active_tab_id: model.active_tab().cloned(),
                 layout: Some(model.layout.clone()),
