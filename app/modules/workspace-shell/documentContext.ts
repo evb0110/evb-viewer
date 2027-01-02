@@ -547,6 +547,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         // Page operations already own the lease. Preparing their input must
         // leave the original and the user's Save/Discard decision untouched.
         ensureWorkingCopyFreshForRead: preparePageOperationWorkingCopy,
+        confirmUnencryptedExtract: saveService.confirmUnencryptedSave,
         resetSearchCache: resetSearchCaches,
         runWithDocumentOperationLease: (kind, operation) => runAfterDrafts(kind, () => metadata.runWithPreservedMetadataReload(operation)),
     });

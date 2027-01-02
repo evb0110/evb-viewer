@@ -1,5 +1,5 @@
 use super::{
-    Action, BusyKind, Command, NoteDraft, PilotEdit, SaveIntent, SaveReceipt, Tool, Viewer,
+    Action, BusyKind, Command, NoteDraft, Picker, PilotEdit, SaveIntent, SaveReceipt, Tool, Viewer,
 };
 use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
@@ -231,6 +231,109 @@ fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::Tes
     let announcement = saved(cx);
     assert_eq!(announcement.len(), 1, "one complete Save message");
     assert_eq!(saved(cx), announcement, "a redraw keeps the same live node");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Leaving a tab or window drops an old Save message, while a Save that ends behind another tab
+/// still speaks once when the reader returns to it.
+#[gpui::test]
+fn saved_announcement_does_not_repeat_on_return_and_still_speaks_after_hidden_save(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("announce-saved-return", cx);
+    cx.simulate_accessibility_activation();
+    cx.update(|window, _| window.activate_window());
+    let saved = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let label = cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("status.allSaved");
+            crate::ui::a11y_nodes(window)
+                .into_iter()
+                .filter(|(_, node)| {
+                    node["aria"]["role"] == "Status" && node["aria"]["value"] == label
+                })
+                .count()
+        })
+    };
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            viewer.commit_edits(edits, cx);
+        });
+    });
+
+    let edit = |y: f64, viewer: &mut Viewer, cx: &mut gpui::Context<Viewer>| {
+        let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+        let quads = [[20., y, 100., y, 20., y - 14., 100., y - 14.]];
+        edits.highlight(0, doc.pages[0], &quads).unwrap();
+        assert!(viewer.commit_edits(edits, cx));
+        assert!(viewer.unsaved(cx), "edit at y={y} leaves unsaved work");
+    };
+
+    // 1. A Save spoken while visible is cleared when the tab is hidden, so returning stays quiet.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            edit(180., viewer, cx);
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert!(viewer.editor.busy(), "first Save runs");
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(saved(cx), 1, "visible Save speaks once");
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(false)));
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(true)));
+    assert_eq!(saved(cx), 0, "returning to the tab does not speak again");
+
+    // 2. Pressing Save and switching away at once keeps the message until the reader returns,
+    //    even if the window loses activity while that tab is hidden.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            edit(140., viewer, cx);
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert!(viewer.editor.busy(), "the Save is still running");
+            viewer.set_pane_visible(false);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(!viewer.editor.busy(), "the hidden Save finished");
+        assert!(!viewer.unsaved(cx), "the hidden Save published");
+    });
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(true)));
+    assert_eq!(
+        saved(cx),
+        1,
+        "a Save that ended while hidden speaks once on return"
+    );
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(false)));
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_pane_visible(true)));
+    assert_eq!(saved(cx), 0, "a second return does not repeat the message");
+
+    // 3. Leaving the window while the tab is visible also clears the old Save message.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            edit(100., viewer, cx);
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert!(viewer.editor.busy(), "third Save runs");
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(saved(cx), 1, "visible Save speaks once before deactivation");
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    assert_eq!(
+        saved(cx),
+        0,
+        "returning to the window does not repeat the old Save message"
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -3803,7 +3906,9 @@ fn a_superseded_retry_cannot_continue_after_protection(cx: &mut gpui::TestAppCon
 fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppContext) {
     use crate::viewport::tab::tests::test_tab;
     use gpui::AppContext as _;
+    use std::time::Duration;
     const CONTINUE: usize = 2;
+    cx.executor().allow_parking();
     let (dir, view, cx) = editable_tab("copy-retry-question", cx);
     let grant = crate::application::grant::Grant::acquire(dir.join("sample.pdf")).unwrap();
     let other = cx.update(|window, cx| {
@@ -3843,6 +3948,62 @@ fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppC
         }
         cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
     }
+    // Protected Save As and Save a Copy probe off the window thread, settle cleanly if another
+    // view supersedes the chooser during the probe, and disarm retry while keeping protections.
+    let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+    let source = cx.read(|cx| shared.read(cx).destination());
+    let mut lanes = crate::jobs::files::testing::Guard::new(2, Duration::from_secs(60));
+    lanes.hold(source);
+    for is_copy in [false, true] {
+        view.update(cx, |viewer, cx| {
+            if is_copy {
+                viewer.save_new_copy(None, cx);
+            } else {
+                viewer.pick_save_as(None, None, cx);
+            }
+        });
+        assert_eq!(
+            cx.read(|cx| view.read(cx).editor.busy),
+            Some(BusyKind::Picker)
+        );
+        assert!(!cx.did_prompt_for_new_path() && !cx.did_prompt_for_paths());
+        other.update(cx, |viewer, cx| {
+            let _ = open_chooser(viewer, cx);
+        });
+        cx.executor()
+            .advance_clock(crate::store::reach::BRIEF + Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_new_path() && !cx.did_prompt_for_paths());
+        assert!(!cx.read(|cx| view.read(cx).editor.busy()));
+    }
+    view.update(cx, |viewer, cx| {
+        viewer.save_refused(crate::engine::Error::new("io", "failed"), cx);
+        assert!(
+            shared
+                .read(cx)
+                .failed_save
+                .is_some_and(|f| f.owner.is_some())
+        );
+        viewer.pick_save_as(None, None, cx);
+        let doc = shared.read(cx);
+        assert!(doc.failed_save.is_some_and(|f| f.owner.is_none()));
+        assert!(doc.unresolved_copy);
+    });
+    cx.executor()
+        .advance_clock(crate::store::reach::BRIEF + Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    click_save_status(cx);
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert!(doc.failed_save.is_some_and(|f| f.owner.is_none()));
+        assert!(doc.unresolved_copy);
+        assert_eq!(view.read(cx).editor.last_publish_target, None);
+    });
+    assert!(!cx.did_prompt_for_new_path() && !cx.did_prompt_for_paths());
+    lanes.release();
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -4167,7 +4328,7 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
     let (release_b_check, wait_b_check) = futures::channel::oneshot::channel();
     super::CHOICE_GATE.with(|cell| *cell.borrow_mut() = Some(wait_b_check));
     b.update(cx, |viewer, cx| {
-        viewer.pick_save_as_from(rx_b, None, Some(receipt_b), cx);
+        viewer.pick_save_as_from(Picker::Ready(rx_b), None, Some(receipt_b), cx);
     });
     cx.run_until_parked();
 
@@ -4329,7 +4490,7 @@ fn an_older_save_that_fails_while_another_chooser_is_open_asks_nothing_over_it(
         });
         assert!(shared.read(cx).saving);
         b.update(cx, |viewer, cx| {
-            viewer.pick_save_as_from(rx_b, None, Some(receipt_b), cx);
+            viewer.pick_save_as_from(Picker::Ready(rx_b), None, Some(receipt_b), cx);
         });
     });
     cx.run_until_parked();
@@ -4761,14 +4922,14 @@ fn an_older_chooser_that_fails_leaves_the_newer_attempt_alone(cx: &mut gpui::Tes
                     SaveKind::SaveAs => {
                         let (tx, rx) = futures::channel::oneshot::channel();
                         a.update(cx, |viewer, cx| {
-                            viewer.pick_save_as_from(rx, None, Some(receipt_a), cx);
+                            viewer.pick_save_as_from(Picker::Ready(rx), None, Some(receipt_a), cx);
                         });
                         (Some(tx), None)
                     }
                     _ => {
                         let (tx, rx) = futures::channel::oneshot::channel();
                         a.update(cx, |viewer, cx| {
-                            viewer.save_new_copy_from(rx, Some(receipt_a), cx);
+                            viewer.save_new_copy_from(Picker::Ready(rx), Some(receipt_a), cx);
                         });
                         (None, Some(tx))
                     }
@@ -4788,14 +4949,14 @@ fn an_older_chooser_that_fails_leaves_the_newer_attempt_alone(cx: &mut gpui::Tes
                     SaveKind::SaveAs => {
                         let (tx, rx) = futures::channel::oneshot::channel();
                         b.update(cx, |viewer, cx| {
-                            viewer.pick_save_as_from(rx, None, None, cx);
+                            viewer.pick_save_as_from(Picker::Ready(rx), None, None, cx);
                         });
                         tx.send(Ok(Some(b_copy.clone()))).unwrap();
                     }
                     _ => {
                         let (tx, rx) = futures::channel::oneshot::channel();
                         b.update(cx, |viewer, cx| {
-                            viewer.save_new_copy_from(rx, None, cx);
+                            viewer.save_new_copy_from(Picker::Ready(rx), None, cx);
                         });
                         tx.send(Ok(Some(vec![b_folder.clone()]))).unwrap();
                     }
@@ -5720,7 +5881,7 @@ fn edited_picture_ctrl_s_opens_save_dialog_and_binds_new_pdf(cx: &mut gpui::Test
     cx.read(|cx| {
         let shared = view.read(cx).shared().unwrap().read(cx);
         assert!(shared.requires_save_as && shared.dirty());
-        assert_eq!(shared.save_as_name().as_deref(), Some("photo.pdf"));
+        assert_eq!(shared.save_as_name_plan(), Some((None, "photo.pdf".into())));
         assert_eq!(crate::output::folder(&shared.destination()), dir);
     });
 

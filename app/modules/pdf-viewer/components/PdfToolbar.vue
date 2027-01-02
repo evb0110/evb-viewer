@@ -212,18 +212,19 @@
                         @click="handleToolbarCommand('disable-drag')"
                     />
                 </div>
-                <div
-                    v-if="isCommandInline('quick-note')"
-                    class="toolbar-group-item toolbar-group-item--quick-note"
-                >
-                    <ToolbarButton
-                        :icon="getReaderCommandToolbarIcon('quick-note')"
-                        :active="annotationTool === 'note'"
-                        :tooltip="annotationTool === 'note' ? t('annotations.placeHint') : t('annotations.stickyDescription')"
-                        :disabled="isPdfEditCommandDisabled"
-                        @click="handleToolbarCommand('quick-note')"
-                    />
-                </div>
+            </div>
+            <div
+                v-if="isCommandInline('quick-note')"
+                data-collapse-at="interaction"
+                class="toolbar-action toolbar-action--quick-note"
+            >
+                <ToolbarButton
+                    :icon="getReaderCommandToolbarIcon('quick-note')"
+                    :active="annotationTool === 'note'"
+                    :tooltip="annotationTool === 'note' ? t('annotations.placeHint') : t('annotations.stickyDescription')"
+                    :disabled="isPdfEditCommandDisabled"
+                    @click="handleToolbarCommand('quick-note')"
+                />
             </div>
             <div
                 data-collapse-at="interaction"

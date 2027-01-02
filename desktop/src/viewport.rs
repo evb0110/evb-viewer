@@ -1443,6 +1443,10 @@ impl Viewer {
         cx.observe_window_activation(window, |viewer, window, cx| {
             if !window.is_window_active() {
                 viewer.cancel_pointer(cx);
+                if viewer.pane_visible && viewer.editor.announce_saved {
+                    viewer.editor.announce_saved = false;
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -1564,6 +1568,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.editor.announce_saved = false;
             self.pause_pdf();
             self.drop_ocr_probe();
             self.health.clear_rest_watch();

@@ -45,13 +45,17 @@ function createRevision(contentRevision: number): IDocumentRevisionInfo {
     };
 }
 
-function createHarness() {
+function createHarness(overrides?: {
+    ensureWorkingCopyFreshForRead?: () => Promise<boolean>;
+    confirmUnencryptedExtract?: () => Promise<boolean>;
+}) {
     const workingCopyPath = ref<TDocumentRef | null>(DOCUMENT_REF);
     return usePageOperations({
         workingCopyPath,
         ensureHistoryBaselineForMutation: vi.fn(async () => true),
         reloadWorkingCopyIntoHistory: vi.fn(async () => true),
         resetSearchCache: vi.fn(),
+        ...overrides,
     });
 }
 
@@ -100,7 +104,6 @@ describe('usePageOperations selection normalization', () => {
         expect(ok).toBe(true);
         expect(platformApi.pageOps.deleteRanges).toHaveBeenCalledWith(DOCUMENT_REF, [{ startPage: 1, endPage: 3 }], 4, undefined);
     });
-
     it('surfaces page-structure loss notices and updates one notice in place across five deletions in a row', async () => {
         const ops = createHarness();
         vi.mocked(platformApi.pageOps.extract).mockResolvedValueOnce({
@@ -135,5 +138,38 @@ describe('usePageOperations selection normalization', () => {
             description: '',
             duplicateCount: 4,
         });
+    });
+
+    it('asks confirmUnencryptedExtract before preparing or extracting pages, and writes nothing on cancel', async () => {
+        const order: string[] = [];
+        let allowExtract = false;
+        const confirmUnencryptedExtract = vi.fn(async () => {
+            order.push('confirm');
+            return allowExtract;
+        });
+        const ensureWorkingCopyFreshForRead = vi.fn(async () => {
+            order.push('fresh');
+            return true;
+        });
+        vi.mocked(platformApi.pageOps.extract).mockImplementation(async () => {
+            order.push('extract');
+            return { success: true, destPath: 'doc://extracted' as TDocumentRef };
+        });
+        const onExtracted = vi.fn(() => {
+            order.push('opened');
+        });
+        const ops = createHarness({ confirmUnencryptedExtract, ensureWorkingCopyFreshForRead });
+
+        expect(await ops.extractPages([1], onExtracted)).toBe(false);
+        expect(order).toEqual(['confirm']);
+        expect(ensureWorkingCopyFreshForRead).not.toHaveBeenCalled();
+        expect(platformApi.pageOps.extract).not.toHaveBeenCalled();
+        expect(onExtracted).not.toHaveBeenCalled();
+
+        order.length = 0;
+        allowExtract = true;
+        expect(await ops.extractPages([1], onExtracted)).toBe(true);
+        expect(order).toEqual(['confirm', 'fresh', 'extract', 'opened']);
+        expect(onExtracted).toHaveBeenCalledWith('doc://extracted');
     });
 });

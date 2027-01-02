@@ -21,9 +21,9 @@ use super::{row_groups, Scale, TrackSearch};
 use scan_primitives::ComponentMap;
 
 /// Deepest the leaf's boundary may lie from the raster edge.
-const ZONE_WINDOW_MM: f64 = 25.0;
+pub(super) const ZONE_WINDOW_MM: f64 = 25.0;
 /// Clean paper the zone needs between itself and the page's print.
-const ZONE_CORRIDOR_MM: f64 = 4.0;
+pub(super) const ZONE_CORRIDOR_MM: f64 = 4.0;
 /// Share of the edge a band must ink somewhere across its depth.
 const BAND_MIN_COVERAGE: f64 = 0.04;
 /// Most of the edge a corridor depth may ink; stray specks stay below it.
