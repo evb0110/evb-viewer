@@ -2050,20 +2050,21 @@ impl Viewer {
             && self.options.cycles.is_none()
             && !self.options.pilot
         {
-            let doc_path = search_path.clone();
+            let preview = grant.clone();
             let page_count = pages.len();
             let profile = crate::workspace::session::profile(cx);
             Some(cx.spawn(async move |this, cx| {
-                let opened = files::run(doc_path.clone(), cx.background_executor(), move || {
-                    let root = crate::preview_cache::cache_root(profile.as_deref())?;
-                    crate::preview_cache::open_document(
-                        &root,
-                        &doc_path,
-                        page_count,
-                        crate::preview_cache::now_ms(),
-                    )
-                })
-                .await;
+                let opened =
+                    files::run(preview.path.clone(), cx.background_executor(), move || {
+                        let root = crate::preview_cache::cache_root(profile.as_deref())?;
+                        crate::preview_cache::open_document(
+                            &root,
+                            &preview,
+                            page_count,
+                            crate::preview_cache::now_ms(),
+                        )
+                    })
+                    .await;
                 let Ok(opened) = opened else {
                     return;
                 };
@@ -5207,12 +5208,8 @@ impl Viewer {
             return;
         }
         if self.planned.iter().any(|key| {
-            if self
-                .scan
-                .result
-                .as_ref()
-                .is_some_and(|r| r.id == key.document)
-            {
+            let result = self.scan.result.as_ref();
+            if result.is_some_and(|r| r.id == key.document) || self.scan.keeps(key) {
                 return false;
             }
             let current = key.document == document.id
@@ -6786,7 +6783,14 @@ impl Render for Viewer {
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
         let accessible = Rc::new(Cell::new(
-            None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits, PageLabels)>,
+            None::<(
+                u64,
+                usize,
+                f32,
+                Layer,
+                crate::pilot_edit::NoteEdits,
+                PageLabels,
+            )>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
         let text_runs = Rc::new(std::cell::OnceCell::<(
@@ -6829,9 +6833,9 @@ impl Render for Viewer {
                 let text_runs = text_runs.clone();
                 let strings = cx.global::<Settings>().active.strings.clone();
                 move |builder| {
-                    if let Some((id, scale, text, note, labels)) = accessible.take() {
+                    if let Some((id, page, scale, text, note, labels)) = accessible.take() {
                         let (actions, runs) =
-                            text.accessible(id, scale, note, &strings, &labels, builder);
+                            text.accessible(id, page, scale, note, &strings, &labels, builder);
                         links.set(actions);
                         let _ = text_runs.set((id, runs));
                     }
@@ -6923,6 +6927,7 @@ impl Render for Viewer {
                                     );
                                     accessible.set(Some((
                                         document.id,
+                                        viewer.page,
                                         scale_factor,
                                         document.text.clone(),
                                         notes,

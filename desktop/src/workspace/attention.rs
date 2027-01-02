@@ -215,16 +215,28 @@ pub(crate) fn present(window: &mut Window, reason: Reason, cx: &mut App) {
 /// Gives one quiet sign that a job the reader asked for at `asked` is over, if it took long and
 /// another program is in front. The system ends the sign when the reader comes back.
 pub(crate) fn job_ended(asked: Instant, cx: &mut App) {
-    if asked.elapsed() < LONG_JOB {
+    #[cfg(test)]
+    let threshold = cx
+        .try_global::<Owner>()
+        .and_then(|owner| owner.recorder.as_ref())
+        .and_then(|recorder| recorder.long_job)
+        .unwrap_or(LONG_JOB);
+    #[cfg(not(test))]
+    let threshold = LONG_JOB;
+    if asked.elapsed() < threshold {
         return;
     }
-    let in_front = cx.windows().into_iter().any(|handle| {
-        let front = handle.update(cx, |_, window, cx| is_front_window(window, cx));
-        front.unwrap_or(false)
+    // Defer until any active window update releases its borrow so checking and
+    // signalling windows work equally from `update` and `update_in` callbacks.
+    cx.defer(move |cx| {
+        let in_front = cx.windows().into_iter().any(|handle| {
+            let front = handle.update(cx, |_, window, cx| is_front_window(window, cx));
+            front.unwrap_or(false)
+        });
+        if !in_front && let Some(front) = super::session::front(cx) {
+            let _ = front.update(cx, |_, window, cx| quiet_sign(window, cx));
+        }
     });
-    if !in_front && let Some(front) = super::session::front(cx) {
-        let _ = front.update(cx, |_, window, cx| quiet_sign(window, cx));
-    }
 }
 
 fn quiet_sign(window: &Window, cx: &mut App) {
@@ -454,6 +466,35 @@ pub(super) fn is_front_window(window: &Window, cx: &App) -> bool {
     }
 }
 
+/// After an update restart on macOS the windows lie among those of other apps as before it. Which
+/// app is in front was decided when this one was started, and by the reader since then. Windows
+/// shows an app that starts behind another one directly below it, and on Linux the desktop decides.
+pub(super) fn put_back(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        // They were opened in the order of their last use. The messages of the system about which
+        // one is active may still be under way, so the live order is not reliable yet.
+        let mut windows = Vec::new();
+        for handle in super::session::workspaces(cx) {
+            let below = handle.update(cx, |workspace, _, _| workspace.below.take());
+            windows.extend(below.ok().flatten().map(|below| (below, handle)));
+        }
+        // The reader came here during the restart: nothing may go behind another app again.
+        if windows.last().is_some_and(|(below, _)| *below != 0)
+            && !gpui_platform_macos::restore_in_background()
+        {
+            return;
+        }
+        for (below, handle) in windows {
+            let _ = handle.update(cx, |_, window, _| {
+                gpui_platform_macos::place_window(window, below)
+            });
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+}
+
 #[cfg(not(test))]
 fn present_native_window(window: &mut Window, cx: &mut App) {
     #[cfg(target_os = "macos")]
@@ -569,6 +610,7 @@ pub(crate) enum Event {
 struct TestRecorder {
     refuses_front: bool,
     defer_fallback: bool,
+    long_job: Option<Duration>,
     not_foreground: HashSet<WindowId>,
     events: Vec<Event>,
     cancelled_windows: Vec<WindowId>,
@@ -582,6 +624,13 @@ pub(crate) mod testing {
     pub(crate) fn record(cx: &mut App) {
         let owner = ensure(cx);
         owner.recorder = Some(TestRecorder::default());
+    }
+
+    /// Overrides the minimum duration for `job_ended` in caller tests.
+    pub(crate) fn set_long_job(threshold: Duration, cx: &mut App) {
+        let owner = ensure(cx);
+        let recorder = owner.recorder.get_or_insert_with(TestRecorder::default);
+        recorder.long_job = Some(threshold);
     }
 
     /// Simulates a system that refuses front activation (macOS cooperative

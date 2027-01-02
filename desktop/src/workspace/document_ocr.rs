@@ -245,7 +245,7 @@ impl SharedDocument {
                             if phase == run::Phase::Validating {
                                 session::log(json!({"event": "ocr-validating"}), cx);
                             }
-                            if matches!(&document.ocr.status, Status::Running(p) if *p != run::Phase::Stopping)
+                            if matches!(&document.ocr.status, Status::Running(p) if *p != run::Phase::Stopping && *p != phase)
                             {
                                 let downloading = matches!(phase, run::Phase::Models(_));
                                 if downloading
@@ -428,7 +428,9 @@ impl SharedDocument {
             }
             let picture = doc.edits.as_ref().is_some_and(|edits| {
                 let placed = doc.placed_pictures().cloned().collect::<Vec<_>>();
-                !super::with_drafts(edits, &placed, &doc.review, cx).1
+                super::with_drafts(edits, &placed, &doc.review, cx)
+                    .1
+                    .is_some()
             });
             if picture && doc.ocr.status != Status::Running(run::Phase::FinishPicture) {
                 doc.ocr.status = Status::Running(run::Phase::FinishPicture);
@@ -618,7 +620,7 @@ impl SharedDocument {
         let (before, read) = (content(self), revision(self));
         self.bytes_committed(adopted, cx);
         let revision = revision(self);
-        let left = outline.stopped.iter().flat_map(|stopped| &stopped.left);
+        let left = outline.stopped_before.iter().flatten();
         let left = left.chain(&outline.changed).copied().collect();
         self.ocr.read(read, revision, left);
         let _ = run.commit.set(Committed {

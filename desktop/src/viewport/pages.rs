@@ -1034,7 +1034,7 @@ impl Viewer {
     ) {
         match written {
             Ok(written) => {
-                self.extracted_pages_saved(written.path.clone(), written.signature_warning, cx);
+                self.extracted_pages_saved(&written, cx);
                 cx.emit(super::TabEvent::PagesExtracted(written));
             }
             Err(error) if error.code == "cancelled" => {
@@ -1482,6 +1482,7 @@ mod tests {
             let saved = Written {
                 losses: Vec::new(),
                 signature_warning: false,
+                lost_rights: false,
                 path: std::env::temp_dir().join("extracted-p2.pdf"),
                 content: String::new(),
             };
@@ -1498,7 +1499,7 @@ mod tests {
             viewer.finish_extract_pages(
                 Ok(Written {
                     signature_warning: true,
-                    ..saved
+                    ..saved.clone()
                 }),
                 cx,
             );
@@ -1536,6 +1537,27 @@ mod tests {
                     .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
                 "success toast must offer Show in folder"
             );
+            viewer.finish_extract_pages(
+                Ok(Written {
+                    lost_rights: true,
+                    ..saved
+                }),
+                cx,
+            );
+            let notices = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+            let warning = notices
+                .iter()
+                .find(|t| t.tone == ToastTone::Warning)
+                .unwrap();
+            let strings = &cx.global::<Settings>().active.strings;
+            assert!(
+                warning
+                    .title
+                    .contains(strings.text("errors.save.savedLostRights"))
+            );
+            let has = |id: &str| warning.actions.iter().any(|a| a.id.as_ref() == id);
+            assert!(has("export-reveal-in-folder"));
+            assert!(!has("export-retry"));
         });
     }
 

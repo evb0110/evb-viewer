@@ -496,6 +496,7 @@ pub(crate) fn render_page(
         tone_preservation_alpha,
         text_mask,
         text_vicinity_mask,
+        written_columns,
         trusted_foreground_mask,
         split,
         leaf_kinds,
@@ -794,6 +795,7 @@ pub(crate) fn render_page(
             tone_preservation_alpha: tone_preservation_alpha.as_deref(),
             text_mask: text_mask.as_deref(),
             text_vicinity_mask: text_vicinity_mask.as_deref(),
+            written_columns: written_columns.as_deref(),
             trusted_foreground_mask: trusted_foreground_mask.as_ref(),
             options: half_options,
             resolved_output_mode: half_resolved_output_mode,
@@ -2144,6 +2146,7 @@ pub(crate) struct Input<'a, 'p> {
     pub tone_preservation_alpha: Option<&'a GrayImage>,
     pub text_mask: Option<&'a BinaryImage>,
     pub text_vicinity_mask: Option<&'a BinaryImage>,
+    pub written_columns: Option<&'a BinaryImage>,
     pub trusted_foreground_mask: Option<&'a BinaryImage>,
     pub options: &'a CleanupOptions,
     pub resolved_output_mode: ResolvedOutputMode,
@@ -2204,33 +2207,11 @@ fn plan_render_geometry(
         dewarp_model,
         enlarge_bilevel,
     } = input;
-    if options.match_page_size {
-        // See the analysis path above: placement owns matched margins, while
-        // the renderer still rejects arithmetic that could not be represented.
-        content_result_for_dimensions(
-            working_width,
-            working_height,
-            options.dpi,
-            detected.detected_content,
-            options.margins_mm.map(crate::MarginsMm::values),
-            options.margins_pixels,
-        )?;
-    }
     let content = content_result_for_dimensions(
         working_width,
         working_height,
-        options.dpi,
+        options,
         detected.detected_content,
-        if options.match_page_size {
-            None
-        } else {
-            options.margins_mm.map(crate::MarginsMm::values)
-        },
-        if options.match_page_size {
-            Some([0.0; 4])
-        } else {
-            options.margins_pixels
-        },
     )?;
     let source_content_box = detected.source_content_box;
     let content_diagnostics = detected.diagnostics;
@@ -5437,6 +5418,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         tone_preservation_alpha,
         text_mask,
         text_vicinity_mask,
+        written_columns,
         trusted_foreground_mask,
         acquisition_edge_mask,
         source_ownership_mask,
@@ -5468,6 +5450,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         tone_picture_mask,
         text_mask,
         text_vicinity_mask,
+        written_columns,
         options,
         half,
         region,

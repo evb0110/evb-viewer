@@ -19,6 +19,8 @@ struct Profile {
     root: PathBuf,
     store: Store,
     checkpoints: Checkpoints,
+    /// Each start has the Assistant.
+    assistant: bool,
 }
 
 impl Profile {
@@ -30,12 +32,19 @@ impl Profile {
             root,
             store,
             checkpoints,
+            assistant: false,
         }
     }
 
     /// The app as a start leaves it, with the queue its checkpoint writer would read.
     fn app(&self, cx: &mut App) -> (Options, mpsc::Receiver<Job>) {
         let options = test_session(cx);
+        if self.assistant {
+            let on = crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true);
+            Settings::set_preference(on, cx);
+            let profile = Some(self.root.clone());
+            crate::assistant::runtime::install_with(profile, true, vec![], cx);
+        }
         let (sender, writes) = mpsc::channel();
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
@@ -228,6 +237,70 @@ fn restart_result(cx: &mut App) -> Rc<Cell<Option<bool>>> {
     let answer = ready.clone();
     begin_update_restart(move |written, _| answer.set(Some(written.is_ok())), cx);
     ready
+}
+
+/// A finished chat comes back as it was, and lies on the disk during the restart only.
+#[gpui::test]
+fn a_finished_chat_comes_back_after_the_restart(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::chat::{DocumentTab, Key, Message, Notice, Role};
+    use crate::assistant::{providers::Driver, runtime};
+    let mut profile = Profile::new("update-restart-chat");
+    profile.assistant = true;
+    let on_disk = || {
+        let folder = profile.store.root().join("workspaces");
+        std::fs::read_dir(folder).unwrap().any(|entry| {
+            let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            text.contains("Second part")
+        })
+    };
+    let writes = profile.open_changed(cx);
+    let (handle, _view) = first_window(cx);
+    let viewer = first_viewer(handle, cx);
+    let said = vec![
+        Message::for_test(Role::User, "Question", None, Some(7)),
+        Message::for_test(Role::Assistant, "First\n\nSecond part", None, Some(7)),
+        Message::for_test(
+            Role::Notice,
+            "Stopped",
+            Some(Notice::new(
+                "assistant.interrupted",
+                &[("provider", "Codex")],
+            )),
+            None,
+        ),
+    ];
+    cx.update(|cx| {
+        let tab = handle.read(cx).unwrap().agent_tabs().0.unwrap().clone();
+        let owner = DocumentTab::of(tab, viewer.read(cx), cx);
+        let instance = "codex".to_owned();
+        let chats = runtime::chats(cx).unwrap();
+        let chat = chats.open_for_test(&Key { instance, owner }, Driver::Codex);
+        chat.messages = said.clone();
+        chat.resumable = Some("thread".into());
+        write_checkpoints(cx);
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(!on_disk(), "no start needs it");
+
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    assert!(on_disk());
+    cx.update(clear_update_restart);
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(!on_disk(), "the restart did not happen");
+
+    ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    let _open = profile.reopen(cx);
+    cx.update(|cx| {
+        let chats = runtime::chats(cx).unwrap();
+        let (key, chat) = chats.conversations.iter().next().expect("the chat is back");
+        assert_eq!(key.instance, "codex");
+        assert_eq!(chat.messages, said);
+        assert_eq!(chat.messages[1].committed_blocks().len(), 2);
+        assert_eq!(chat.resumable.as_deref(), Some("thread"));
+    });
 }
 
 #[gpui::test]
@@ -2662,5 +2735,55 @@ fn back_survives_the_restart_unless_the_file_changed(cx: &mut gpui::TestAppConte
         let page = window.read(|cx| viewer.read(cx).page_for_test());
         assert_eq!(page, if changed { 1 } else { 9 }, "changed {changed}");
         std::fs::remove_dir_all(profile.root).unwrap();
+    }
+}
+
+/// A quit and an update bring the windows back in the order the reader used them, also those that
+/// nobody changed since.
+#[gpui::test]
+fn the_window_used_last_is_in_front_after_a_start(cx: &mut gpui::TestAppContext) {
+    let name = |window: WorkspaceHandle, cx: &App| {
+        let window = window.read(cx).unwrap();
+        let viewer = window.active_viewer().unwrap().read(cx);
+        viewer.shared().unwrap().read(cx).name().to_owned()
+    };
+    for update in [false, true] {
+        let profile = Profile::new("windows-in-the-order-of-use");
+        let writes = cx.update(|cx| {
+            let (options, writes) = profile.ready_app(cx);
+            for file in ["a.pdf", "b.pdf", "c.pdf"] {
+                let (_, seed) = profile.changed(file, cx);
+                window::open(options.clone(), vec![seed], None, cx);
+            }
+            writes
+        });
+        settle(&writes, &profile.checkpoints, cx);
+        for file in ["c.pdf", "a.pdf", "b.pdf"] {
+            let used = cx.read(|cx| by_last_use(cx).into_iter().find(|w| name(*w, cx) == file));
+            used.unwrap()
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+            settle(&writes, &profile.checkpoints, cx);
+        }
+        let quit = (!update).then(|| cx.update(preserve));
+        let ready = update.then(|| ask_restart(cx));
+        settle(&writes, &profile.checkpoints, cx);
+        drop(quit);
+        assert!(ready.is_none_or(|ready| ready.get() == Some(true)));
+
+        let old = cx.read(workspaces);
+        let _open = profile.reopen(cx);
+        cx.read(|cx| {
+            let mut windows = by_last_use(cx);
+            windows.retain(|window| !old.contains(window));
+            let names: Vec<_> = windows.iter().map(|window| name(*window, cx)).collect();
+            assert_eq!(names, ["c.pdf", "a.pdf", "b.pdf"], "update: {update}");
+        });
+        for window in cx.read(workspaces) {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Session>().front.is_empty()));
+        std::fs::remove_dir_all(&profile.root).unwrap();
     }
 }

@@ -269,7 +269,7 @@ fn ocr_snapshot(
         Status::Finished(Outcome::Cancelled) => (Value::from("cancelled"), Value::Null),
         Status::Finished(changed @ (Outcome::Changed | Outcome::FileChanged)) => (
             Value::from("document-changed"),
-            ocr_session::outcome(changed, strings).0.into(),
+            ocr_session::outcome(changed, strings, false).0.into(),
         ),
         Status::Finished(Outcome::Failed { code, .. }) => {
             (Value::from("failed"), code.clone().into())
@@ -609,13 +609,15 @@ impl Viewer {
             poll: Box::new(move |cx| {
                 let outcome = run.outcome()?;
                 let stopped = match outcome {
-                    Outcome::Applied { outline } => outline.stopped.as_ref(),
+                    Outcome::Applied { outline } if outline.stopped_before.is_some() => {
+                        Some(outline)
+                    }
                     _ => None,
                 };
                 let mut cancel = json!({
                     "canceled": stopped.is_some() || *outcome == Outcome::Cancelled,
                     "pagesWithText": stopped.map_or(0, |stopped| stopped.with_text),
-                    "result": ocr_session::outcome(outcome, strings(cx)).0,
+                    "result": ocr_session::outcome(outcome, strings(cx), false).0,
                 });
                 if matches!(outcome, Outcome::Applied { .. }) {
                     cancel["undo"] = "history.undo removes the added text in one step.".into();
@@ -1623,6 +1625,7 @@ mod tests {
             let written = crate::output::pdf_copy::Written {
                 losses: Vec::new(),
                 signature_warning: false,
+                lost_rights: false,
                 path: saved,
                 content: String::new(),
             };

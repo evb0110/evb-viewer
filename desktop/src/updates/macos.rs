@@ -123,7 +123,7 @@ impl Installer for Mac {
     fn start(&self, app: &Path, tag: &ReleaseTag) -> Release {
         let (app, running) = (app.to_owned(), self.verifier.installed().to_owned());
         let tag = tag.clone();
-        Box::new(move || {
+        Box::new(move |_| {
             macos::open_copy(&app, &running, &tag)
                 .map_err(|error| Blocked::new(Problem::DidNotStart, error.to_string()))
         })
@@ -243,8 +243,7 @@ impl Installer for Mac {
         if ready != manifest.version {
             return Err("helper prepared a different release".into());
         }
-        let background = attempt.ticket.automatic.unwrap_or(false);
-        Ok(Box::new(move || {
+        Ok(Box::new(move |background| {
             let mut helper = waiting.helper.take().expect("one handoff decision");
             helper.commit(background)?;
             if let Some(placed) = waiting.placed.take() {
@@ -279,6 +278,7 @@ impl Installer for ByHand {
         _: &PublisherPolicy,
         _: &Attempt,
     ) -> Result<Release, Blocked> {
-        self.0.open(stage)
+        let open = self.0.open(stage)?;
+        Ok(Box::new(move |_| open()))
     }
 }

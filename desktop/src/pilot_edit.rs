@@ -200,7 +200,9 @@ fn preview_entry(label: &Entity, index: usize) -> Value {
 pub enum Saved {
     Done,
     /// Written, but the volume refused the access rights the file had of its own: it has its folder's now.
-    LostRights,
+    LostRights {
+        unacknowledged: bool,
+    },
     /// Written; another program changed the file meanwhile, and its bytes were kept here.
     KeptOriginal(PathBuf),
     /// Written, but recording it failed; recovery settles it on the next start.
@@ -4820,7 +4822,9 @@ fn publish(
                 ),
                 // The window also shows `kept_originals`, so that notice is not lost.
                 Ok(match (kept_path, acknowledgment_error) {
-                    _ if lost_rights => Saved::LostRights,
+                    (_, error) if lost_rights => Saved::LostRights {
+                        unacknowledged: error.is_some(),
+                    },
                     (Some(kept), _) => Saved::KeptOriginal(kept),
                     (None, Some(_)) => Saved::Unacknowledged,
                     (None, None) => Saved::Done,
@@ -4828,10 +4832,18 @@ fn publish(
                 kept_originals,
             )
         }
-        Ok(SaveResult::Conflict { kept_original, .. }) => {
+        Ok(SaveResult::Conflict {
+            kept_original,
+            missing,
+            ..
+        }) => {
             if save_as.is_none_or(|path| document.is_destination(path)) {
                 slot.replaced.store(true, Ordering::Relaxed);
                 slot.disproved.store(true, Ordering::Relaxed);
+            }
+            if missing && save_as.is_none() {
+                let error = Error::new("original-missing", "The original file is unavailable.");
+                return (unsaved(bindings), Err(error), kept_originals);
             }
             let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
             let is_name_taken =
@@ -4866,15 +4878,16 @@ fn publish(
             kept_originals,
         ),
         Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(true) => {
-            (
-                Outcome::Published(bindings, Receipt::default()),
-                Ok(if save_as.is_some() {
-                    Saved::Unadopted
-                } else {
-                    Saved::Unacknowledged
-                }),
-                kept_originals,
-            )
+            // Only the copy was written. The tab still owes its edits to the original.
+            if save_as.is_some() {
+                (unsaved(bindings), Ok(Saved::Unadopted), kept_originals)
+            } else {
+                (
+                    Outcome::Published(bindings, Receipt::default()),
+                    Ok(Saved::Unacknowledged),
+                    kept_originals,
+                )
+            }
         }
         Err(error) => {
             let baseline = if save_as.is_none() {

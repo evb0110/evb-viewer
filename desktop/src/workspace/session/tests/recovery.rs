@@ -216,6 +216,7 @@ fn restart_waits_for_a_failed_window_removal(cx: &mut TestAppContext) {
         result.now_or_never().unwrap().unwrap()
     };
     assert!(!drain(cx), "restart would restore a closed window");
+    assert_eq!(cx.read(restart_hold_key), "errors.workspace.openTabsTitle");
     drill::clear();
     assert!(drain(cx));
     assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 1);
@@ -419,6 +420,40 @@ fn work_that_could_not_be_opened_returns_to_the_tab_that_lost_it(cx: &mut TestAp
         Some("Found again".to_owned()),
     )]];
     assert_eq!(disk.shown(cx), found);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn retry_brings_back_the_missing_draft_without_a_restart(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("draft-retry");
+    let disk = Disk::open(&root, cx);
+    let book = root.join("Book.pdf");
+    std::fs::copy("tests/fixtures/print/marked-two-page.pdf", &book).unwrap();
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(written("My draft")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let id = disk.store.document_ids().unwrap().pop().unwrap();
+    let manifest = DocumentDirectory::open(&disk.store, &id)
+        .unwrap()
+        .path("manifest.json");
+    let aside = root.join("manifest.aside");
+    std::fs::rename(&manifest, &aside).unwrap();
+    disk.restore(cx);
+    assert_eq!(disk.shown(cx)[0][0].1, None);
+    std::fs::rename(&aside, &manifest).unwrap();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let retry = view.debug_bounds("toast-action-retry-work").unwrap();
+    view.simulate_click(retry.center(), gpui::Modifiers::none());
+    disk.settle(cx);
+    assert_eq!(disk.shown(cx)[0][0].1.as_deref(), Some("My draft"));
+    assert!(cx.read(|cx| handle.read(cx).unwrap().notice_texts().is_empty()));
+    end(cx);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -657,6 +692,7 @@ fn export_notices_deduplicate_only_the_same_receipt(cx: &mut TestAppContext) {
                         ("same message".into(), None),
                     ],
                     true,
+                    None,
                     cx,
                 );
                 assert_eq!(
@@ -861,7 +897,7 @@ fn draft_after_export_restores(cx: &mut TestAppContext, linked: bool, failed: bo
     assert_eq!(viewers.len(), if linked { 2 } else { 1 });
     cx.read(|cx| {
         for viewer in &viewers {
-            assert_eq!(viewer.read(cx).silent_work(), Some(id.as_str()));
+            assert_eq!(viewer.read(cx).waiting_work(), Some(id.as_str()));
             assert!(viewer.read(cx).owner().is_none());
         }
     });
@@ -3557,9 +3593,9 @@ fn held_with_a_picture(refused: bool, cx: &mut TestAppContext) -> String {
     let (_, document) = stored_note(&disk, "kept", cx);
     let _placing = place_picture(&document, refused, cx);
     disk.settle(cx);
-    // The write itself did not fail: the note is safe.
+    // The note is safe, but a missing picture already needs a warning before Quit.
     document.read_with(cx, |document, _| {
-        assert!(document.recovery_failure().is_none());
+        assert_eq!(document.recovery_failure().is_some(), refused);
     });
     let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
     std::fs::remove_dir_all(root).unwrap();
@@ -3601,7 +3637,7 @@ fn a_held_quit_warns_about_a_picture_left_out_during_a_save(cx: &mut TestAppCont
     });
     disk.settle(cx);
     document.read_with(cx, |document, _| {
-        assert!(document.recovery_failure().is_none());
+        assert!(document.recovery_failure().is_some());
     });
     let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
     assert_eq!(title, PROTECT, "after the Save");

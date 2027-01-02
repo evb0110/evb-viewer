@@ -64,14 +64,37 @@ pub trait Launcher {
 /// checks apply exactly as when the user opens the app.
 pub struct LaunchServices;
 
+fn launch_args(bundle: &Path, background: bool) -> Vec<&std::ffi::OsStr> {
+    let flags: &'static [&'static str] = if background {
+        &["-g", "--env", "EVB_RESTORE_BACKGROUND=1"]
+    } else {
+        &["--env", "EVB_RESTORE_BACKGROUND=0"]
+    };
+    flags
+        .iter()
+        .copied()
+        .map(std::ffi::OsStr::new)
+        .chain([bundle.as_os_str()])
+        .collect()
+}
+
+fn retry_launch(
+    mut launch: impl FnMut() -> io::Result<()>,
+    wait: Duration,
+    poll: Duration,
+    mut idle: impl FnMut() -> bool,
+) -> io::Result<bool> {
+    if launch().is_ok() || wait_until(wait, poll, || !idle()) {
+        return Ok(false);
+    }
+    launch()?;
+    Ok(true)
+}
+
 impl Launcher for LaunchServices {
     fn launch(&self, bundle: &Path, background: bool) -> io::Result<()> {
-        let args = [std::ffi::OsStr::new("-g"), bundle.as_os_str()];
-        let output = run_tool(
-            "/usr/bin/open",
-            &args[usize::from(!background)..],
-            Duration::from_secs(60),
-        )?;
+        let args = launch_args(bundle, background);
+        let output = run_tool("/usr/bin/open", &args, Duration::from_secs(60))?;
         if output.status.success() {
             Ok(())
         } else {
@@ -801,9 +824,18 @@ impl Session {
         if let Err(error) = self.verify_version(&target, &self.journal.new_version) {
             return self.roll_back(error.reason, error.detail, launcher, timeouts);
         }
-        if let Err(error) = launcher.launch(&target, self.background) {
-            return self.roll_back(Reason::LaunchFailed, error.to_string(), launcher, timeouts);
-        }
+        let retry_after = (timeouts.launch_grace / 2).min(Duration::from_secs(3));
+        let mut retried = match retry_launch(
+            || launcher.launch(&target, self.background),
+            retry_after,
+            timeouts.poll,
+            || bundle_idle(&target),
+        ) {
+            Ok(retried) => retried,
+            Err(error) => {
+                return self.roll_back(Reason::LaunchFailed, error.to_string(), launcher, timeouts);
+            }
+        };
         let _ = self.record(Phase::Launched, None, None);
         #[cfg(feature = "fixture")]
         fixture::checkpoint("launched");
@@ -814,10 +846,13 @@ impl Session {
             .then(|| SteadyProcess::of(&target))
             .flatten();
         let started = Instant::now();
+        let mut seen = false;
         loop {
             let elapsed = started.elapsed();
             // First whether it has ended: it can leave its word right before that.
-            let ended = elapsed >= timeouts.launch_grace && bundle_idle(&target);
+            let idle = bundle_idle(&target);
+            seen |= !idle;
+            let ended = elapsed >= timeouts.launch_grace && idle;
             let started = match reported_start(&self.dir, &target) {
                 Start::Reported(version) => same_version(&version, &self.journal.new_version),
                 Start::Absent => false,
@@ -834,6 +869,10 @@ impl Session {
                     .is_some_and(|process| process.has_run_for(timeouts.stays_up))
             {
                 return self.installed();
+            }
+            if !retried && !seen && idle && elapsed >= retry_after {
+                retried = true;
+                let _ = launcher.launch(&target, self.background);
             }
             if ended {
                 let detail = "the new version exited without acknowledging its launch".to_owned();
@@ -1528,6 +1567,7 @@ pub mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn only_a_missing_entry_counts_as_gone() {
@@ -1537,5 +1577,60 @@ mod tests {
         fs::write(&file, b"").unwrap();
         assert_eq!(is_left(&file), Ok(true));
         assert!(is_left(&file.join("below")).is_err());
+    }
+
+    #[test]
+    fn launch_args_carry_restore_background_flag() {
+        let bundle = Path::new("/Applications/EVB Viewer.app");
+        let bg: Vec<_> = launch_args(bundle, true)
+            .into_iter()
+            .map(|s| s.to_str().unwrap())
+            .collect();
+        let fg: Vec<_> = launch_args(bundle, false)
+            .into_iter()
+            .map(|s| s.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            bg,
+            [
+                "-g",
+                "--env",
+                "EVB_RESTORE_BACKGROUND=1",
+                "/Applications/EVB Viewer.app"
+            ]
+        );
+        assert_eq!(
+            fg,
+            [
+                "--env",
+                "EVB_RESTORE_BACKGROUND=0",
+                "/Applications/EVB Viewer.app"
+            ]
+        );
+    }
+
+    #[test]
+    fn retry_launch_retries_once_while_idle_and_skips_when_running() {
+        let wait = Duration::from_millis(20);
+        let poll = Duration::from_millis(5);
+        let run = |fail_first: usize, idle: bool| {
+            let calls = Cell::new(0);
+            let res = retry_launch(
+                || {
+                    let n = calls.get() + 1;
+                    calls.set(n);
+                    (n > fail_first)
+                        .then_some(())
+                        .ok_or_else(|| io::Error::other("procNotFound (-600)"))
+                },
+                wait,
+                poll,
+                || idle,
+            );
+            (res.ok(), calls.get())
+        };
+        assert_eq!(run(1, true), (Some(true), 2));
+        assert_eq!(run(5, true), (None, 2));
+        assert_eq!(run(1, false), (Some(false), 1));
     }
 }

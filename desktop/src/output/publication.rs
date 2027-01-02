@@ -226,7 +226,7 @@ impl Destination {
         output: &Path,
         parts: &[Part],
         check: &dyn Fn() -> io::Result<()>,
-    ) -> Result<Vec<PathBuf>, Failure> {
+    ) -> Result<(Vec<PathBuf>, bool), Failure> {
         let mut reserved = BTreeSet::new();
         let targets = parts
             .iter()
@@ -253,7 +253,7 @@ impl Destination {
         parts: &[Part],
         origin: Option<&Path>,
         check: &dyn Fn() -> io::Result<()>,
-    ) -> Result<Vec<PathBuf>, Failure> {
+    ) -> Result<(Vec<PathBuf>, bool), Failure> {
         let mut input = File::open(output)?;
         let mut buffer = vec![0; COPY_BLOCK];
         Self::install(
@@ -278,9 +278,9 @@ impl Destination {
         store: &Path,
         check: &dyn Fn() -> io::Result<()>,
         mut write: impl FnMut(&mut File) -> io::Result<()>,
-    ) -> Result<String, Failure> {
+    ) -> Result<(String, bool), Failure> {
         self.write_document(store, check, |file| write(file).map(|()| false))
-            .map(|(content, _)| content)
+            .map(|(content, _, lost)| (content, lost))
     }
 
     /// The writer learns whether the document is incomplete only at the end of the stream.
@@ -289,9 +289,9 @@ impl Destination {
         store: &Path,
         check: &dyn Fn() -> io::Result<()>,
         mut write: impl FnMut(&mut File) -> io::Result<bool>,
-    ) -> Result<(String, PathBuf), Failure> {
+    ) -> Result<(String, PathBuf, bool), Failure> {
         let mut content = None;
-        let mut paths = Self::install(
+        let (mut paths, lost_rights) = Self::install(
             store,
             vec![self.resolve("", &mut BTreeSet::new())?],
             CancelUntil::Replacement,
@@ -320,6 +320,7 @@ impl Destination {
         Ok((
             content.ok_or_else(replace::changed)?,
             paths.pop().ok_or_else(replace::changed)?,
+            lost_rights,
         ))
     }
 
@@ -329,11 +330,11 @@ impl Destination {
         cancel_until: CancelUntil,
         check: &dyn Fn() -> io::Result<()>,
         mut stage: impl FnMut(&mut Entry, usize, &mut Option<lease::DestinationLock>) -> io::Result<()>,
-    ) -> Result<Vec<PathBuf>, Failure> {
+    ) -> Result<(Vec<PathBuf>, bool), Failure> {
         let mut locks = Some(targets_in_order(&targets)?);
         let journal = OwnedScratch::create(&store.join("export-recovery"))?;
         let mut files = Vec::with_capacity(targets.len());
-        let result = (|| -> Result<(), PromotionError> {
+        let result = (|| -> Result<bool, PromotionError> {
             for target in targets {
                 check()?;
                 check_target(&target.path, store)?;
@@ -346,6 +347,7 @@ impl Destination {
             record(journal.path(), &files)?;
             promote(&files, journal.path(), cancel_until, check)
         })();
+        let lost_rights = matches!(result, Ok(true));
         let result = finish(&files, journal.path(), result);
         if matches!(
             result,
@@ -355,7 +357,7 @@ impl Destination {
         } else {
             close(journal);
         }
-        result
+        result.map(|paths| (paths, lost_rights))
     }
 }
 
@@ -597,7 +599,7 @@ impl Entry {
         Ok(())
     }
 
-    fn install(&self, check: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
+    fn install(&self, check: &dyn Fn() -> io::Result<()>) -> io::Result<bool> {
         let current = || {
             fsio::assert_no_symlink(&self.target)?;
             fsio::assert_no_symlink(&self.temp)?;
@@ -609,7 +611,7 @@ impl Entry {
             }
             Ok(())
         };
-        if self.before.is_some() {
+        let lost_rights = if self.before.is_some() {
             replace::atomic_replace(
                 &self.temp,
                 &self.target,
@@ -618,14 +620,16 @@ impl Entry {
                     current()?;
                     publication::assert_writable(&self.target)
                 },
-            )?;
+            )?
+            .lost_rights
         } else {
             current()?;
             #[cfg(test)]
             drill::point("export-create")?;
             fsio::move_to_new_checked(&self.temp, &self.target, check)?;
             fsio::sync_install(&self.target)?;
-        }
+            false
+        };
         // A volume that lost the replaced file left no backup. The export is all there is.
         let staged = self.staged.as_deref();
         let before = self.before.as_deref();
@@ -636,7 +640,7 @@ impl Entry {
         {
             return Err(replace::changed());
         }
-        Ok(())
+        Ok(lost_rights)
     }
 
     /// The replaced file, while it is only under a hidden name.
@@ -786,11 +790,12 @@ fn promote(
     folder: &Path,
     cancel_until: CancelUntil,
     check: &dyn Fn() -> io::Result<()>,
-) -> Result<(), PromotionError> {
+) -> Result<bool, PromotionError> {
+    let mut lost_rights = false;
     for entry in files {
         drill::point("export-promote")?;
         check()?;
-        entry.install(check)?;
+        lost_rights |= entry.install(check)?;
         drill::point("export-installed")?;
     }
     // A streamed document is committed to its single replacement once it starts.
@@ -803,7 +808,7 @@ fn promote(
         fsio::AtomicWriteError::AfterReplace(error) => PromotionError::Unconfirmed(error),
     })?;
     drill::point("export-committed")?;
-    Ok(())
+    Ok(lost_rights)
 }
 
 /// The volume that holds the folder of these files now.
@@ -875,12 +880,12 @@ fn committed(folder: &Path) -> io::Result<bool> {
 fn finish(
     files: &[Entry],
     folder: &Path,
-    result: Result<(), PromotionError>,
+    result: Result<bool, PromotionError>,
 ) -> Result<Vec<PathBuf>, Failure> {
     // A visible marker is not yet a durable one. Keep everything needed to
     // recover if that name disappears before the next successful directory sync.
     let result = match result {
-        Ok(()) => Ok(()),
+        Ok(_) => Ok(()),
         Err(PromotionError::Failed(error)) => Err(error),
         Err(PromotionError::Unconfirmed(error)) => {
             return Err(Failure::Unconfirmed(
@@ -948,7 +953,15 @@ fn finish(
     if !committed {
         result?;
     }
-    Ok(files.iter().map(|entry| entry.target.clone()).collect())
+    Ok(files
+        .iter()
+        .map(|entry| {
+            if let Some(staged) = &entry.staged {
+                publication::report_replacement(&entry.target, entry.before.as_deref(), staged);
+            }
+            entry.target.clone()
+        })
+        .collect())
 }
 
 /// Kept names survive retirement of the rollback plan until the reader is told.
