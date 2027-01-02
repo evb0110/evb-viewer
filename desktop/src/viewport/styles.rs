@@ -20,7 +20,7 @@ use gpui::{Context, Entity, Subscription, Window};
 use serde_json::{Value, json};
 
 mod entry;
-pub(super) use entry::{Property, StyleEntry, StyleNumberField};
+pub(super) use entry::{Property, StyleEntry, StyleNumberField, color_name_words};
 
 /// The property a tool's control writes in the shared settings. Selected objects use history instead.
 pub(super) type Setting = fn(&mut AnnotationStyles, f64);

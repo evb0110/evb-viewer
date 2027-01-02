@@ -2530,6 +2530,8 @@ export default {
         agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
         agentMcpEntryKept:
             'External MCP is off, but the entry “{name}” in the Codex settings is not as EVB Viewer made it, so it is still there.',
+        agentMcpEntryPreserved:
+            'EVB Viewer left the Codex entry “{name}” unchanged because it is not a plain EVB Viewer entry or could not be verified. Update it manually using the setup guide.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Codex auto setup',
