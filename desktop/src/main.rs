@@ -353,7 +353,7 @@ fn main() {
         std::process::exit(2);
     }
     install_panic_hook();
-    tiles::reuse_tile_buffers();
+    tiles::return_freed_buffers();
     let log = options.log.clone();
     if let Err(failure) = application::run(
         options,
