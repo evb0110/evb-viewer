@@ -5,7 +5,7 @@ use super::{SharedDocument, session};
 use crate::workspace::checkpoint::ScanCheckpoint;
 use crate::{
     jobs::{self, files},
-    pilot_edit::{OcrBasis, Opening, PilotEdit, Receipt},
+    pilot_edit::{Opening, PilotEdit, Receipt},
     scan::{
         job::{self, Basis},
         output,
@@ -141,6 +141,13 @@ fn start_error(error: &std::io::Error) -> &'static str {
     }
 }
 
+fn source_unchanged(basis: &Basis) -> bool {
+    basis
+        .file_revision
+        .as_deref()
+        .is_none_or(|rev| crate::engine::file_revision(&basis.input).as_deref().ok() == Some(rev))
+}
+
 fn run_failure(error: &crate::engine::Error, options: &Options) -> RunEnd {
     let page = error
         .message
@@ -158,6 +165,7 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
         _ if error.message.contains("Cannot omit form answers") => {
             "scanCleanup.errors.omittedAnswers"
         }
+        "changed-before-run" => "scanCleanup.documentChangedBeforeRun",
         "stale" => "scanCleanup.errors.detectionResultsUnavailable",
         "io" => "scanCleanup.errors.io",
         "exited" | "panic" => "scanCleanup.errors.panic",
@@ -453,7 +461,7 @@ impl SharedDocument {
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         mut options: Options,
         basis: Basis,
-        lease: OcrBasis,
+        lease: Option<crate::store::lease::ReadLease>,
         output_edits: crate::pilot_edit::OutputEdits,
         edits: PilotEdit,
         records: std::sync::Arc<job::Records>,
@@ -502,9 +510,24 @@ impl SharedDocument {
             cx,
         );
         let place = self.work_lane(basis.file_revision.is_none());
+        let checking = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let check = checking.clone();
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let (cancel, done) = files::run(place, cx.background_executor(), move || {
             crate::store::drill::delay_at("scan-run");
+            let changed = !source_unchanged(&basis);
+            let early = if !check.swap(false, std::sync::atomic::Ordering::AcqRel) || stop.stopped()
+            {
+                Some(RunEnd::Stopped)
+            } else if changed {
+                Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None))
+            } else {
+                None
+            };
+            if let Some(end) = early {
+                let _ = tx.unbounded_send(Ran::Done(Box::new(Err(end))));
+                return;
+            }
             let progress = tx.clone();
             let id = format!("finished-{}", crate::store::fsio::random_uuid());
             let action = json!({"id":id,"kind":"scan-convert","name":name,"revision":basis.file_revision,
@@ -567,7 +590,7 @@ impl SharedDocument {
             let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
         })
         .cancellable();
-        self.scan_run = Some(cancel);
+        self.scan_run = Some((cancel, checking));
         cx.spawn(async move |this, cx| {
             let _done = done;
             let mut had_progress = false;
@@ -786,7 +809,9 @@ impl SharedDocument {
             self.scan_progress.clear();
             crate::app_log::job(cx.entity_id(), "scan-run", "stop-requested");
             session::log(json!({"event": "scan-run-stop-requested"}), cx);
-            if self.scan_run.take().is_some_and(|c| c.cancel()) {
+            if self.scan_run.take().is_some_and(|(c, checking)| {
+                c.cancel() || checking.swap(false, std::sync::atomic::Ordering::AcqRel)
+            }) {
                 self.scan.end_run(serial, RunEnd::Stopped);
                 crate::app_log::job(cx.entity_id(), "scan-run", "stopped");
                 let done = json!({"event": "scan-run-finished", "outcome": "stopped"});
@@ -806,18 +831,26 @@ impl SharedDocument {
     }
 
     /// The bytes a scan job reads now, with the lease that keeps them while it runs.
-    pub fn scan_basis(&self) -> Option<(Basis, OcrBasis)> {
-        let read = self.edits.as_ref()?.ocr_basis().ok()?;
-        Some((
-            Basis {
-                input: read.input.clone(),
-                file_revision: read.file_revision.clone(),
-                generation: self.generation,
-                copy_of: (read.expected == Some(1) && !self.revision.is_empty())
-                    .then(|| self.revision.clone()),
-            },
-            read,
-        ))
+    pub fn scan_basis(&self) -> Option<(Basis, Option<crate::store::lease::ReadLease>)> {
+        let (input, file_revision, copy_of, lease) = match self.edits.as_ref()?.current_lease() {
+            Some((id, lease)) => {
+                let copy_of = (id == 1 && !self.revision.is_empty()).then(|| self.revision.clone());
+                (lease.path.clone(), None, copy_of, Some(lease))
+            }
+            None => (
+                self.destination(),
+                Some(self.expected_file_revision()?),
+                None,
+                None,
+            ),
+        };
+        let basis = Basis {
+            input,
+            file_revision,
+            generation: self.generation,
+            copy_of,
+        };
+        Some((basis, lease))
     }
 
     /// Starts detection when the review has no records for the bytes the views show and its choices.
@@ -866,6 +899,11 @@ impl SharedDocument {
         files::run_detached(place, cx.background_executor(), move || {
             // A drill holds detection here so a lane can stop it before the engine starts.
             crate::store::drill::delay_at("scan-detection");
+            if !source_unchanged(&basis) {
+                let err = crate::engine::Error::new("changed-before-run", "the document changed");
+                let _ = tx.unbounded_send(Event::Done(Err(Some(err).filter(|_| !stop.stopped()))));
+                return;
+            }
             let progress = tx.clone();
             let result = job::detect(
                 &supervisor,
@@ -989,14 +1027,6 @@ impl SharedDocument {
                 match outcome {
                     Ok(()) => {
                         let launched = (|| -> Result<(), &'static str> {
-                            if let Some(expected) = queued.basis.file_revision.as_deref()
-                                && crate::engine::file_revision(&queued.basis.input)
-                                    .as_deref()
-                                    .ok()
-                                    != Some(expected)
-                            {
-                                return Err("scanCleanup.documentChangedBeforeRun");
-                            }
                             let supervisor = jobs::app().map_err(|error| {
                                 crate::app_log::error(&format!(
                                     "cannot start queued scan cleanup (job supervisor): {error}"
@@ -3592,6 +3622,7 @@ mod tests {
 
     #[gpui::test]
     fn scan_refuses_a_replaced_source(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("scan.pdf");
         fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
@@ -3613,7 +3644,26 @@ mod tests {
                     Some(&revision),
                     cx
                 ),
-                Err("scanCleanup.documentChangedBeforeRun")
+                Ok(())
+            );
+            assert!(doc.scan.has_queued_run());
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if cx.read(|cx| document.read(cx).scan.ran.is_some()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.read(|cx| {
+            let doc = document.read(cx);
+            assert!(doc.scan.run.is_none());
+            assert!(!doc.scan.has_queued_run());
+            assert_eq!(
+                doc.scan.ran,
+                Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None))
             );
         });
     }
@@ -4648,7 +4698,7 @@ mod tests {
                 doc.scan
                     .queued_run
                     .as_ref()
-                    .and_then(|q| q.lease.lease.as_ref())
+                    .and_then(|q| q.lease.as_ref())
                     .is_some(),
                 "queued run must hold the admitted working read lease"
             );
@@ -4705,7 +4755,9 @@ mod tests {
             );
         });
 
-        // 3. Clean disk source replaced while detection is held is refused at settlement.
+        // 3. Clean disk source replaced while detection is held is refused on the worker without
+        // blocking the window thread.
+        cx.executor().allow_parking();
         let replaceable = dir.path().join("replaceable.pdf");
         fs::write(&replaceable, crate::whiteboard::build_blank_pdf(1)).unwrap();
         let rev_before = crate::engine::file_revision(&replaceable).unwrap();
@@ -4736,6 +4788,18 @@ mod tests {
                 vec![single_record(1)],
             );
             assert!(doc.finish_scan_detection(serial, Ok(records), cx));
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if cx.read(|cx| doc_disk.read(cx).scan.ran.is_some()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.read(|cx| {
+            let doc = doc_disk.read(cx);
             assert!(doc.scan.run.is_none());
             assert_eq!(
                 doc.scan.ran,
@@ -5221,6 +5285,143 @@ mod tests {
             assert!(doc.scan.output.is_none());
             assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
         });
+    }
+
+    #[gpui::test]
+    fn scan_start_does_not_block_and_refuses_file_changed_while_drive_waits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::scan::job::Records;
+
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("slow-drive.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let page = PAGE;
+        let document = cx.update(|cx| {
+            install_test_session(store_dir.path().into(), cx);
+            let store = crate::store::Store::open(&store_dir.path().join("store")).unwrap();
+            let edits = PilotEdit::new(pdf.clone(), Some(store));
+            cx.new(|cx| {
+                let mut doc = SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx);
+                doc.attach_tab("tab-1");
+                doc
+            })
+        });
+
+        document.update(cx, |doc, cx| {
+            let (basis, _) = doc.scan_basis().unwrap();
+            let serial = doc.scan.begin(basis.clone(), 1).serial;
+            let records = Records::for_test(
+                store_dir.path(),
+                basis,
+                doc.scan.options.detection_signature(),
+                vec![single_record(1)],
+            );
+            assert!(doc.finish_scan_detection(serial, Ok(records), cx));
+        });
+
+        let mut guard =
+            crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+        for n in 1..=3 {
+            guard.hold(dir.path().join(format!("{n}.pdf")));
+        }
+
+        // Pressing Start enters Running at once, rejects a second press, and lets Stop cancel.
+        document.update(cx, |doc, cx| {
+            assert_eq!(
+                doc.start_scan_run(
+                    None,
+                    [page].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    Some(&revision),
+                    cx,
+                ),
+                Ok(())
+            );
+            assert!(doc.scan.run.is_some());
+            assert_eq!(guard.waiting_count(), 1);
+            assert_eq!(
+                doc.start_scan_run(
+                    None,
+                    [page].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    Some(&revision),
+                    cx,
+                ),
+                Err("scanCleanup.errors.alreadyRunning")
+            );
+            assert_eq!(guard.waiting_count(), 1);
+            doc.stop_scan_run(cx);
+            assert!(doc.scan.run.is_none());
+            assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
+        });
+        assert_eq!(guard.waiting_count(), 0);
+
+        // Replacing the file while the worker waits for the drive refuses cleanup with nothing written.
+        document.update(cx, |doc, cx| {
+            assert_eq!(
+                doc.start_scan_run(
+                    None,
+                    [page].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    Some(&revision),
+                    cx,
+                ),
+                Ok(())
+            );
+            assert!(doc.scan.run.is_some());
+            assert_eq!(guard.waiting_count(), 1);
+        });
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        guard.release();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if cx.read(|cx| document.read(cx).scan.run.is_none()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.read(|cx| {
+            let doc = document.read(cx);
+            assert!(doc.scan.output.is_none());
+            assert_eq!(
+                doc.scan.ran,
+                Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None))
+            );
+        });
+
+        // Closing the last tab while another Start waits on the drive cancels cleanly without hanging.
+        let mut guard2 =
+            crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+        for n in 1..=3 {
+            guard2.hold(dir.path().join(format!("b{n}.pdf")));
+        }
+        document.update(cx, |doc, cx| {
+            assert_eq!(
+                doc.start_scan_run(
+                    None,
+                    [page].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    Some(&revision),
+                    cx,
+                ),
+                Ok(())
+            );
+            assert!(doc.scan.run.is_some());
+            assert_eq!(guard2.waiting_count(), 1);
+            doc.detach_tab("tab-1", true, cx);
+            assert!(doc.scan.run.is_none());
+            assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
+        });
+        assert_eq!(guard2.waiting_count(), 0);
+        guard2.release();
+        cx.run_until_parked();
     }
 
     fn synthetic_gray_pdf(pages: &[(u32, u32, f64, f64, &[u8])]) -> Vec<u8> {
