@@ -72,14 +72,14 @@ macOsDescribe('macOS PDF print dialog CLI', () => {
         }
     });
 
-    it('exits with an error instead of cancelled when save-to fails', () => {
+    it('exits with an error instead of cancelled when save-to parent directory is missing', () => {
         const dir = mkdtempSync(join(tmpdir(), 'evb-print-dialog-'));
         try {
             const output = join(dir, 'missing-dir', 'saved.pdf');
             const result = runHelper(['--title', 'Sample.pdf', '--save-to', output, '--', samplePdfPath]);
 
-            expect(result.status).toBe(67);
-            expect(result.stderr).toContain('print operation failed');
+            expect(result.status).toBe(73);
+            expect(result.stderr).toBe('--save-to parent directory is not writable\n');
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }

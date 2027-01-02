@@ -74,6 +74,15 @@ if let saveURL {
         FileHandle.standardError.write(Data("--save-to needs a new file\n".utf8))
         exit(73)
     }
+    let parentPath = saveURL.deletingLastPathComponent().path
+    var parentIsDir = ObjCBool(false)
+    guard FileManager.default.fileExists(atPath: parentPath, isDirectory: &parentIsDir),
+        parentIsDir.boolValue,
+        FileManager.default.isWritableFile(atPath: parentPath)
+    else {
+        FileHandle.standardError.write(Data("--save-to parent directory is not writable\n".utf8))
+        exit(73)
+    }
 }
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
