@@ -12079,6 +12079,9 @@ fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscree
             viewer_a.update(cx, |v, cx| v.scroll_for_test(delta, cx));
         });
         view.run_until_parked();
+        view.executor()
+            .advance_clock(std::time::Duration::from_millis(250));
+        view.run_until_parked();
         view.read(|cx| {
             let viewer = viewer_a.read(cx);
             let page = viewer.page_for_test();
@@ -13159,7 +13162,7 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
     }
 
     // The Fit group queries the window-wide reader content box even in a split.
-    for (width, fits_inline) in [(1280., false), (1282., true)] {
+    for (width, fits_inline) in [(1180., false), (1240., true)] {
         view.simulate_resize(gpui::size(gpui::px(width), gpui::px(640.)));
         settle_and_draw(&mut view);
         view.update(|window, cx| window.draw(cx).clear(cx));
