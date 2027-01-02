@@ -1,6 +1,10 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, ref } from 'vue';
 import { androidUpdatesCapability, onShutdownSaveFlushRequest } from '@app/platform/android/androidUpdatesCapability';
+import { useAppShellResilience } from '@app/modules/workspace-shell/composables/useAppShellResilience';
 import type { IAppUpdateChannelState, IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import { cast } from '@tests/helpers/cast';
 
 const stable = { supported: true, channel: 'stable', buildChannel: 'stable' } as const;
 const downloaded = {
@@ -21,6 +25,12 @@ const shell = vi.hoisted(() => ({
     addListener: vi.fn(async () => ({ remove: vi.fn() })),
 }));
 vi.mock('@app/platform/android/bridge', () => ({ evbShell: shell }));
+vi.mock('@app/utils/getSystemCapability', async () => {
+    const { onShutdownSaveFlushRequest: register } = await import('@app/platform/android/androidUpdatesCapability');
+    return {
+        getSystemCapability: () => ({ onShutdownSaveFlushRequest: register }),
+    };
+});
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -118,5 +128,43 @@ describe('Android installer save barrier', () => {
         );
         expect(await androidUpdatesCapability.install()).toEqual({ started: false });
         expect(shell.installUpdate).not.toHaveBeenCalled();
+    });
+    it('holds restart while a background job is running and installs once it finishes', async () => {
+        const callback = vi.fn();
+        cleanups.push(androidUpdatesCapability.onStatus(callback));
+        let running = true;
+        const container = document.createElement('div');
+        const app = createApp(
+            defineComponent({
+                setup() {
+                    useAppShellResilience(
+                        {
+                            editorPanesManager: cast({
+                                panes: ref([]),
+                                tabs: ref([]),
+                                layout: ref(null),
+                                activePaneId: ref(null),
+                                activeTabId: ref(null),
+                                getPaneByTabId: () => null,
+                            }),
+                            documentSessionsByTabId: ref({}),
+                            hasRunningOperation: () => running,
+                        },
+                        ref(false),
+                    );
+                    return () => null;
+                },
+            }),
+        );
+        app.mount(container);
+        cleanups.push(() => app.unmount());
+
+        expect(await androidUpdatesCapability.install()).toEqual({ started: false });
+        expect(shell.installUpdate).not.toHaveBeenCalled();
+        expect(callback).toHaveBeenCalledWith(expect.objectContaining({ reason: 'restart-held' }));
+
+        running = false;
+        expect(await androidUpdatesCapability.install()).toEqual({ started: true });
+        expect(shell.installUpdate).toHaveBeenCalledExactlyOnceWith({ expectedVersion: downloaded.version });
     });
 });

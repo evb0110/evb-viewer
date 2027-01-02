@@ -982,6 +982,7 @@ useAppShellResilience(
     {
         editorPanesManager,
         documentSessionsByTabId,
+        hasRunningOperation,
     },
     isStartupOpenClaimPending,
 );

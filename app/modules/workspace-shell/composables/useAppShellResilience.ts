@@ -1,4 +1,4 @@
-import type { Ref } from 'vue';
+import { computed, type Ref } from 'vue';
 import {
     getDocumentWorkspace,
     type IWorkspaceDocumentController,
@@ -13,6 +13,7 @@ import { useBrowserWorkspaceRecovery } from '@app/modules/workspace-shell/checkp
 interface IAppShellResilienceOptions {
     documentSessionsByTabId: Ref<Record<string, IWorkspaceDocumentController>>;
     editorPanesManager: ReturnType<typeof useEditorPanesManager>;
+    hasRunningOperation?: () => boolean;
 }
 
 // The renderer's shutdown flush shares a 2.5 s budget with the other save-flush
@@ -20,9 +21,10 @@ interface IAppShellResilienceOptions {
 const SHUTDOWN_CHECKPOINT_WRITE_TIMEOUT_MS = 1_000;
 
 export const useAppShellResilience = (options: IAppShellResilienceOptions, isStartupOpenClaimPending: Ref<boolean>) => {
+    const { hasRunningOperation, ...recoveryOptions } = options;
     useBrowserWorkspaceRecovery({
-        ...options.editorPanesManager,
-        ...options,
+        ...recoveryOptions.editorPanesManager,
+        ...recoveryOptions,
         enabled: computed(() => !isStartupOpenClaimPending.value),
     });
     // A termination signal can arrive while a document's drafts commit. Finish
@@ -50,7 +52,7 @@ export const useAppShellResilience = (options: IAppShellResilienceOptions, isSta
                     { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
                 );
             }
-            return {};
+            return hasRunningOperation?.() === true ? { hasRunningOperation: true } : {};
         }),
     );
 };

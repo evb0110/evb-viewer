@@ -63,7 +63,12 @@ async function installAfterSaving() {
     const flushed = new Set(responses.flatMap((item) => (item.status === 'fulfilled' ? (item.value.flushedWorkingCopyPaths ?? []) : [])));
     const blocked =
         responses.length === 0 ||
-        responses.some((item) => item.status === 'rejected' || item.value.dirtyWorkingCopyPaths?.some((path) => !flushed.has(path)));
+        responses.some(
+            (item) =>
+                item.status === 'rejected' ||
+                item.value.hasRunningOperation === true ||
+                item.value.dirtyWorkingCopyPaths?.some((path) => !flushed.has(path)),
+        );
     // Native checking may have changed the staged candidate while we saved.
     // Do not display an old restart prompt or apply a different candidate.
     const latest = await evbShell.getUpdateState();
