@@ -402,6 +402,11 @@ mod tests {
                                         keys.push(key.clone());
                                         glass.entry(image.id).or_insert((key.bytes(), 0, false)).1 = number;
                                     }
+                                    let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                                    for (image, key) in &drawn.unseen {
+                                        tiles.uploaded_unseen(key, &mut viewer.ledger);
+                                        glass.entry(image.id).or_insert((key.bytes(), 0, false)).1 = number;
+                                    }
                                     let held: u64 = glass.values().map(|(bytes, ..)| bytes).sum();
                                     let used = viewer.ledger.used();
                                     for image in viewer.painted(keys, !drawn.refused.is_empty(), window, cx) {
