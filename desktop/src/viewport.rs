@@ -6138,16 +6138,8 @@ impl Viewer {
         self.rested = true;
         crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
-        let document = self.document.as_ref().expect("checked");
-        // Let tiles share a DjVu decode, then shed excess RGB at rest even without a trace.
-        if let Source::Djvu(view) = &document.source
-            && view.counters.retained_bytes > 40 << 20
-            && let Err(error) = document.session.release()
-        {
-            self.fault(&error.to_string(), cx);
-            return;
-        }
         if self.log.is_some() {
+            let document = self.document.as_ref().expect("checked");
             let line = self.rest_record(document, window, cx);
             self.record(line);
         }

@@ -1559,10 +1559,9 @@ impl Viewer {
                         .id((gpui::ElementId::from("note-row"), id.clone()))
                         .group(row_group)
                         .track_focus(&row_focus)
-                        .role(Role::ListBoxOption)
                         .aria_label(row.accessible_name(&heading, &time_label))
                         .aria_selected(selected)
-                        .keyboard_control(theme)
+                        .keyboard_control(Role::ListBoxOption, theme)
                         .when(row.deletable, |card| {
                             card.on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                                 if matches!(event.keystroke.key.as_str(), "delete" | "backspace")
@@ -1650,7 +1649,7 @@ impl Viewer {
             let label = strings.text(key).to_owned();
             div()
                 .id(id)
-                .role(Role::Tab)
+                .keyboard_control_when(Role::Tab, panel.is_some(), theme)
                 .aria_label(label.clone())
                 .aria_selected(on)
                 .relative()
@@ -1680,8 +1679,7 @@ impl Viewer {
                             .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                             .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
                     }
-                    tab.keyboard_control(theme)
-                        .control_states(theme.bar.lifting(theme.text), on)
+                    tab.control_states(theme.bar.lifting(theme.text), on)
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                             viewer.show_sidebar_panel(which, window, cx)
                         }))

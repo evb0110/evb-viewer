@@ -311,6 +311,13 @@ impl Store {
             .is_some_and(|owner| owner.activation.is_some())
     }
 
+    /// Whether this store holds the installed profile's store lock.
+    pub fn has_lock(&self) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.store.is_some())
+    }
+
     /// Keep the claim alive until the receipt has reached disk, even if
     /// the final window closes while the background job is running.
     pub fn activation_write(

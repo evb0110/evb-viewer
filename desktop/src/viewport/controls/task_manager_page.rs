@@ -830,9 +830,8 @@ impl Viewer {
             let caret = sort_caret(col);
             div()
                 .id(id)
-                .role(Role::Button)
                 .aria_label(label.clone())
-                .keyboard_control(theme)
+                .keyboard_control(Role::Button, theme)
                 .flex()
                 .items_center()
                 .when(align_right, |el| el.justify_end())
@@ -1394,9 +1393,8 @@ impl Viewer {
 
         let settings_link = div()
             .id("tm-open-settings")
-            .role(Role::Button)
             .aria_label(text(cx, "toolbar.settings"))
-            .keyboard_control(theme)
+            .keyboard_control(Role::Button, theme)
             .text_size(s(tokens::FONT_SIZE_XS))
             .text_color(theme.primary)
             .px(s(4.0))
