@@ -23,7 +23,6 @@ use gpui::{
     MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Toggled, Window, div, point,
     prelude::*, px, svg,
 };
-use icu_normalizer::DecomposingNormalizerBorrowed;
 
 /// Stable's floating `CompactTaskMenu`: `29rem` wide.
 const SHEET_WIDTH: f32 = 464.0;
@@ -129,27 +128,6 @@ fn nodes(sets: Vec<Vec<Tool>>) -> Vec<Node> {
     out
 }
 
-/// Case- and diacritic-insensitive fold matching Stable's `matchUiLabels`.
-fn fold_label(input: &str) -> String {
-    let nfd = DecomposingNormalizerBorrowed::new_nfd();
-    let mut out = String::with_capacity(input.len());
-    for ch in nfd.normalize_iter(input.chars()) {
-        if !unicode_combining_mark(ch) {
-            for lower in ch.to_lowercase() {
-                out.push(lower);
-            }
-        }
-    }
-    out
-}
-
-fn unicode_combining_mark(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
-    )
-}
-
 fn words(folded: &str) -> Vec<&str> {
     (folded.split(|ch: char| !ch.is_alphanumeric()))
         .filter(|word| !word.is_empty())
@@ -159,15 +137,15 @@ fn words(folded: &str) -> Vec<&str> {
 /// The commands `query` finds, best first: those with words that begin with it, else those that
 /// contain it, else those whose menu does.
 fn find(findable: &[Findable], query: &str) -> Vec<ui::MenuItem<Choice>> {
-    let query = fold_label(query);
+    let query = evb_ui::fold(query);
     let typed = words(&query);
     let begins = |text: &str| {
-        let text = fold_label(text);
+        let text = evb_ui::fold(text);
         let words = words(&text);
         (typed.iter()).all(|typed| words.iter().any(|word| word.starts_with(typed)))
     };
     let contains = |text: &str| {
-        let text = fold_label(text);
+        let text = evb_ui::fold(text);
         typed.iter().all(|typed| text.contains(typed))
     };
     let own = |row: &Findable| format!("{} {}", row.item.label, row.terms);
@@ -183,7 +161,7 @@ fn find(findable: &[Findable], query: &str) -> Vec<ui::MenuItem<Choice>> {
     // A grey row cannot be the marked one, so it comes last.
     found.sort_by_cached_key(|row| {
         let label = &row.item.label;
-        let first = fold_label(label).starts_with(query.trim());
+        let first = evb_ui::fold(label).starts_with(query.trim());
         (row.item.disabled, !first, !begins(label))
     });
     found.into_iter().map(|row| row.item.clone()).collect()
@@ -1612,8 +1590,10 @@ mod tests {
 
     #[test]
     fn fold_label_is_case_and_diacritic_insensitive() {
-        assert_eq!(fold_label("Plus d’outils"), "plus d’outils");
-        assert_eq!(fold_label("Más herramientas"), "mas herramientas");
+        assert_eq!(evb_ui::fold("Plus d’outils"), "plus d’outils");
+        assert_eq!(evb_ui::fold("Más herramientas"), "mas herramientas");
+        assert_eq!(evb_ui::fold("И\u{0306}"), evb_ui::fold("й"));
+        assert_eq!(evb_ui::fold("Cafe\u{0301}"), evb_ui::fold("café"));
     }
 
     fn open_compact(
