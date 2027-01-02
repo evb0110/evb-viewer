@@ -11221,6 +11221,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The view that a zoom step holds keeps its graphics copies while it is shown, and only then.
+    #[gpui::test]
+    fn a_held_zoom_keeps_the_graphics_copies_it_shows(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("zoom-copies", cx);
+        let mut generation = 1000;
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                (viewer.ledger.gpu(), viewer.page_turn_hold.is_some())
+            })
+        };
+        view.update(cx, |viewer, _| viewer.zoom = Zoom::Manual(1.0));
+        draw(cx);
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        let bytes = |viewer: &Viewer| viewer.planned.iter().map(TileKey::bytes).sum::<u64>();
+        let sharp = draw(cx);
+        let (old, size) = cx.read(|cx| (view.read(cx).planned.clone(), bytes(view.read(cx))));
+        assert_eq!(sharp, (size, false));
+        view.update(cx, |viewer, cx| {
+            let at = viewer.page_hitbox.as_ref().unwrap().bounds.center();
+            viewer.zoom_by(1.2, at, Duration::ZERO, cx);
+        });
+        for _ in 0..5 {
+            assert_eq!(draw(cx), (size, true));
+        }
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        for _ in 0..4 {
+            draw(cx);
+        }
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(viewer.ledger.gpu(), bytes(viewer));
+            assert!(viewer.document.as_ref().unwrap().tiles.all_ready(&old));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn a_zoom_switches_atomically_without_a_stretched_fade(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("sharpen-fade", cx);
