@@ -326,6 +326,8 @@ pub(super) struct Controls {
     pub(super) form_notice: Option<u64>,
     #[cfg(test)]
     pub(super) submitted_print_queue: Option<Option<String>>,
+    #[cfg(test)]
+    pub(super) started_print_scale: Option<Option<bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -413,6 +415,8 @@ impl Controls {
             form_notice: None,
             #[cfg(test)]
             submitted_print_queue: None,
+            #[cfg(test)]
+            started_print_scale: None,
         }
     }
 

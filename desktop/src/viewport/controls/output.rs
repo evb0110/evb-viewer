@@ -722,7 +722,7 @@ impl OutputDialog {
                 selected,
                 Press::task(offers_scale, move |_, cx| {
                     entity.update(cx, |v, cx| {
-                        v.change_print(Row::Scale, |p| p.actual_size = actual, cx)
+                        v.change_print(Row::Scale, |p| p.actual_size = Some(actual), cx)
                     })
                 }),
             )
@@ -1608,7 +1608,7 @@ impl Viewer {
                     if row == Row::Layout {
                         options.layout = chooser::step(&LAYOUTS, options.layout, delta);
                     } else if row == Row::Scale {
-                        options.actual_size ^= true;
+                        options.actual_size = Some(!options.at_actual_size());
                     } else {
                         options.orientation =
                             chooser::step(&ORIENTATIONS, options.orientation, delta);
@@ -1756,9 +1756,8 @@ impl Viewer {
                             cx,
                         ),
                         Target::Print(mut print) => {
-                            if scale_by_system {
-                                print.actual_size = false;
-                            }
+                            print.actual_size = (!scale_by_system && print.offers_actual_size())
+                                .then_some(print.at_actual_size());
                             self.start_print(print, pages, generation, print_queues, window, cx)
                         }
                         Target::Split => {
@@ -3482,7 +3481,7 @@ mod tests {
                 Target::Print(Print {
                     layout: ViewMode::Facing,
                     orientation: Orientation::Landscape,
-                    actual_size: true,
+                    actual_size: Some(true),
                 })
             ));
             // Composed sheets have no actual size: the row is grey and out of the Tab order.
@@ -3626,21 +3625,50 @@ mod tests {
                 Some(crate::store::Store::open(&dir.join("profile")).unwrap());
         });
 
+        let apply_scale = |view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext| {
+            let scale = cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.controls.started_print_scale = None;
+                    v.choose_row(Row::Apply, 1, window, cx);
+                    let scale = v.controls.started_print_scale;
+                    v.cancel_export(cx);
+                    scale
+                })
+            });
+            cx.run_until_parked();
+            scale
+        };
+
         // 1. Pending probe keeps Scale grey in place; CUPS queues activate it; portal keeps it grey.
         let (tx, _) = open_with_probe(&view, cx);
-        assert_eq!(scale_state(&view, cx), (false, false));
+        assert_eq!(scale_state(&view, cx), (false, None));
         let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
         cx.simulate_click(actual_size, gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(scale_state(&view, cx), (false, false));
+        assert_eq!(scale_state(&view, cx), (false, None));
         tx.send(Ok(vec!["office".into()])).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
         cx.simulate_click(actual_size, gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(scale_state(&view, cx), (true, true));
-        cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+        assert_eq!(scale_state(&view, cx), (true, Some(true)));
+        assert_eq!(apply_scale(&view, cx), Some(Some(true)));
+
+        // Active Fit sends Some(false); composed layout sends None (not asked).
+        let (tx, _) = open_with_probe(&view, cx);
+        tx.send(Ok(vec!["office".into()])).unwrap();
+        cx.run_until_parked();
+        assert_eq!(apply_scale(&view, cx), Some(Some(false)));
+
+        let (tx, _) = open_with_probe(&view, cx);
+        tx.send(Ok(vec!["office".into()])).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let facing = cx.debug_bounds("print-layout-option-1").unwrap().center();
+        cx.simulate_click(facing, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(apply_scale(&view, cx), Some(None));
 
         let (tx, _) = open_with_probe(&view, cx);
         tx.send(Ok(Vec::new())).unwrap();
@@ -3650,8 +3678,26 @@ mod tests {
         let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
         cx.simulate_click(actual_size, gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(scale_state(&view, cx), (false, false));
-        cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+        assert_eq!(scale_state(&view, cx), (false, None));
+        assert_eq!(apply_scale(&view, cx), Some(None));
+
+        // Print Current Page never asks for a scale, so it arrives as None.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.controls.started_print_scale = None;
+                let target = v.document.as_ref().map(|d| d.id);
+                v.dispatch(
+                    Action::Reader(Command::PrintCurrentPage),
+                    crate::shell::commands::Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+                assert_eq!(v.controls.started_print_scale, Some(None));
+                v.cancel_export(cx);
+            });
+        });
+        cx.run_until_parked();
 
         // 2. Cancel stops a pending probe; Apply hands it off and a late probe cannot touch a later dialog.
         let (_tx, cancel_stop) = open_with_probe(&view, cx);
@@ -3661,8 +3707,10 @@ mod tests {
         let (_tx, apply_stop) = open_with_probe(&view, cx);
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
+                v.controls.started_print_scale = None;
                 v.choose_row(Row::Apply, 1, window, cx);
                 assert!(v.controls.dialog.is_none() && !apply_stop.stopped());
+                assert_eq!(v.controls.started_print_scale, Some(None));
                 v.cancel_export(cx);
                 assert!(apply_stop.stopped());
             });
@@ -3674,7 +3722,7 @@ mod tests {
         let (_second_tx, _) = open_with_probe(&view, cx);
         stale_tx.send(Ok(vec!["stale".into()])).unwrap();
         cx.run_until_parked();
-        assert_eq!(scale_state(&view, cx), (false, false));
+        assert_eq!(scale_state(&view, cx), (false, None));
         cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
         drop(handed_off);
 
@@ -3741,7 +3789,7 @@ mod tests {
                 Target::Print(Print {
                     layout: ViewMode::FacingFirstSingle,
                     orientation: Orientation::Auto,
-                    actual_size: false,
+                    actual_size: None,
                 })
             ));
             viewer.dismiss(window, cx);

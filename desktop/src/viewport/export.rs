@@ -1683,6 +1683,10 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(test)]
+        {
+            self.controls.started_print_scale = Some(print.actual_size);
+        }
         self.prepare_print(
             pages,
             generation,

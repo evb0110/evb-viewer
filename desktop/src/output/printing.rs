@@ -26,8 +26,9 @@ pub enum Orientation {
 pub struct Print {
     pub layout: ViewMode,
     pub orientation: Orientation,
-    /// Chosen in the Print dialog. It counts only where `offers_actual_size`.
-    pub actual_size: bool,
+    /// Scale chosen in the Print dialog (`None` when the reader was not asked).
+    /// Counts only where `offers_actual_size`.
+    pub actual_size: Option<bool>,
 }
 
 /// Keep the backing lease until the helper or spooler consumes the file.
@@ -91,7 +92,7 @@ pub(crate) fn remap_warnings(data: &Value, selected_pages: &[u32]) -> Vec<Warnin
 pub struct Prepared {
     pub attempt: Option<u64>,
     layout: bool,
-    actual_size: bool,
+    actual_size: Option<bool>,
     pdf: Pdf,
     title: PathBuf,
     pub sheets: u32,
@@ -105,7 +106,7 @@ impl Prepared {
         Self {
             attempt: None,
             layout: false,
-            actual_size: false,
+            actual_size: None,
             pdf: Pdf::Test(PathBuf::from("test.pdf")),
             title: PathBuf::from("test.pdf"),
             sheets: 1,
@@ -187,7 +188,7 @@ impl Print {
         self.layout == ViewMode::Single && self.orientation == Orientation::Auto
     }
     pub fn at_actual_size(self) -> bool {
-        self.actual_size && self.offers_actual_size()
+        self.actual_size == Some(true) && self.offers_actual_size()
     }
     fn payload(self) -> String {
         let (layout, orientation) = self.names();
@@ -221,7 +222,7 @@ impl Print {
             progress,
         )
         .map(|(prepared, _)| Prepared {
-            actual_size: self.at_actual_size(),
+            actual_size: self.actual_size.filter(|_| self.offers_actual_size()),
             ..prepared
         })
     }
@@ -570,7 +571,7 @@ impl Pdf {
             Prepared {
                 attempt: None,
                 layout: !allow_original,
-                actual_size: false,
+                actual_size: None,
                 pdf,
                 title: source.destination.clone(),
                 sheets,
