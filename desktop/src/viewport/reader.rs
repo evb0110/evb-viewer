@@ -719,12 +719,12 @@ impl Queue {
             self.clean = false;
         }
         // No ordinary demand joins or waits behind an optional base that has not
-        // started. A running base gets the existing cumulative cancellation.
-        for batch in self
-            .active
-            .iter_mut()
-            .filter(|batch| batch.demand.optional_base)
-        {
+        // started. A running base gets the existing cumulative cancellation, but not
+        // for a tile of its own page: both need the same pictures decoded.
+        let page = demand.view_page();
+        for batch in self.active.iter_mut().filter(|batch| {
+            batch.demand.optional_base && (page.is_none() || batch.demand.view_page() != page)
+        }) {
             batch.views.iter_mut().for_each(|view| view.wanted = false);
         }
         self.pending.retain(|batch| {
@@ -3142,6 +3142,19 @@ mod tests {
         );
         assert!(!queue.active[0].wanted());
         assert!(matches!(queue.next().unwrap().work, Work::Text(_)));
+    }
+
+    #[test]
+    fn a_running_whole_page_ends_for_a_tile_of_its_page_and_yields_to_another_page() {
+        let mut queue = Queue::default();
+        let mut base = demand_for(1, false);
+        base.optional_base = true;
+        assert!(queue.try_submit_base(base, interest(1).0));
+        queue.next().unwrap();
+        queue.submit(demand_for(1, false), interest(2).0);
+        assert!(queue.active[0].wanted());
+        queue.submit(demand_for(2, false), interest(3).0);
+        assert!(!queue.active[0].wanted());
     }
 
     #[test]

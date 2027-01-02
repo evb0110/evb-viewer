@@ -1771,6 +1771,10 @@ impl<I> Tiles<I> {
         self.in_flight.iter().any(|slot| slot.base)
     }
 
+    pub fn base_in_flight_for(&self, key: &TileKey) -> bool {
+        (self.in_flight.iter()).any(|slot| slot.base && slot.cells.iter().any(|c| c.key == *key))
+    }
+
     fn base_fits(needed: u64, ledger: &Ledger) -> bool {
         ledger.used().saturating_add(needed) <= ledger.share()
             && ledger.pool().total_used().saturating_add(needed) <= ledger.policy().pool_bytes()
