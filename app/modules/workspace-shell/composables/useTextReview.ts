@@ -3,8 +3,6 @@ import { createPageIdentityDeltaPageMapper, type IPageIdentityDelta } from '@con
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { reviewedPage, createReviewLayout, type IReviewParagraph } from '@app/utils/textReview';
 
-const MAX_DELETED_DRAFT_CHECKPOINTS = 32;
-
 interface IReviewChange {
     index: number;
     text: string;
@@ -115,12 +113,6 @@ export function useTextReview(documentKey: Readonly<Ref<string | null>>) {
             }
             if (checkpoint && dropped.size > 0) {
                 deleted.set(checkpoint, dropped);
-                while (deleted.size > MAX_DELETED_DRAFT_CHECKPOINTS) {
-                    const oldest = deleted.keys().next().value;
-                    if (oldest !== undefined) {
-                        deleted.delete(oldest);
-                    }
-                }
             }
             pageMapVersion.value += 1;
         },
