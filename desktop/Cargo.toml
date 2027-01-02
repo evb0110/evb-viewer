@@ -70,6 +70,8 @@ unicode-properties = { version = "0.1.3", default-features = false, features = [
 unicode-segmentation = "1.14"
 # The private copy of an edited PDF, where the disk can share its blocks (APFS, Btrfs, XFS, ReFS).
 reflink-copy = "0.1.34"
+# Format-preserving TOML parser for inspecting Codex's config.toml before touching an entry.
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # The usage count of released builds (M23); the updater links the same client.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"

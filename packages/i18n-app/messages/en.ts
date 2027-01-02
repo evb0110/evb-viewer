@@ -2530,6 +2530,8 @@ export default {
         agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
         agentMcpEntryKept:
             'External MCP is off, but the entry “{name}” in the Codex settings is not as EVB Viewer made it, so it is still there.',
+        agentMcpEntryPreserved:
+            'EVB Viewer left the Codex entry “{name}” unchanged because it is not a plain EVB Viewer entry or could not be verified. Update it manually using the setup guide.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Codex auto setup',
@@ -2569,12 +2571,13 @@ export default {
         downloadingDescription: 'Downloading {version}: {percent}%',
         readyNotice: 'Version {version} is ready',
         waitsForSave: 'Restarts once your changes are saved.',
+        waitsForNumbering: 'Restarts once you apply or clear the page numbers you entered under “Number Pages”.',
         waitsForWork: 'Restarts when the current work is finished.',
         waitsForDialog: 'Restarts when the open dialog or menu is closed.',
         waitsForDraft: 'Restarts when the Assistant message is sent or cleared.',
         waitsForFullscreen: 'Restarts when you leave full screen.',
         waitsForCombine: 'Restarts when the Combine list is empty.',
-        waitsForPause: 'Restarts after you take a ten-minute break.',
+        waitsForPause: 'Restarts after a short pause.',
         restartNow: 'Restart now',
         readyTitle: 'Update ready to install',
         readyDescription: 'Version {version} has been downloaded. Restart now to install it.',

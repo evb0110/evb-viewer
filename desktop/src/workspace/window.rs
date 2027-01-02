@@ -7521,10 +7521,14 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[cfg_attr(
+        target_arch = "aarch64",
+        ignore = "system windows take the front on the hosted ARM desktop; x64 asks the same code"
+    )]
     fn restart_keeps_the_foreground_window() {
         for behind in ["0", "1"] {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "restart_focus_child"])
+                .args(["--ignored", "restart_focus_child", "--nocapture"])
                 .env("EVB_RESTORE_BACKGROUND", behind)
                 .status()
                 .unwrap();
@@ -7540,6 +7544,7 @@ mod tests {
         use gpui::Empty;
         use gpui::WindowBounds::{Maximized, Windowed};
         use gpui_platform_windows::is_window_in_front;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
         let behind = std::env::var("EVB_RESTORE_BACKGROUND").unwrap() == "1";
         gpui_platform::application().run(move |cx| {
             cx.spawn(async move |cx| {
@@ -7554,8 +7559,15 @@ mod tests {
                         (w.is_visible(), w.is_maximized(), is_window_in_front(w))
                     };
                     let state = restored.update(cx, inspect).unwrap();
-                    assert_eq!(state, (true, matches!(bounds, Maximized(_)), !behind));
-                    assert_eq!(front.update(cx, inspect).unwrap().2, behind);
+                    let mut class = [0; 128];
+                    // SAFETY: the buffer is as long as said. Without a window the name is empty.
+                    let length =
+                        unsafe { GetClassNameW(GetForegroundWindow(), &mut class[0], 128) };
+                    let owner = String::from_utf16_lossy(&class[..length as usize]);
+                    let expected = (true, matches!(bounds, Maximized(_)), !behind);
+                    assert_eq!(state, expected, "in front: {owner}");
+                    let first = front.update(cx, inspect).unwrap().2;
+                    assert_eq!(first, behind, "in front: {owner}");
                 }
                 std::process::exit(42);
             })
