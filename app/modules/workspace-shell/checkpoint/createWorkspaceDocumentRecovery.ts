@@ -1,3 +1,4 @@
+import { useTimeoutFn } from '@vueuse/core';
 import type { IPdfViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
 import {
     CANONICAL_ANNOTATION_RECOVERY_VERSION,
@@ -99,7 +100,18 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
         hold !== null &&
         (hold.failedInstance === undefined || hold.failedInstance === controller.snapshot.value.identity.documentInstanceId);
 
+    const { start: scheduleRetry, stop: cancelRetry } = useTimeoutFn(
+        () => {
+            if (stale && !held()) {
+                running ??= run();
+            }
+        },
+        30_000,
+        { immediate: false },
+    );
+
     async function run() {
+        cancelRetry();
         // Changes made in the same task share one write.
         await Promise.resolve();
         while (stale && !held()) {
@@ -116,6 +128,7 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
                     options.reportFailure(error);
                 }
                 failure = error;
+                scheduleRetry();
                 break;
             }
         }
