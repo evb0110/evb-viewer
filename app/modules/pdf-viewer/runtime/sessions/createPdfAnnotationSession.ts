@@ -77,7 +77,7 @@ import type {
     ICreateTextMarkupFromTextOptions,
     ICreateTextMarkupFromTextResult,
 } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerExpose.types';
-import type { IPdfPlacedImageFinalizePayload } from '@app/types/pdfImagePlacement';
+import type { IPdfImagePlacementDraft, IPdfPlacedImageFinalizePayload } from '@app/types/pdfImagePlacement';
 import { unrotateAnnotationPlacementRect } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 import { preparePdfAnnotationRaster } from '@app/modules/pdf-viewer/runtime/annotations/preparePdfAnnotationRaster';
 import { createAnnotationSelectionInteractionController } from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionInteractionController';
@@ -103,6 +103,8 @@ export interface ICreatePdfAnnotationSessionOptions {
     authorName: ComputedRef<string | null | undefined>;
     penTabletMode?: ComputedRef<boolean>;
     penPressure?: ComputedRef<TPenPressureResponse>;
+    pendingImagePlacement?: Readonly<Ref<IPdfImagePlacementDraft | null>>;
+    commitPendingImagePlacement?: () => Promise<boolean>;
     clearPendingImagePlacement: () => void;
     emitAnnotationModified: (payload?: IAnnotationModifiedPayload) => void;
     emitAnnotationState: Parameters<typeof usePdfAppAnnotationHistory>[0]['emitAnnotationState'];
@@ -149,7 +151,16 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         originalPath: options.originalPath,
         emitAnnotationState: (state) => options.emitAnnotationState(state),
         emitAnnotationModified: () => options.emitAnnotationModified(),
-        commitPendingDraftsForSave: () => annotationEditorSurface.commitPendingTextBoxDraftsForSave(),
+        hasPendingDrafts: () => Boolean(options.pendingImagePlacement?.value),
+        commitPendingDraftsForSave: () => {
+            const textCommit = annotationEditorSurface.commitPendingTextBoxDraftsForSave();
+            if (!options.commitPendingImagePlacement || !options.pendingImagePlacement?.value) {
+                return textCommit;
+            }
+            return Promise.resolve(textCommit)
+                .then(() => options.commitPendingImagePlacement?.())
+                .then(() => undefined);
+        },
         getPendingTextCompletion: () => annotationEditorSurface.getPendingTextCompletion(),
         isEditing: (annotationId) => annotationEditorSurface.editingId.value === annotationId,
         getTextBoxDraftRect: (annotationId) =>
@@ -926,7 +937,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
             const application = annotationApplication.value;
             const fence = documentSession.captureFence();
             const documentIdentity = annotationDocumentIdentity.value;
-            if (options.isAnySaving.value || payload.signal?.aborted) {
+            if ((options.isAnySaving.value && payload.allowDuringSave !== true) || payload.signal?.aborted) {
                 return false;
             }
             const pageNumber = requirePageNumber(payload.pageNumber, documentSession.numPages.value);
@@ -946,7 +957,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
                 await annotationEditorSurface.commitPendingTextBoxDraftsForSave();
                 if (
                     payload.signal?.aborted ||
-                    options.isAnySaving.value ||
+                    (options.isAnySaving.value && payload.allowDuringSave !== true) ||
                     annotationApplication.value !== application ||
                     annotationDocumentIdentity.value !== documentIdentity ||
                     !documentSession.isCurrent(fence) ||

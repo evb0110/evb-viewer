@@ -30,6 +30,8 @@ export interface IPdfImagePlacementRectUpdate {
 }
 
 export interface IPdfPlacedImageFinalizePayload {
+    /** Allows Save's pre-commit hook to finalize a pending placement while `isAnySaving` is true. */
+    allowDuringSave?: boolean;
     /** Display rotation that owns the submitted coordinates. */
     viewRotation: number;
     /** Cancels work when the placement or document session is replaced. */

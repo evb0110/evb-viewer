@@ -116,6 +116,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         startImagePlacement,
         updatePendingImagePlacementRect,
         requestPendingImagePlacementFinalize,
+        finalizePendingImagePlacement,
         clearPendingImagePlacement,
     } = usePdfImagePlacement({
         viewerContainer,
@@ -250,6 +251,8 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         authorName,
         penTabletMode,
         penPressure,
+        pendingImagePlacement,
+        commitPendingImagePlacement: () => finalizePendingImagePlacement({ allowDuringSave: true }),
         clearPendingImagePlacement,
         emitAnnotationModified: (payload) => emit('annotation-modified', payload),
         emitAnnotationState: (state) => emit('annotation-state', state),

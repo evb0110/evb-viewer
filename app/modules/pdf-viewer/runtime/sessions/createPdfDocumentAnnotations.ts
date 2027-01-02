@@ -96,7 +96,9 @@ export interface IPdfDocumentAnnotationsView {
     originalPath: Readonly<Ref<string | null>>;
     emitAnnotationState: (state: IAnnotationEditorState) => void;
     emitAnnotationModified: () => void;
-    /** Commits text-box drafts open in this view's editor. */
+    /** Reports drafts held outside the canonical store, such as an unplaced picture. */
+    hasPendingDrafts?: () => boolean;
+    /** Commits drafts open in this view's editor before a save or hand-off. */
     commitPendingDraftsForSave: () => void | Promise<void>;
     getPendingTextCompletion?: () => undefined | Promise<unknown>;
     isEditing: (annotationId: string) => boolean;
@@ -123,7 +125,7 @@ export interface ICreatePdfDocumentAnnotationsOptions {
 export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotationsOptions) => {
     const { t } = useTypedI18n();
     const { presentNoticeToast } = useFailureToast();
-    const views = new Set<IPdfDocumentAnnotationsView>();
+    const views = shallowReactive(new Set<IPdfDocumentAnnotationsView>());
     const history = usePdfAppAnnotationHistory({
         emitAnnotationState: (state) => {
             views.forEach((view) => view.emitAnnotationState(state));
@@ -557,9 +559,13 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
         return application.value.store.dirtyEntities().length;
     }
 
+    function hasPendingViewDrafts() {
+        return [...views].some((view) => view.hasPendingDrafts?.() === true);
+    }
+
     function hasCanonicalChanges() {
         void entities.value;
-        return application.value.store.hasChangesSinceSavedBaseline() || textBoxDrafts.size > 0;
+        return application.value.store.hasChangesSinceSavedBaseline() || textBoxDrafts.size > 0 || hasPendingViewDrafts();
     }
 
     function hasCanonicalShapeChanges() {
@@ -612,6 +618,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
         parseFailed,
         deletedAnnotationIds,
         dirtyEntityCount,
+        hasPendingViewDrafts,
         hasCanonicalChanges,
         hasCanonicalShapeChanges,
         hasManagedShapes,
@@ -657,6 +664,9 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
             await Promise.all([...views].map((view) => Promise.resolve(view.commitPendingDraftsForSave())));
             if (textBoxDrafts.size) {
                 throw new Error('Missing required text draft editor');
+            }
+            if (hasPendingViewDrafts()) {
+                throw new Error('Pending image placement could not be finalized');
             }
             const task = options.joinRead ? writerParseTask : null;
             if (task && !(await task.promise) && writerParseTask !== task) {

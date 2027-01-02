@@ -117,6 +117,7 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
     let latestImagePlacementRequestId = 0;
     let imagePlacementAbortController: AbortController | null = null;
     let imageFinalizationAbortController: AbortController | null = null;
+    let pendingFinalization: Promise<boolean> | null = null;
 
     function reprojectPendingPlacement(nextRotation: number) {
         const placement = pendingImagePlacement.value;
@@ -166,6 +167,7 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
         }
         imageFinalizationAbortController?.abort();
         imageFinalizationAbortController = null;
+        pendingFinalization = null;
         revokePendingImagePlacementPreview();
         pendingImagePlacement.value = null;
         isPendingImagePlacementFinalizing.value = false;
@@ -312,10 +314,13 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
         });
     }
 
-    function requestPendingImagePlacementFinalize() {
+    function startPendingImagePlacementFinalize(finalizeOptions?: { allowDuringSave?: boolean }): boolean | Promise<boolean> {
         const placement = pendingImagePlacement.value;
-        if (!placement || isPendingImagePlacementFinalizing.value) {
-            return;
+        if (!placement) {
+            return true;
+        }
+        if (isPendingImagePlacementFinalizing.value) {
+            return pendingFinalization ?? Promise.resolve(false);
         }
 
         const targetPixels = getPendingImagePlacementTargetPixels(placement);
@@ -326,6 +331,7 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
         let result: boolean | Promise<boolean> | undefined;
         try {
             result = finalizePlacement({
+                ...(finalizeOptions?.allowDuringSave ? { allowDuringSave: true } : {}),
                 viewRotation: placement.viewRotation,
                 signal: finalizationAbortController.signal,
                 ...(placement.appAnnotationId ? { appAnnotationId: placement.appAnnotationId } : {}),
@@ -352,30 +358,54 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
             throw error;
         }
         if (result instanceof Promise) {
-            void result
-                .then((success) => {
-                    if (latestImagePlacementRequestId !== placementRequestId) {
-                        return;
+            const promise = result
+                .then(
+                    (success) => {
+                        if (latestImagePlacementRequestId !== placementRequestId) {
+                            return false;
+                        }
+                        if (success) {
+                            clearPendingImagePlacement();
+                        } else {
+                            restorePendingImagePlacement();
+                        }
+                        return success;
+                    },
+                    () => {
+                        if (latestImagePlacementRequestId === placementRequestId) {
+                            restorePendingImagePlacement();
+                        }
+                        return false;
+                    },
+                )
+                .finally(() => {
+                    if (pendingFinalization === promise) {
+                        pendingFinalization = null;
                     }
-                    if (success) {
-                        clearPendingImagePlacement();
-                    } else {
-                        restorePendingImagePlacement();
-                    }
-                })
-                .catch(() => {
-                    if (latestImagePlacementRequestId !== placementRequestId) {
-                        return;
-                    }
-                    restorePendingImagePlacement();
                 });
-            return;
+            pendingFinalization = promise;
+            return promise;
         }
         if (result === false) {
             restorePendingImagePlacement();
-            return;
+            return false;
         }
         clearPendingImagePlacement();
+        return true;
+    }
+
+    function requestPendingImagePlacementFinalize() {
+        void startPendingImagePlacementFinalize();
+    }
+
+    async function finalizePendingImagePlacement(finalizeOptions?: { allowDuringSave?: boolean }) {
+        if (pendingFinalization) {
+            const settled = await pendingFinalization;
+            if (settled || !pendingImagePlacement.value || !finalizeOptions?.allowDuringSave) {
+                return settled || !pendingImagePlacement.value;
+            }
+        }
+        return await startPendingImagePlacementFinalize(finalizeOptions);
     }
 
     onScopeDispose(() => {
@@ -388,6 +418,7 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
         startImagePlacement,
         updatePendingImagePlacementRect,
         requestPendingImagePlacementFinalize,
+        finalizePendingImagePlacement,
         clearPendingImagePlacement,
     };
 };

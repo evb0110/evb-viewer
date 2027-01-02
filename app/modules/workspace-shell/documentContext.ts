@@ -686,6 +686,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                     .dirtyEntities()
                     .map((entity) => [entity.identity.id, entity.revision, entity.deleted]),
                 textBoxDrafts: [...pdfDocumentAnnotations.textBoxDrafts],
+                pendingViewDrafts: pdfDocumentAnnotations.hasPendingViewDrafts(),
                 noteDrafts: annotations.getAnnotationNoteDraftsChangeSignature(),
                 metadata: metadata.captureRecovery(),
             }),
