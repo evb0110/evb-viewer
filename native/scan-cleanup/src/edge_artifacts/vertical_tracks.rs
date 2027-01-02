@@ -1722,7 +1722,6 @@ fn bar_off_sheet(
 /// steps. A printed line or a letter cannot change the bar, and a shadow
 /// widens gradually.
 fn rows_beyond_leaf(
-    search: &TrackSearch<'_>,
     scale: &Scale,
     bar: &[RowRun],
     (sheet_top, sheet_bottom): (usize, usize),
@@ -1855,7 +1854,7 @@ fn qualify(
     let sheet = sheet_vertical_bounds(search.raw);
     // A printed box, rule or plate never runs off the sheet past a leaf.
     let bar = bar_off_sheet(search, scale, &track, sheet);
-    let beyond_leaf = rows_beyond_leaf(search, scale, &bar, sheet);
+    let beyond_leaf = rows_beyond_leaf(scale, &bar, sheet);
     let is_bar = !beyond_leaf.is_empty();
     if !is_bar
         && (has_endpoint_branch(search, scale, &track)
