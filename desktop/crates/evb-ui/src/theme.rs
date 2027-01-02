@@ -1,15 +1,16 @@
 //! Semantic Folio tokens from app/assets/css/main.css. These apply to the
 //! workspace and its controls, never to the document or annotation colors.
 use crate::state::{StateColors, focus_ring};
-use gpui::{Hsla, StatefulInteractiveElement, Styled, rgba};
+use gpui::{Hsla, Role, StatefulInteractiveElement, Styled, prelude::FluentBuilder, rgba};
 
 /// A button or tab with GPUI's standard Enter/Space activation. The ring
 /// leaves the control's size, its neighbours' hit targets and the look of its
 /// state (`ui::state`) unchanged.
 pub trait KeyboardControl: StatefulInteractiveElement {
     /// Leave the sample colour and its selected border visible.
-    fn keyboard_swatch(self, focus: &gpui::FocusHandle, theme: Theme) -> Self {
-        self.track_focus(focus)
+    fn keyboard_swatch(self, role: Role, focus: &gpui::FocusHandle, theme: Theme) -> Self {
+        self.role(role)
+            .track_focus(focus)
             .focus_visible(move |style| style.shadow(crate::swatch::focus_ring(theme)))
     }
 
@@ -26,18 +27,33 @@ pub trait KeyboardControl: StatefulInteractiveElement {
         })
     }
 
-    fn keyboard_control(self, theme: Theme) -> Self {
-        self.focusable()
-            .tab_stop(true)
-            .focus_visible(move |style| style.shadow(focus_ring(theme, 1., None)))
+    /// The ring and the Tab stop ask for the role: without one a screen reader gets nothing of
+    /// the control, and GPUI does not say so.
+    fn keyboard_control(self, role: Role, theme: Theme) -> Self {
+        self.keyboard_control_when(role, true, theme)
+    }
+
+    /// A control that can turn grey: it keeps its role and leaves the Tab order.
+    fn keyboard_control_when(self, role: Role, live: bool, theme: Theme) -> Self {
+        self.keyboard_control_fill(role, live, theme, None)
     }
 
     /// Keyboard focus ring paired with a soft background fill for quiet editable
     /// numbers (page, zoom) so keyboard users see that the value can be typed into.
-    fn keyboard_control_fill(self, theme: Theme, fill: Hsla) -> Self {
-        self.focusable()
-            .tab_stop(true)
-            .focus_visible(move |style| style.bg(fill).shadow(focus_ring(theme, 1., None)))
+    fn keyboard_control_fill(
+        self,
+        role: Role,
+        live: bool,
+        theme: Theme,
+        fill: Option<Hsla>,
+    ) -> Self {
+        self.role(role).when(live, |el| {
+            el.focusable().tab_stop(true).focus_visible(move |style| {
+                style
+                    .when_some(fill, |style, fill| style.bg(fill))
+                    .shadow(focus_ring(theme, 1., None))
+            })
+        })
     }
 }
 

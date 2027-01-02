@@ -1838,7 +1838,6 @@ impl Viewer {
                                         div()
                                             .id(("thumb-retry", page))
                                             .debug_selector(move || format!("thumb-retry-{page}"))
-                                            .role(Role::Button)
                                             .aria_label(retry_word.clone())
                                             .absolute()
                                             .bottom(px(retry_bottom))
@@ -1851,7 +1850,7 @@ impl Viewer {
                                             .border_color(theme.error)
                                             .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                             .text_color(theme.error)
-                                            .keyboard_control(theme)
+                                            .keyboard_control(Role::Button, theme)
                                             .keeps_press_keys()
                                             .cursor_default()
                                             .on_mouse_down(

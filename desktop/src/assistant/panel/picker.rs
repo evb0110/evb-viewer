@@ -791,11 +791,10 @@ pub(super) fn render_picker_control(
     let mut trigger = div()
         .id("assistant-model-picker-trigger")
         .debug_selector(|| "assistant-model-picker-trigger".to_owned())
-        .role(A11y::Button)
         .aria_label(SharedString::from(trigger_detail.clone()))
         .aria_expanded(is_open)
         .when_some(trigger_focus, |el, fh| el.track_focus(&fh))
-        .keyboard_control(theme)
+        .keyboard_control(A11y::Button, theme)
         .flex()
         .items_center()
         .min_w_0()
@@ -994,10 +993,9 @@ fn render_picker_content(
                     .child(
                         div()
                             .id("assistant-rail-favorites")
-                            .role(A11y::Button)
                             .aria_label(SharedString::from(text(cx, "assistant.favorites")))
                             .when_some(fav_focus, |el, fh| el.track_focus(&fh))
-                            .keyboard_control(theme)
+                            .keyboard_control(A11y::Button, theme)
                             .size(px(36.0))
                             .flex()
                             .items_center()
@@ -1050,10 +1048,9 @@ fn render_picker_content(
                     .child(
                         div()
                             .id(("assistant-rail-provider", idx))
-                            .role(A11y::Button)
                             .aria_label(SharedString::from(tooltip.clone()))
                             .when_some(focus, |el, fh| el.track_focus(&fh))
-                            .keyboard_control(theme)
+                            .keyboard_control(A11y::Button, theme)
                             .control_states(theme.raised, is_selected)
                             .on_click(move |_: &ClickEvent, window, cx| {
                                 select_tab(&click_owner, click_id.clone(), window, cx);
@@ -1395,9 +1392,8 @@ fn render_picker_content(
                                     .debug_selector(move || {
                                         format!("assistant-picker-star-{index}")
                                     })
-                                    .role(A11y::Button)
                                     .aria_label(SharedString::from(fav_label.clone()))
-                                    .keyboard_control(theme)
+                                    .keyboard_control(A11y::Button, theme)
                                     .p(px(tokens::SPACE_3XS))
                                     .rounded(px(tokens::RADIUS_XS))
                                     .when(!show_star, |el| el.opacity(0.0))
@@ -1723,7 +1719,6 @@ fn render_picker_content(
             rows_div = rows_div.child(
                 div()
                     .id(("assistant-picker-effort", idx))
-                    .role(A11y::RadioButton)
                     .aria_label(SharedString::from(name.clone()))
                     .aria_toggled(if is_selected {
                         Toggled::True
@@ -1731,7 +1726,7 @@ fn render_picker_content(
                         Toggled::False
                     })
                     .when_some(fh, |el, h| el.track_focus(&h))
-                    .keyboard_control(theme)
+                    .keyboard_control(A11y::RadioButton, theme)
                     .flex_none()
                     .min_h(ui::font_px(cx, tokens::ASSISTANT_PICKER_ROW_HEIGHT))
                     .px(px(tokens::SPACE_3XL))

@@ -3419,7 +3419,6 @@ impl Viewer {
             controls = controls.child(
                 div()
                     .id(id)
-                    .role(Role::Button)
                     .aria_label(label.clone())
                     .aria_toggled(if on {
                         accesskit::Toggled::True
@@ -3440,7 +3439,7 @@ impl Viewer {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .control_states(theme.bar, on)
-                    .keyboard_control(theme)
+                    .keyboard_control(Role::Button, theme)
                     .child(glyph)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         viewer.toggle_option(index, cx);

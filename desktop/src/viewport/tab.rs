@@ -3096,7 +3096,7 @@ impl Viewer {
                     div()
                         .id("sidebar-number-pages-toggle")
                         .debug_selector(|| "sidebar-number-pages-toggle".into())
-                        .role(Role::Button)
+                        .keyboard_control_when(Role::Button, editable, theme)
                         .aria_label(strings.text("pageNumbering.numberPages").to_owned())
                         .aria_expanded(open)
                         .flex()
@@ -3110,11 +3110,11 @@ impl Viewer {
                         .when_else(
                             editable,
                             |d| {
-                                d.keyboard_control(theme)
-                                    .control_states(theme.bar, false)
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                d.control_states(theme.bar, false).on_click(cx.listener(
+                                    |viewer, _: &ClickEvent, _, cx| {
                                         viewer.toggle_sidebar_numbering(cx);
-                                    }))
+                                    },
+                                ))
                             },
                             |d| {
                                 d.opacity(tokens::OPACITY_DISABLED).a11y_synthetic_children(
@@ -3190,11 +3190,10 @@ impl Viewer {
                                         row.child(
                                             div()
                                                 .id("sidebar-opening-page-reset")
-                                                .role(Role::Button)
                                                 .aria_label(
                                                     strings.text("textReview.reset").to_owned(),
                                                 )
-                                                .keyboard_control(theme)
+                                                .keyboard_control(Role::Button, theme)
                                                 .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                                 .text_color(theme.primary)
                                                 .child(strings.text("textReview.reset").to_owned())

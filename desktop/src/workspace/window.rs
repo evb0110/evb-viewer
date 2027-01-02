@@ -6061,9 +6061,8 @@ impl WorkspaceWindow {
                 .id(group.clone())
                 .group(group.clone())
                 .debug_selector(|| format!("tab-{tab}"))
-                .role(Role::Tab)
                 .when_some(tab_focus.as_ref(), |el, handle| el.track_focus(handle))
-                .keyboard_control(theme)
+                .keyboard_control(Role::Tab, theme)
                 .aria_label(if unsaved {
                     format!("{label}, {}", strings.text("tabs.unsavedChanges"))
                 } else {
