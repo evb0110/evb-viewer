@@ -415,9 +415,28 @@ fn settled_chrome_controls_fit() {
                 let case = format!("{locale} at {width}px / {scale}× / page {page}");
                 assert!(buttons.iter().any(|(id, _)| *id == "page-navigation"));
                 if english && scale == 1.0 && !stress && width >= 1440 {
+                    let ordered = [
+                        "drag-mode",
+                        "text-select",
+                        "quick-note",
+                        "toolbar-pages",
+                        "toolbar-annotate",
+                        "toolbar-scan-ocr",
+                    ]
+                    .map(|wanted| {
+                        buttons
+                            .iter()
+                            .find(|(id, _)| *id == wanted)
+                            .unwrap_or_else(|| panic!("{case}: missing {wanted}"))
+                            .1
+                    });
                     assert!(
-                        buttons.iter().any(|(id, _)| *id == "toolbar-pages"),
-                        "{case}: keep Pages before adding the pen to Annotate"
+                        ordered
+                            .windows(2)
+                            .all(|pair| pair[0].right() <= pair[1].left())
+                            && ordered[2].left() - ordered[1].right()
+                                > ordered[1].left() - ordered[0].right(),
+                        "{case}: QuickNote sits apart before Pages, Annotate, Scan & OCR"
                     );
                 }
                 check_bar(
