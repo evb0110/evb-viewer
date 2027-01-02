@@ -678,12 +678,9 @@ impl Viewer {
                 "page {} render failed ({reason}): {detail}",
                 self.page
             ));
-            let memory_limited = reason == "memory-refused";
-            if self.restore_zoom_hold(memory_limited, None) {
-                if !memory_limited {
-                    self.editor
-                        .feedback_key("errors.file.renderFailedDescription");
-                }
+            if self.restore_zoom_hold(false, None) {
+                self.editor
+                    .feedback_key("errors.file.renderFailedDescription");
                 return true;
             }
             self.clear_page_turn_hold();
