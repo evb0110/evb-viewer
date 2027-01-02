@@ -1693,10 +1693,12 @@ impl<I> Tiles<I> {
         self.area_around(key, visible)
     }
 
-    /// The same for a row that is read ahead: what is still to be read of its page.
+    /// The same for a row of a page that is not on screen yet: what is still to be read
+    /// of that page. It is needed all at once, when the page is turned. The rows of a
+    /// page on screen are needed one after another, each as early as it can be.
     pub fn coming_area(&self, key: &TileKey) -> Option<[i32; 4]> {
         let visible = &self.plan[..self.viewport_plan_len];
-        (!visible.contains(key))
+        (!visible.iter().any(|other| other.same_raster(key)))
             .then(|| self.area_around(key, &self.ahead))
             .flatten()
     }
@@ -4085,10 +4087,11 @@ mod tests {
         let visible = [512, 0, 1024].map(|x| key(1, 1, 1.0, x));
         let ahead = [0, 512].map(|x| key(1, 2, 1.0, x));
         tiles.plan_ahead(visible.to_vec(), ahead.to_vec(), &mut ledger);
-        let mut areas = Vec::new();
+        let (mut areas, mut coming) = (Vec::new(), Vec::new());
         for seq in 0..5 {
             let key = tiles.next_request(seq, &ledger).unwrap();
             areas.push(tiles.unfinished_area(&key));
+            coming.push(tiles.coming_area(&key));
             tiles.delivered(seq, true, &mut ledger);
             tiles.uploaded(&key, 0, &mut ledger);
         }
@@ -4103,6 +4106,8 @@ mod tests {
                 None,
             ]
         );
+        // The first row of a page to come names the rest of it.
+        assert_eq!(coming, [None, None, None, Some([0, 0, 1024, 512]), None]);
     }
 
     /// M07's P02 page-entry blank: the next page's tiles are decoded after
