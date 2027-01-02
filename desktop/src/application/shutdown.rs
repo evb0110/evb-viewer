@@ -658,7 +658,7 @@ fn preserve_on_exit(
 
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
 /// the reader did there since the first preservation is written too, before the traces of the end.
-/// Only the reader's own quit can stand in for a usable page (`update::confirm_by_quit`). `reason`
+/// Only the reader's own quit can stand in for a usable start (`update::confirm_by_quit`). `reason`
 /// is asked right then, because the system can end the session while the last write is awaited. The
 /// order matters if the time runs out on the way:
 ///

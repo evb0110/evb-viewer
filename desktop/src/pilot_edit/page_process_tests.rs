@@ -392,7 +392,9 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
     assert!(animated.windows(4).any(|chunk| chunk == b"fdAT"));
 
     let pages = boxes(&doc);
-    let prepared = super::prepare_image(&animated).unwrap();
+    let path = doc.source.with_extension("apng");
+    fs::write(&path, animated).unwrap();
+    let prepared = super::read_image(&path).unwrap();
     let draft = PilotEdit::image_draft_from_prepared(0, pages[0], prepared, None);
     doc.edits.accept_image(draft).unwrap();
     let saved = doc.edits.save(None, &doc.revision, &pages);
@@ -1030,7 +1032,7 @@ fn cancel_ends_every_job_of_an_insertion() {
         stopped.iter().filter(|stopped| **stopped == job).count()
     };
     assert!(jobs("saveMutations") > 0, "the edits: {stopped:?}");
-    assert_eq!(jobs("readPageSizes"), 3, "{stopped:?}");
+    assert_eq!(jobs("readPageSizes"), 2, "{stopped:?}");
     assert_eq!(jobs("insertPages"), 1, "{stopped:?}");
     assert_eq!(jobs("parseAnnotationsToSink"), 1, "{stopped:?}");
     assert_eq!(jobs("readCatalog"), 1, "{stopped:?}");

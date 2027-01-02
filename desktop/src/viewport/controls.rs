@@ -602,28 +602,60 @@ pub(crate) enum RestartState {
     Ready,
     Reopening,
     Busy,
+    Optimize,
     Combine,
     Assistant,
 }
 
 type RunningJob = (Job, Option<(u32, u32)>);
 
+pub(crate) enum ViewSlot {
+    /// Running export, print, or Optimize work; Close can ask to stop `Some`.
+    Running(Option<RunningJob>),
+    /// Combine is probing or running; Close can ask to stop `Some`.
+    Combine(Option<RunningJob>),
+    /// A finished Optimize copy waits here to be saved or discarded.
+    OptimizeReady,
+}
+
+impl ViewSlot {
+    pub(crate) fn is_running(&self) -> bool {
+        matches!(self, Self::Running(_) | Self::Combine(_))
+    }
+
+    fn running(self) -> Option<RunningJob> {
+        match self {
+            Self::Running(job) | Self::Combine(job) => job,
+            Self::OptimizeReady => None,
+        }
+    }
+}
+
 impl Viewer {
     pub(crate) fn restart_state(&self, cx: &App) -> RestartState {
         if crate::assistant::panel::has_unsent(&self.tab.id, self, cx) {
             return RestartState::Assistant;
         }
-        if self.combine_busy() || self.has_combine_list() {
+        let (mut slot_busy, mut slot_combine, mut unsaved_optimize) = (false, false, false);
+        for (_, slot) in self.view_jobs() {
+            match slot {
+                ViewSlot::Running(_) => slot_busy = true,
+                ViewSlot::Combine(_) => slot_combine = true,
+                ViewSlot::OptimizeReady => unsaved_optimize = true,
+            }
+        }
+        if slot_combine || self.has_combine_list() {
             return RestartState::Combine;
+        }
+        if unsaved_optimize {
+            return RestartState::Optimize;
         }
         let busy = (!self.reopening() && matches!(self.status, Status::Opening))
             || self.controls.picker
             || self.controls.closing.is_some()
             || self.editor.busy()
             || self.is_changing()
-            || self.exporting()
-            || self.converting()
-            || self.optimize_job().is_some()
+            || slot_busy
             || self.capture.works()
             || self.review_applying(cx)
             || (self.controls.dialog.is_some() && !self.waiting_for_password())
@@ -1353,21 +1385,22 @@ impl Viewer {
         document
             .into_iter()
             .flatten()
-            .chain(self.view_jobs().filter_map(|(_, job)| job))
+            .chain(self.view_jobs().filter_map(|(_, slot)| slot.running()))
             .collect()
     }
 
-    /// Every occupied slot prevents transfer. Only jobs Close can stop carry a question.
-    pub(crate) fn view_jobs(&self) -> impl Iterator<Item = (&'static str, Option<RunningJob>)> {
-        let slot = |key, job: Option<Job>| (key, job.map(|job| (job, None)));
-        let optimize = self
-            .optimize_job()
-            .map(|job| slot("optimizePdf.title", Some(job)));
-        let combine = self
-            .combine_busy()
-            .then(|| slot("combinePdf.title", self.combine_job()));
+    /// Every occupied slot prevents transfer, tab sleep and update restart. Only running jobs
+    /// Close can stop carry a `Running(Some(..))` question.
+    pub(crate) fn view_jobs(&self) -> impl Iterator<Item = (&'static str, ViewSlot)> {
+        let optimize = self.optimize_slot().map(|slot| ("optimizePdf.title", slot));
+        let combine = self.combine_busy().then(|| {
+            (
+                "combinePdf.title",
+                ViewSlot::Combine(self.combine_job().map(|job| (job, None))),
+            )
+        });
         self.export_label()
-            .map(|label| (label, self.export_job()))
+            .map(|label| (label, ViewSlot::Running(self.export_job())))
             .into_iter()
             .chain(optimize)
             .chain(combine)
@@ -2363,16 +2396,7 @@ impl Viewer {
     }
 
     pub(super) fn page_indicator(&self, page: usize) -> (String, String) {
-        let ordinal = page.to_string();
-        if let Some(label) = self
-            .document
-            .as_ref()
-            .and_then(|doc| doc.labels.label(page))
-            && label != ordinal
-        {
-            return (label, format!(" ({ordinal})"));
-        }
-        (ordinal, String::new())
+        self.page_labels().printed_parts(page)
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {

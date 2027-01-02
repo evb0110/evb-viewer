@@ -2634,6 +2634,7 @@ export default {
         waitsForDraft: 'Neustart, sobald die Nachricht an den Assistant gesendet oder gelöscht ist.',
         waitsForFullscreen: 'Neustart, sobald Sie den Vollbildmodus verlassen.',
         waitsForCombine: 'Neustart, sobald die Liste zum Zusammenführen leer ist.',
+        waitsForOptimize: 'Neustart, sobald die optimierte Kopie gespeichert oder verworfen ist.',
         waitsForPause: 'Neustart nach einer kurzen Pause.',
         restartNow: 'Jetzt neu starten',
         readyTitle: 'Update bereit zur Installation',

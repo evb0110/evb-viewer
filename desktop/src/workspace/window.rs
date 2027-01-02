@@ -437,6 +437,7 @@ fn open_window(
     }
     let make = move |window: &mut Window, cx: &mut App| {
         session::window_opens(cx);
+        cx.defer(crate::application::update::window_made);
         cx.new(|cx| WorkspaceWindow {
             frame,
             ..build(initial, window, cx)
@@ -1957,7 +1958,7 @@ impl WorkspaceWindow {
 
     fn reveal_in_folder(&self, tab: &str, cx: &mut App) {
         if let Some(path) = self.tabs.get(tab).and_then(|v| v.read(cx).file(cx)) {
-            let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+            crate::shell::reveal::reveal_in_folder(&path, cx);
         }
     }
 
@@ -2699,7 +2700,7 @@ impl WorkspaceWindow {
             let toasts = self.toasts.downgrade();
             item = item
                 .action(ui::ToastAction::new("show-unproved", show, move |_, cx| {
-                    let _ = crate::shell::reveal::reveal_in_folder(&shown, cx);
+                    crate::shell::reveal::reveal_in_folder(&shown, cx);
                 }))
                 .action(ui::ToastAction::new(
                     "settle-unproved",
@@ -2794,12 +2795,23 @@ impl WorkspaceWindow {
                     "show-old",
                     strings.text("nextImport.showOldFolder").to_owned(),
                     move |window, cx| {
-                        if left
-                            .iter()
-                            .all(|folder| shell::reveal::reveal_in_folder(folder, cx).is_ok())
-                        {
-                            let _ = host.update(cx, |host, cx| host.dismiss(id, window, cx));
-                        }
+                        let left = left.clone();
+                        let host = host.clone();
+                        let handle = window.window_handle();
+                        cx.spawn(async move |cx| {
+                            for folder in &left {
+                                if shell::reveal::reveal_in_folder_async(folder, cx)
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            let _ = cx.update_window(handle, |_, window, cx| {
+                                let _ = host.update(cx, |host, cx| host.dismiss(id, window, cx));
+                            });
+                        })
+                        .detach();
                     },
                 ))
             }
@@ -2866,16 +2878,14 @@ impl WorkspaceWindow {
                             "open-next-folder",
                             strings.text("nextImport.openFolder").to_owned(),
                             move |_, cx| {
-                                if folder.is_dir() {
-                                    let _ = shell::reveal::open_saved_file(&folder, cx);
-                                }
+                                shell::reveal::open_existing_folder(&folder, cx);
                             },
                         )),
                     Some(NextApp::Hidden(path)) => item.action(ui::ToastAction::new(
                         "show-hidden-next",
                         strings.text("nextImport.showInFinder").to_owned(),
                         move |_, cx| {
-                            let _ = shell::reveal::reveal_in_folder(&path, cx);
+                            shell::reveal::reveal_in_folder(&path, cx);
                         },
                     )),
                     Some(NextApp::Installed(_app)) => {
@@ -2884,7 +2894,7 @@ impl WorkspaceWindow {
                             "show-next",
                             strings.text("nextImport.showInFinder").to_owned(),
                             move |_, cx| {
-                                let _ = shell::reveal::reveal_in_folder(&_app, cx);
+                                shell::reveal::reveal_in_folder(&_app, cx);
                             },
                         ));
                         #[cfg(windows)]
@@ -7269,16 +7279,6 @@ impl Render for WorkspaceWindow {
         let root = div()
             .id("workspace")
             .relative()
-            .when(crate::application::update::start_is_open(cx), |root| {
-                root.child(
-                    canvas(
-                        |_, _, _| (),
-                        |_, (), _, cx| crate::application::update::window_painted(cx),
-                    )
-                    .absolute()
-                    .size_0(),
-                )
-            })
             .key_context("Workspace")
             .capture_key_up(
                 cx.listener(|workspace, event, _, cx| workspace.chrome.scan_key_up(event, cx)),

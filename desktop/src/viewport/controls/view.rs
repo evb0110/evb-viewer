@@ -19,7 +19,7 @@ use crate::workspace::{close::JobKind, recent::Entry, session};
 use evb_ui::Look;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
-    Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
+    Role, SharedString, Window, anchored, deferred, div, point, prelude::*, px, svg,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -365,8 +365,6 @@ pub(super) struct ToolbarLayout {
 pub(super) enum TaskTriggers {
     /// Text-labelled Annotate / Scan & OCR dropdowns on wide windows (`>= 28.5 em`).
     Labels,
-    /// The decorative pen fits beside all three labels.
-    LabelsWithPen,
     /// Compact icon + caret triggers on half-screen windows (`13.5..28.5 em`).
     Icons,
 }
@@ -1081,7 +1079,7 @@ impl Viewer {
                 (ToolbarLayout::PAGE_EDGES, 2. * (arrow + group_gap)),
                 (
                     ToolbarLayout::INTERACTION,
-                    3. * button + 2. * group_gap + 1. + 2. * section_gap,
+                    3. * button + group_gap + 1. + 3. * section_gap,
                 ),
             ] {
                 used += cost;
@@ -1140,14 +1138,8 @@ impl Viewer {
             if !layout.task_labels || annotate + scan > available {
                 (Some(TaskTriggers::Icons), false)
             } else {
-                // Keep Pages before adding the pen and its gap to Annotate.
                 let all_labels = annotate + scan + pages + trigger + group_gap;
-                let tasks = if all_labels + (16. + 5.) * scale <= available {
-                    TaskTriggers::LabelsWithPen
-                } else {
-                    TaskTriggers::Labels
-                };
-                (Some(tasks), all_labels <= available)
+                (Some(TaskTriggers::Labels), all_labels <= available)
             }
         };
         let (tasks, pages) = tasks;
@@ -2276,11 +2268,7 @@ impl Viewer {
                 .items_center()
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
-            // The Hand and Text selection are one choice of two. A note is an action that ends, so
-            // it stands behind the divider, before the other annotation tools.
-            let mut note = layout
-                .interaction
-                .then(|| self.icon_control(Reader(QuickNote), None, false, focus, window, cx));
+            // Hand and Text selection are one choice of two; QuickNote is a separate action.
             if layout.interaction {
                 right = right
                     .child(
@@ -2299,6 +2287,7 @@ impl Viewer {
                                 cx,
                             )),
                     )
+                    .child(self.icon_control(Reader(QuickNote), None, false, focus, window, cx))
                     .child(toolbar_separator(theme, scale));
             }
 
@@ -2328,12 +2317,11 @@ impl Viewer {
                             .items_center()
                             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
                             .children(pages)
-                            .children(note.take())
                             .child(self.task_menu_trigger(
                                 TaskTrigger {
                                     id: "toolbar-annotate",
                                     label_key: "mobile.annotate",
-                                    icon: (tasks != TaskTriggers::Labels).then_some("ph:pen-nib"),
+                                    icon: (!show_label).then_some("ph:pen-nib"),
                                     show_label,
                                     actions: Some(super::ANNOTATE_MENU),
                                 },
@@ -2370,8 +2358,7 @@ impl Viewer {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                .children(note.take());
+                .gap(px(tokens::TOOLBAR_GROUP_GAP * scale));
             if layout.edges {
                 edges = edges.child(self.split_view_control("split-view", window, cx));
             }
@@ -3847,7 +3834,7 @@ impl Viewer {
                                 .control_states(theme.row.lifting(theme.text), false)
                                 .on_click(move |_: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
-                                    let _ = reveal::reveal_in_folder(&reveal_path, cx);
+                                    reveal::reveal_in_folder(&reveal_path, cx);
                                 });
                         } else {
                             loc_btn = loc_btn
@@ -4056,20 +4043,6 @@ impl Viewer {
             .child(self.start_hint(subtitle, window, cx));
         let start_main = div()
             .relative()
-            .when(idle_empty, |el| {
-                el.child(
-                    canvas(
-                        |_, _, _| (),
-                        |bounds, (), _, cx| {
-                            if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-                                update::empty_start_painted(cx);
-                            }
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-            })
             .flex()
             .flex_col()
             .flex_1()

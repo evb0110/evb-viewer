@@ -2613,6 +2613,7 @@ export default {
         waitsForDraft: 'Riavvio dopo l’invio o la cancellazione del messaggio all’Assistant.',
         waitsForFullscreen: 'Riavvio all’uscita dallo schermo intero.',
         waitsForCombine: 'Riavvio quando l’elenco dei file da unire è vuoto.',
+        waitsForOptimize: 'Riavvio dopo il salvataggio o l’eliminazione della copia ottimizzata.',
         waitsForPause: 'Riavvio dopo una breve pausa.',
         restartNow: 'Riavvia ora',
         readyTitle: 'Aggiornamento pronto da installare',

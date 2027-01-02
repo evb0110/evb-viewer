@@ -1989,8 +1989,8 @@ export default {
         pageEyebrow: 'Ferramentas PDF',
         dropTitle: 'Solte os arquivos para combinar',
         dropDescription: 'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
-        chooseFiles: 'Escolher Arquivos',
-        addMore: 'Adicionar Mais',
+        chooseFiles: 'Escolher arquivos',
+        addMore: 'Adicionar mais',
         listTitle: 'Ordem no PDF',
         fileCount: plural({
             one: '{count} arquivo',
@@ -2609,6 +2609,7 @@ export default {
         waitsForDraft: 'Reinicia quando a mensagem ao Assistant for enviada ou apagada.',
         waitsForFullscreen: 'Reinicia quando você sair da tela inteira.',
         waitsForCombine: 'Reinicia quando a lista para combinar estiver vazia.',
+        waitsForOptimize: 'Reinicia quando a cópia otimizada for salva ou descartada.',
         waitsForPause: 'Reinicia após uma breve pausa.',
         restartNow: 'Reiniciar agora',
         readyTitle: 'Atualização pronta para instalar',
@@ -3113,7 +3114,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Uma cópia reparada está aberta e podem faltar páginas nela. Salve-a com um novo nome. O arquivo original não será alterado.',
             documentNotReopenedDescription:
-                'O visualizador parou durante a abertura de {fileName}, por isso o arquivo não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
+                'O visualizador parou durante a abertura de {fileName}, por isso o arquivo não foi reaberto. Você pode abri-lo novamente em Arquivos recentes.',
             unsavedWorkKeptDescription:
                 'Não foi possível abrir as alterações não salvas em {fileName}. Elas não foram excluídas. Estão em {path}, e o aplicativo tentará novamente na próxima inicialização.',
             openedAsLastSaved: 'O documento foi aberto como foi salvo pela última vez.',

@@ -38,3 +38,15 @@ export function getDocumentKindFromPath(filePath: string) {
     }
     return 'document';
 }
+
+const NATURAL_FILE_NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+function fileStem(name: string) {
+    const dot = name.lastIndexOf('.');
+    return dot > 0 ? name.slice(0, dot) : name;
+}
+
+/** Natural filename order matching desktop Combine Files (`scan.png` before `scan 2.png`, `page 2` before `page 10`). */
+export function compareNaturalFileNames(a: string, b: string) {
+    return NATURAL_FILE_NAME_COLLATOR.compare(fileStem(a), fileStem(b)) || NATURAL_FILE_NAME_COLLATOR.compare(a, b);
+}
