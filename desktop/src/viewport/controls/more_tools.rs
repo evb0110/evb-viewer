@@ -1942,6 +1942,28 @@ mod tests {
         cx.run_until_parked();
         assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
 
+        // What the `…` menu leaves to the Pages button is all there.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_app_menu_section("sidebar.pages", "toolbar-pages", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            let (menu, _) = viewer.controls.menu.as_ref().unwrap();
+            let shown = menu.read(cx).active_row_labels(cx);
+            for tool in viewer.more_tools_catalog(false, window, cx).page {
+                assert!(
+                    shown.contains(&tool.item.label.to_string()),
+                    "{} is missing in {shown:?}",
+                    tool.item.label
+                );
+            }
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
         // At 760 px (half-screen @ 1x), Annotate, Scan & OCR and Save stay on the toolbar,
         // while Print, Settings and Fullscreen fold into the `…` menu.
         cx.simulate_resize(gpui::size(px(760.), px(900.)));
