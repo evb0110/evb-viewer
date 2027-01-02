@@ -965,11 +965,10 @@ impl Viewer {
     /// (checked by `SharedDocument::reopen`, `retry_file`, and `release_cold`).
     pub(crate) fn is_busy_for_reload(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
-            || self.has_unapplied_numbering(cx)
             || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
-            || self.view_jobs().any(|(_, slot)| slot.is_running())
+            || self.view_jobs(cx).any(|(_, slot)| slot.blocks_reload())
             || self.scan_open()
             || !self.accepts_input()
             || self.shared().is_some_and(|shared| {
@@ -982,10 +981,7 @@ impl Viewer {
     /// Whether this tab must stay warm and cannot be put to sleep under W22 (asked by
     /// `WorkspaceWindow` tab lifecycle before deciding to sleep a tab).
     pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
-        self.is_busy_for_reload(cx)
-            || self
-                .view_jobs()
-                .any(|(_, slot)| matches!(slot, super::controls::ViewSlot::OptimizeReady))
+        self.is_busy_for_reload(cx) || self.view_jobs(cx).next().is_some()
     }
 
     /// Releases this tab's engine session and tile cache while keeping its reading state
@@ -1565,9 +1561,9 @@ impl Viewer {
         }
     }
 
-    fn movable(&self) -> bool {
+    fn movable(&self, cx: &gpui::App) -> bool {
         self.accepts_input()
-            && self.view_jobs().next().is_none()
+            && self.view_jobs(cx).all(|(_, slot)| !slot.blocks_move())
             && !matches!(self.status, Status::Opening)
             && !self.tab.reopening
             && !self.tab.silent.is_some_and(|silent| silent.asking)
@@ -1575,7 +1571,7 @@ impl Viewer {
 
     /// What a move to another window carries, or `None` while the view is busy.
     pub fn snapshot(&self, cx: &gpui::App) -> Option<TabSeed> {
-        if !self.movable() || self.composing_card(cx).is_some() {
+        if !self.movable(cx) || self.composing_card(cx).is_some() {
             return None;
         }
         if self.document.is_some() {

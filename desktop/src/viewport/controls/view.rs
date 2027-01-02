@@ -4224,80 +4224,7 @@ impl Viewer {
                         changes,
                         save,
                         ..
-                    } => {
-                        let (title, mut description, rows) = if !without_save {
-                            let (title, description) = self.confirm_close_copy(*scope, cx);
-                            let mut rows = vec![text(cx, "common.cancel")];
-                            match save {
-                                super::CloseSave::Current | super::CloseSave::Recognition => {
-                                    rows.push(text(cx, "status.saveChanges"))
-                                }
-                                super::CloseSave::Copy { original } => {
-                                    rows.push(text(cx, "status.retryCopy"));
-                                    if let Some(path) = original {
-                                        let name =
-                                            path.file_name().unwrap_or_default().to_string_lossy();
-                                        rows.push(
-                                            text(cx, "status.saveOriginal").replace(
-                                                "{name}",
-                                                &format!("\u{2068}{name}\u{2069}"),
-                                            ),
-                                        );
-                                    }
-                                }
-                            }
-                            rows.push(text(cx, "tabs.discardChanges"));
-                            (title, description, rows)
-                        } else if !changes.jobs.is_empty() {
-                            let (title, description) = self.confirm_stop_copy(changes, cx);
-                            (
-                                title,
-                                description,
-                                if recognition {
-                                    vec![text(cx, "ocr.keepOpen"), text(cx, "ocr.saveNow")]
-                                } else {
-                                    vec![
-                                        text(cx, "tabs.keepJobRunning"),
-                                        text(cx, "tabs.closeAndStopJob"),
-                                    ]
-                                },
-                            )
-                        } else if changes.review.is_some() {
-                            (
-                                text(cx, "textReview.title"),
-                                String::new(),
-                                vec![text(cx, "common.cancel"), text(cx, "tabs.discardChanges")],
-                            )
-                        } else {
-                            (
-                                text(cx, "scanCleanup.choicesNotStored.title"),
-                                String::new(),
-                                vec![text(cx, "common.cancel"), text(cx, "common.close")],
-                            )
-                        };
-                        if !without_save && !changes.jobs.is_empty() {
-                            description =
-                                format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
-                        }
-                        if changes.review.is_some() {
-                            if !description.is_empty() {
-                                description.push(' ');
-                            }
-                            description.push_str(&text(cx, "textReview.draft"));
-                        }
-                        if changes.scan.is_some() {
-                            if !description.is_empty() {
-                                description.push(' ');
-                            }
-                            description.push_str(
-                                &text(cx, "scanCleanup.choicesNotStored.close").replace(
-                                    "{name}",
-                                    &format!("\u{2068}{}\u{2069}", self.title(cx)),
-                                ),
-                            );
-                        }
-                        (title, description, rows)
-                    }
+                    } => self.confirm_close_dialog_copy(*scope, changes, save, cx),
                     Panel::ClearRecent => (
                         text(cx, "emptyState.clearHistoryConfirmTitle"),
                         text(cx, "emptyState.clearHistoryConfirmDescription"),
@@ -4402,6 +4329,110 @@ impl Viewer {
             .flatten()
             .collect();
         (title, body.join(" "))
+    }
+
+    fn confirm_close_dialog_copy(
+        &self,
+        scope: crate::workspace::close::Scope,
+        changes: &crate::workspace::close::Changes,
+        save: &super::CloseSave,
+        cx: &App,
+    ) -> (String, String, Vec<String>) {
+        let recognition = matches!(save, super::CloseSave::Recognition);
+        let without_save = recognition || changes.without_save();
+        let (title, mut description, rows) = if !without_save {
+            let (title, description) = self.confirm_close_copy(scope, cx);
+            let mut rows = vec![text(cx, "common.cancel")];
+            match save {
+                super::CloseSave::Current | super::CloseSave::Recognition => {
+                    rows.push(text(cx, "status.saveChanges"))
+                }
+                super::CloseSave::Copy { original } => {
+                    rows.push(text(cx, "status.retryCopy"));
+                    if let Some(path) = original {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        rows.push(
+                            text(cx, "status.saveOriginal")
+                                .replace("{name}", &format!("\u{2068}{name}\u{2069}")),
+                        );
+                    }
+                }
+            }
+            rows.push(text(cx, "tabs.discardChanges"));
+            (title, description, rows)
+        } else if !changes.jobs.is_empty() {
+            let (title, description) = self.confirm_stop_copy(changes, cx);
+            (
+                title,
+                description,
+                if recognition {
+                    vec![text(cx, "ocr.keepOpen"), text(cx, "ocr.saveNow")]
+                } else {
+                    vec![
+                        text(cx, "tabs.keepJobRunning"),
+                        text(cx, "tabs.closeAndStopJob"),
+                    ]
+                },
+            )
+        } else if changes.review.is_some() {
+            (
+                text(cx, "textReview.title"),
+                String::new(),
+                vec![text(cx, "common.cancel"), text(cx, "tabs.discardChanges")],
+            )
+        } else if changes.scan.is_some() {
+            (
+                text(cx, "scanCleanup.choicesNotStored.title"),
+                String::new(),
+                vec![text(cx, "common.cancel"), text(cx, "common.close")],
+            )
+        } else {
+            (
+                self.confirm_close_copy(scope, cx).0,
+                String::new(),
+                vec![text(cx, "common.cancel"), text(cx, "tabs.discardChanges")],
+            )
+        };
+        let mut append = |sentence: String| {
+            if !description.is_empty() {
+                description.push(' ');
+            }
+            description.push_str(&sentence);
+        };
+        if !without_save && !changes.jobs.is_empty() {
+            append(self.confirm_stop_copy(changes, cx).1);
+        }
+        if changes.review.is_some() {
+            append(text(cx, "textReview.draft"));
+        }
+        let name = format!("\u{2068}{}\u{2069}", self.title(cx));
+        if changes.scan.is_some() {
+            append(text(cx, "scanCleanup.choicesNotStored.close").replace("{name}", &name));
+        }
+        if changes.optimize.is_some() {
+            append(text(cx, "tabs.closeDiscardsOptimize").replace("{name}", &name));
+        }
+        if changes.numbering.is_some() {
+            append(text(cx, "tabs.closeDiscardsNumbering"));
+        }
+        (title, description, rows)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn confirm_close_copy_for_test(
+        &self,
+        cx: &App,
+    ) -> Option<(String, String, Vec<String>)> {
+        let Some(super::Panel::ConfirmClose {
+            scope,
+            changes,
+            save,
+            ..
+        }) = self.controls.dialog.as_ref().map(|d| &d.panel)
+        else {
+            return None;
+        };
+        Some(self.confirm_close_dialog_copy(*scope, changes, save, cx))
     }
 
     pub(super) fn confirm_close_copy(

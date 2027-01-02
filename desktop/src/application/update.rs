@@ -2104,6 +2104,11 @@ pub(crate) fn cancel_restart(cx: &mut App) {
     }
 }
 
+pub(crate) fn automatic_restart(cx: &App) -> bool {
+    cx.try_global::<Owner>()
+        .is_some_and(Owner::automatic_restart)
+}
+
 pub(crate) fn workspace_settled(cx: &App) -> bool {
     cx.global::<Settings>().settled()
         && !cx.global::<Workspace>().presenting
