@@ -1568,7 +1568,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Could not render this page',
-        pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
+        pageImageIncomplete: 'Part of this page could not be displayed.',
         selectionUnavailable: 'Could not select that text.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
@@ -2267,6 +2267,7 @@ export default {
         newBookmark: 'New Bookmark',
     },
     status: {
+        earlierVersion: 'Earlier version',
         saved: 'Saved',
         noFileOpen: 'No file open',
         unsavedChanges: 'Unsaved changes – click to save',
@@ -2529,6 +2530,8 @@ export default {
         agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
         agentMcpEntryKept:
             'External MCP is off, but the entry “{name}” in the Codex settings is not as EVB Viewer made it, so it is still there.',
+        agentMcpEntryPreserved:
+            'EVB Viewer left the Codex entry “{name}” unchanged because it is not a plain EVB Viewer entry or could not be verified. Update it manually using the setup guide.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Codex auto setup',

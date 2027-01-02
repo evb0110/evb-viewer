@@ -531,6 +531,7 @@ mod tests {
             "settings.agentMcpTokenPrivate",
             "settings.agentMcpEntryLeft",
             "settings.agentMcpEntryKept",
+            "settings.agentMcpEntryPreserved",
             "settings.agentMcpSetupCodexTitle",
             "settings.agentMcpSetupCodexAccess",
             "settings.agentMcpSetupCodexEnable",

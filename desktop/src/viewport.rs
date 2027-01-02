@@ -6783,7 +6783,14 @@ impl Render for Viewer {
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
         let accessible = Rc::new(Cell::new(
-            None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits, PageLabels)>,
+            None::<(
+                u64,
+                usize,
+                f32,
+                Layer,
+                crate::pilot_edit::NoteEdits,
+                PageLabels,
+            )>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
         let text_runs = Rc::new(std::cell::OnceCell::<(
@@ -6826,9 +6833,9 @@ impl Render for Viewer {
                 let text_runs = text_runs.clone();
                 let strings = cx.global::<Settings>().active.strings.clone();
                 move |builder| {
-                    if let Some((id, scale, text, note, labels)) = accessible.take() {
+                    if let Some((id, page, scale, text, note, labels)) = accessible.take() {
                         let (actions, runs) =
-                            text.accessible(id, scale, note, &strings, &labels, builder);
+                            text.accessible(id, page, scale, note, &strings, &labels, builder);
                         links.set(actions);
                         let _ = text_runs.set((id, runs));
                     }
@@ -6920,6 +6927,7 @@ impl Render for Viewer {
                                     );
                                     accessible.set(Some((
                                         document.id,
+                                        viewer.page,
                                         scale_factor,
                                         document.text.clone(),
                                         notes,

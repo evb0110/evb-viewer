@@ -1583,7 +1583,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} del PDF',
         pageRenderFailed: 'No se pudo mostrar esta página',
-        pageImageIncomplete: 'Una imagen de esta página está dañada. Solo se muestra una parte.',
+        pageImageIncomplete: 'No se ha podido mostrar una parte de esta página.',
         selectionUnavailable: 'No se pudo seleccionar ese texto.',
         pageInteractionFailed: 'No se pudieron cargar los enlaces y las interacciones con las anotaciones de la página {page}.',
     },
@@ -2289,6 +2289,7 @@ export default {
         newBookmark: 'Nuevo marcador',
     },
     status: {
+        earlierVersion: 'Versión anterior',
         saved: 'Guardado',
         noFileOpen: 'Ningún archivo abierto',
         unsavedChanges: 'Cambios sin guardar: haz clic para guardar',
@@ -2557,6 +2558,8 @@ export default {
         agentMcpEntryLeft: 'El MCP externo está desactivado, pero su entrada sigue en la configuración de Codex: {error}',
         agentMcpEntryKept:
             'El MCP externo está desactivado, pero la entrada «{name}» de la configuración de Codex ya no es como la creó EVB Viewer, así que sigue ahí.',
+        agentMcpEntryPreserved:
+            'EVB Viewer dejó sin cambios la entrada «{name}» de Codex porque no es una entrada estándar de EVB Viewer o no se pudo verificar. Actualízala manualmente con la guía de configuración.',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuración automática de Codex',
