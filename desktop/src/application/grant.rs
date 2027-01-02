@@ -19,7 +19,7 @@ pub struct Grant {
     handle: Arc<File>,
     source: witness::Stat,
     /// `path` as the store spells a destination.
-    real: PathBuf,
+    pub(crate) real: PathBuf,
     /// The `witness::approval` of the file as it was granted.
     version: String,
     pub(crate) lasting: bool,

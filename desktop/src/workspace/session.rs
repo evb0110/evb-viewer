@@ -395,8 +395,11 @@ pub struct Session {
     /// The session is kept for an orderly end, so a file still opening then does not stop the app.
     orderly_end: bool,
     closed_tabs: Vec<ClosedTab>,
-    /// The window most recently in front: where activations open.
-    front: Option<AnyWindowHandle>,
+    /// The windows in the order the reader used them, the last one most recently: activations
+    /// open there, and the next start brings them back in this order.
+    front: Vec<AnyWindowHandle>,
+    /// Of the newest window checkpoint. No two are equal: a start opens the oldest first.
+    captured_at: i64,
     /// Standalone About window on Windows and Linux (at most one at a time).
     about_window: Option<WindowHandle<about::AboutWindow>>,
     #[cfg(any(test, not(target_os = "macos")))]
@@ -511,7 +514,8 @@ pub fn install(
         extracting: Vec::new(),
         orderly_end: false,
         closed_tabs: Vec::new(),
-        front: None,
+        front: Vec::new(),
+        captured_at: 0,
         about_window: None,
         #[cfg(any(test, not(target_os = "macos")))]
         about_opening: false,
@@ -536,6 +540,7 @@ pub fn install(
     });
     cx.on_window_closed(|cx, closed| {
         let session = cx.global_mut::<Session>();
+        session.front.retain(|used| used.window_id() != closed);
         session
             .pending_scan_failures
             .retain(|failure| failure.shown_in != Some(closed));
@@ -897,9 +902,27 @@ pub fn checkpoints_written(cx: &App) -> oneshot::Receiver<bool> {
 
 /// Writes each window's pending checkpoint now, instead of after its delay.
 pub fn write_checkpoints(cx: &mut App) {
-    for handle in workspaces(cx) {
+    for handle in by_last_use(cx) {
         let _ = handle.update(cx, |workspace, _, cx| workspace.write_checkpoint_now(cx));
     }
+}
+
+/// The workspace windows, the one used last at the end.
+pub(super) fn by_last_use(cx: &App) -> Vec<WorkspaceHandle> {
+    let used = &cx.global::<Session>().front;
+    let mut windows = workspaces(cx);
+    windows.sort_by_key(|w| used.iter().position(|u| u.window_id() == w.window_id()));
+    windows
+}
+
+pub(super) fn capture_time(cx: &mut App) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let session = cx.global_mut::<Session>();
+    session.captured_at = now.max(session.captured_at + 1);
+    session.captured_at
 }
 
 /// Allocates a monotonic identity for a Scan Cleanup preferences write or detached failure notice.
@@ -1141,7 +1164,12 @@ fn preserve_each(
     // A native resize may precede its bounds notification. Sample before draining settings.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
-            workspace.record_placement(window, cx)
+            workspace.record_placement(window, cx);
+            workspace.forget_written();
+            #[cfg(target_os = "macos")]
+            if restarting_for_update(cx) {
+                workspace.below = gpui_platform_macos::window_above(window);
+            }
         });
     }
     let settings = crate::shell::settings::Settings::drain(cx);
@@ -1243,7 +1271,10 @@ pub fn quit_ended(cx: &App) -> bool {
 pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
     let (show_next, show_scan) = {
         let session = cx.global_mut::<Session>();
-        session.front = Some(window);
+        session
+            .front
+            .retain(|used| used.window_id() != window.window_id());
+        session.front.push(window);
         (
             session
                 .next_notices
@@ -1401,14 +1432,7 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
                 .copied()
                 .find(|w| w.window_id() == active.window_id())
         })
-        .or_else(|| {
-            let front = cx.global::<Session>().front?;
-            windows
-                .iter()
-                .copied()
-                .find(|w| w.window_id() == front.window_id())
-        })
-        .or_else(|| windows.last().copied())
+        .or_else(|| by_last_use(cx).pop())
 }
 
 /// Activates the front window, or opens a fresh empty workspace window when none
@@ -3761,6 +3785,7 @@ pub async fn start(
                     }
                 }
                 cx.update(|cx| {
+                    attention::put_back(cx);
                     let session = cx.global_mut::<Session>();
                     if restored != expected {
                         session_restore_issue = true;

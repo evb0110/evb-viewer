@@ -1729,6 +1729,39 @@ fn delete_repairs_a_bad_index_once_and_undo_restores_the_original() {
         1
     );
     assert_eq!(doc.edits.overlays().next().unwrap().page_index, 1);
+
+    // Save appends the edits without rebuilding the original index. The tab keeps its opening revision.
+    doc.edits.save(None, &doc.revision, &boxes(&doc)).unwrap();
+    let saved = fs::read(&doc.source).unwrap();
+    let after_save = run(&mut doc, delete());
+
+    // Moving the original leaves the open handle as the source. A different PDF takes its old name.
+    let mut moved = check_pdf("moved-index", |path| {
+        use std::io::Write as _;
+        let mut file = fs::File::create(path).unwrap();
+        file.write_all(&doc.original).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    });
+    let ticket = moved
+        .edits
+        .begin_pages(delete(), &moved.revision, boxes(&moved))
+        .unwrap();
+    let away = moved.source.with_extension("away.pdf");
+    fs::rename(&moved.source, &away).unwrap();
+    numbered(&moved.source, 3);
+    let replacement = fs::read(&moved.source).unwrap();
+    let after_move = moved.edits.finish_pages(ticket.run());
+    assert!(
+        after_save.is_ok() && after_move.is_ok(),
+        "after Save {after_save:?}, after move {after_move:?}"
+    );
+    assert_eq!(highlighted(&current(&doc)), [0]);
+    assert_eq!(fs::read(&doc.source).unwrap(), saved);
+    assert_eq!(texts(&current(&moved)), ["Second page"]);
+    let refused = moved.edits.save(None, &moved.revision, &boxes(&moved));
+    assert!(refused.is_err() && moved.edits.dirty());
+    assert_eq!(fs::read(&away).unwrap(), moved.original);
+    assert_eq!(fs::read(&moved.source).unwrap(), replacement);
 }
 
 #[test]
