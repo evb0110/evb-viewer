@@ -2106,7 +2106,8 @@ export default {
             one: 'dans {count} document',
             other: 'dans {count} documents',
         }),
-        documentTruncatedNotice: 'Jusqu’à {limit} correspondances affichées par document.',
+        loadMore: 'Charger plus',
+        locked: 'Verrouillé',
         typeMinChars: plural({
             one: 'Saisissez au moins {count} caractère',
             other: 'Saisissez au moins {count} caractères',

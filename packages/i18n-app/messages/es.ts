@@ -2092,7 +2092,8 @@ export default {
             one: 'en {count} documento',
             other: 'en {count} documentos',
         }),
-        documentTruncatedNotice: 'Se muestran hasta {limit} coincidencias por documento.',
+        loadMore: 'Cargar más',
+        locked: 'Bloqueado',
         typeMinChars: plural({
             one: 'Escribe al menos {count} carácter',
             other: 'Escribe al menos {count} caracteres',

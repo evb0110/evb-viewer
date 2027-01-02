@@ -2099,7 +2099,8 @@ export default {
             one: 'in {count} document',
             other: 'in {count} documenten',
         }),
-        documentTruncatedNotice: 'Maximaal {limit} overeenkomsten per document weergegeven.',
+        loadMore: 'Meer laden',
+        locked: 'Vergrendeld',
         typeMinChars: plural({
             one: 'Typ minstens {count} teken',
             other: 'Typ minstens {count} tekens',

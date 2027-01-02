@@ -2114,7 +2114,8 @@ export default {
             one: 'in {count} Dokument',
             other: 'in {count} Dokumenten',
         }),
-        documentTruncatedNotice: 'Es werden bis zu {limit} Treffer pro Dokument angezeigt.',
+        loadMore: 'Mehr laden',
+        locked: 'Gesperrt',
         typeMinChars: plural({
             one: 'Mindestens {count} Zeichen eingeben',
             other: 'Mindestens {count} Zeichen eingeben',

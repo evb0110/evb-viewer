@@ -2100,7 +2100,8 @@ export default {
             one: 'in {count} documento',
             other: 'in {count} documenti',
         }),
-        documentTruncatedNotice: 'Visualizzate fino a {limit} corrispondenze per documento.',
+        loadMore: 'Carica altri risultati',
+        locked: 'Bloccato',
         typeMinChars: plural({
             one: 'Digita almeno {count} carattere',
             other: 'Digita almeno {count} caratteri',

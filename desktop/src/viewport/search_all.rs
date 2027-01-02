@@ -23,7 +23,7 @@ use crate::{
         theme::Theme,
     },
     store::reach::{self, BRIEF, SILENCE},
-    ui::{SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
+    ui::{Button, Press, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
     workspace::{document::SharedDocument, session},
 };
 use evb_ui::Look;
@@ -39,6 +39,7 @@ use std::{path::PathBuf, time::Duration};
 
 /// Row heights in unscaled pixels for the virtualized all-documents list.
 const ERROR_ROW: f32 = 54.;
+const SCAN_HINT_LINES: usize = 4;
 
 /// Maximum number of cold documents whose `search::Pool` index worker and scratch
 /// directory stay retained after an all-documents search completes. Protected cold
@@ -121,10 +122,15 @@ pub(super) struct DocEntry {
 }
 
 impl DocEntry {
+    fn has_more(&self) -> bool {
+        self.truncated && self.state == DocState::Done
+    }
+
     fn show_status(&self) -> bool {
         self.is_silent()
+            || matches!(self.state, DocState::Failed(_))
             || self.results.is_empty()
-                && (matches!(self.state, DocState::Opening | DocState::Failed(_))
+                && (self.state == DocState::Opening
                     || self.state == DocState::Done
                         && matches!(self.source, Some(search::Source::Pdf { .. }))
                         && self
@@ -191,7 +197,7 @@ pub(super) enum AllRow {
 }
 
 /// The rows of the list: each document with its matches unless folded, then those that are not read.
-pub(super) fn all_rows(entries: &[DocEntry]) -> Rows<AllRow> {
+pub(super) fn all_rows(entries: &[DocEntry], active: Option<DocKey>) -> Rows<AllRow> {
     let (mut rows, mut top) = (Vec::new(), 0.);
     for (doc_idx, entry) in entries.iter().enumerate() {
         let count = entry.results.len();
@@ -217,6 +223,13 @@ pub(super) fn all_rows(entries: &[DocEntry]) -> Rows<AllRow> {
         if entry.show_status() {
             rows.push((AllRow::DocError { doc_idx }, top));
             top += ERROR_ROW;
+            if entry.state == DocState::Done {
+                // The scan hint wraps below the title. Only this tab offers recognition.
+                top += (SCAN_HINT_LINES - 1) as f32 * 18.;
+                if Some(entry.key) == active {
+                    top += tokens::CONTROL_HEIGHT_SM;
+                }
+            }
         }
     }
     (rows, top)
@@ -470,6 +483,18 @@ pub(super) fn localized_search_error(code: &str, cx: &App) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
+fn unavailable(locked: bool, cx: &App) -> DocState {
+    DocState::Failed(if locked {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .text("searchResults.locked")
+            .to_owned()
+    } else {
+        localized_search_error("unavailable", cx)
+    })
+}
+
 /// Extracts searchable source metadata from a warm or cold `Viewer` tab.
 fn candidate_from_viewer(
     viewer_entity: &Entity<Viewer>,
@@ -504,7 +529,7 @@ fn candidate_from_viewer(
         let state = if !locked && matches!(viewer.status, Status::Opening) {
             DocState::Opening
         } else {
-            DocState::Failed(localized_search_error("unavailable", cx))
+            unavailable(locked, cx)
         };
         if title.is_empty() {
             title = viewer
@@ -658,8 +683,16 @@ impl AllSearch {
             .count()
     }
 
-    pub(super) fn any_truncated(&self) -> bool {
-        self.entries.iter().any(|entry| entry.truncated)
+    /// Keep Load More in place after the last batch, or if the next book cannot open.
+    fn load_more_enabled(&self) -> Option<bool> {
+        let mut shown = false;
+        for entry in &self.entries {
+            if entry.has_more() {
+                return Some(true);
+            }
+            shown |= entry.truncated || entry.results.len() > search::RESULT_LIMIT;
+        }
+        shown.then_some(false)
     }
 
     pub(super) fn any_incomplete_text(&self) -> bool {
@@ -835,6 +868,16 @@ impl AllSearch {
         )
     }
 
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        for entry in &mut self.entries {
+            if entry.has_more() {
+                entry.state = DocState::Queued;
+            }
+        }
+        self.pump_queue(cx);
+        cx.notify();
+    }
+
     fn pump_queue(&mut self, cx: &mut Context<Self>) {
         if self.cancelled {
             return;
@@ -875,7 +918,7 @@ impl AllSearch {
                     worker.query(Request {
                         generation,
                         query: query.clone(),
-                        offset: Offset::At(0),
+                        offset: Offset::At(self.entries[idx].results.len()),
                     });
                     self.entries[idx].state = DocState::Searching;
                     let asks = Self::ask_drive(self.entries[idx].key, path, cx);
@@ -1023,8 +1066,17 @@ impl AllSearch {
                 let entry = &mut self.entries[idx];
                 entry.truncated = window.truncated;
                 entry.coverage = window.coverage;
-                entry.results = window.results;
-                entry.lines.clear();
+                // Provisional results and the first complete window both start at zero.
+                if window
+                    .results
+                    .first()
+                    .is_some_and(|hit| hit.match_index > 0)
+                {
+                    entry.results.extend(window.results);
+                } else {
+                    entry.results = window.results;
+                    entry.lines.clear();
+                }
                 let new_len = entry.results.len();
                 if !provisional {
                     entry.state = DocState::Done;
@@ -1670,7 +1722,7 @@ impl Viewer {
                 .iter_mut()
                 .find(|e| e.viewer.entity_id() == id && e.state == DocState::Opening)
             {
-                entry.state = DocState::Failed(localized_search_error("unavailable", cx));
+                entry.state = unavailable(self.has_password_dialog(), cx);
                 cx.notify();
             }
         });
@@ -2092,7 +2144,7 @@ impl Viewer {
             }
             AllRow::DocError { .. } => false,
         };
-        let list = all_rows(&state.entries);
+        let list = all_rows(&state.entries, self.doc_key(cx));
         let (scale, handle) = (sidebar.focuses.rows_scale.get(), &sidebar.focuses.scroll);
         (state.drawn).reveal(&list, target_hit.is_some(), wanted, scale, handle);
     }
@@ -2250,7 +2302,9 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let (scale, strings) = (Look::of(cx).scale(window), active.strings.clone());
         let empty = results::empty_panel(theme, scale, column);
-        let Some(all_entity) = AllSearch::try_entity(cx) else {
+        let Some(all_entity) =
+            AllSearch::try_entity(cx).filter(|all| !all.read(cx).query.text.is_empty())
+        else {
             return empty(
                 Voice::Quiet,
                 "ph:magnifying-glass",
@@ -2259,58 +2313,24 @@ impl Viewer {
                 None,
             );
         };
-        let (
-            query_text,
-            searching,
-            cancelled,
-            error,
-            total_hits,
-            matching_docs,
-            total_docs,
-            done_docs,
-            any_errors,
-            any_truncated,
-            any_incomplete,
-            summary_cut,
-        ) = {
-            let state = all_entity.read(cx);
-            (
-                state.query.text.clone(),
-                state.is_searching(),
-                state.cancelled,
-                state.error.clone(),
-                state.total_hits(),
-                state.matching_docs(),
-                state.entries.len(),
-                state.finished_docs(),
-                state.any_errors(),
-                state.any_truncated(),
-                state.any_incomplete_text(),
-                state.drawn.cut.contains("summary"),
-            )
-        };
-        if query_text.is_empty() {
-            return empty(
-                Voice::Quiet,
-                "ph:magnifying-glass",
-                strings.text("searchResults.enterSearchTerm"),
-                strings.text("searchResults.enterSearchAllHint").to_owned(),
-                None,
-            );
-        }
-        if !searching && let Some(error) = error {
+        let state = all_entity.read(cx);
+        let searching = state.is_searching();
+        if !searching && let Some(error) = &state.error {
             return empty(
                 Voice::Alert,
                 "ph:warning",
                 strings.text("searchResults.error"),
-                error,
+                error.clone(),
                 None,
             );
         }
-        if !searching && !cancelled && total_hits == 0 && !any_errors && !any_incomplete {
+        let cancelled = state.cancelled;
+        let total_hits = state.total_hits();
+        let has_rows = total_hits > 0 || state.entries.iter().any(DocEntry::show_status);
+        let any_incomplete = state.any_incomplete_text();
+        if !searching && !cancelled && !has_rows && !any_incomplete {
             let active = self.doc_key(cx).and_then(|key| {
-                all_entity
-                    .read(cx)
+                state
                     .entries
                     .iter()
                     .find(|entry| entry.key == key && entry.state == DocState::Done)
@@ -2331,12 +2351,12 @@ impl Viewer {
             );
         }
 
+        let any_errors = state.any_errors();
         let summary = if searching && total_hits == 0 {
             strings.text("searchResults.searching").to_owned()
         } else if total_hits == 0
             && any_errors
-            && all_entity
-                .read(cx)
+            && state
                 .entries
                 .iter()
                 .all(|entry| matches!(entry.state, DocState::Failed(_)))
@@ -2348,11 +2368,13 @@ impl Viewer {
             format!(
                 "{} {} {}",
                 strings.count("searchResults.resultCount", total_hits),
-                strings.count("searchResults.inDocuments", matching_docs),
-                results::for_query(&strings, &query_text)
+                strings.count("searchResults.inDocuments", state.matching_docs()),
+                results::for_query(&strings, &state.query.text)
             )
         };
-        let progress = (searching && total_docs > 0).then_some((done_docs, total_docs));
+        let progress = (searching && !state.entries.is_empty())
+            .then(|| (state.finished_docs(), state.entries.len()));
+        let load_more = state.load_more_enabled();
         let (id, voice) = if searching {
             ("search-status-running", Voice::Quiet)
         } else {
@@ -2377,7 +2399,9 @@ impl Viewer {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .when(summary_cut, |d| d.app_tooltip(summary.clone(), ""))
+                    .when(state.drawn.cut.contains("summary"), |d| {
+                        d.app_tooltip(summary.clone(), "")
+                    })
                     .child(results::cut_probe(
                         vec![(summary.clone().into(), 0..0)],
                         1,
@@ -2396,11 +2420,6 @@ impl Viewer {
                 )
             });
 
-        let truncated_notice = any_truncated.then(|| {
-            strings
-                .text("searchResults.documentTruncatedNotice")
-                .replace("{limit}", &search::RESULT_LIMIT.to_string())
-        });
         let incomplete_notice = (!searching && any_incomplete)
             .then(|| strings.text("searchResults.incompleteText").to_owned());
         let progress = results::progress_line(
@@ -2409,8 +2428,6 @@ impl Viewer {
             searching && self.search_loading.is_shown(),
             scale,
         );
-        let any_silent = (all_entity.read(cx).entries.iter()).any(DocEntry::is_silent);
-        let has_rows = total_hits > 0 || any_errors || any_silent;
         Some(
             div()
                 .flex()
@@ -2418,16 +2435,26 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .child(header)
-                .when_some(truncated_notice, |panel, note| {
+                .when_some(load_more, |panel, enabled| {
+                    let all = all_entity.clone();
+                    let more = Button::outline(
+                        "search-all-more",
+                        strings.text("searchResults.loadMore").to_owned(),
+                        theme,
+                        scale,
+                    )
+                    .press(Press::when(
+                        enabled && !searching && !cancelled,
+                        move |_, _, cx| {
+                            all.update(cx, AllSearch::load_more);
+                        },
+                    ));
                     panel.child(
                         div()
                             .flex_none()
                             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                             .py(px(tokens::SPACE_2XL * scale))
-                            .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
-                            .text_color(theme.dimmed)
-                            .whitespace_normal()
-                            .child(note),
+                            .child(more),
                     )
                 })
                 .when_some(incomplete_notice, |panel, text| {
@@ -2479,7 +2506,7 @@ impl Viewer {
         let list_focus = sidebar.focuses.list.clone();
         let (total_hits, list, shown) = {
             let state = all_entity.read(cx);
-            let list = all_rows(&state.entries);
+            let list = all_rows(&state.entries, self.doc_key(cx));
             let current = state.current.and_then(|(key, hit_idx)| {
                 let doc_idx = state.entries.iter().position(|entry| entry.key == key)?;
                 Some(AllRow::Hit { doc_idx, hit_idx })
@@ -2694,6 +2721,11 @@ impl Viewer {
         let title = entry.title.clone();
         let strings = &cx.global::<Settings>().active.strings;
         let is_silent = entry.is_silent();
+        let lines = if entry.state == DocState::Done {
+            SCAN_HINT_LINES
+        } else {
+            1 + usize::from(is_silent)
+        };
         let error = match &entry.state {
             _ if is_silent => strings
                 .text("errors.workspace.driveSilentFileDescription")
@@ -2748,13 +2780,13 @@ impl Viewer {
                     .child(
                         div()
                             .text_ellipsis()
-                            .line_clamp(if is_silent { 2 } else { 1 })
+                            .line_clamp(lines)
                             .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
                             .text_color(theme.muted)
                             .child(error),
-                    ),
+                    )
+                    .children(offer.map(Button::small)),
             )
-            .children(offer.map(crate::ui::Button::small))
             .into_any_element()
     }
 }
@@ -3141,7 +3173,7 @@ mod tests {
                 true,
             ),
         ];
-        let (rows, total) = all_rows(&entries);
+        let (rows, total) = all_rows(&entries, None);
         let kinds: Vec<AllRow> = rows.into_iter().map(|(row, _)| row).collect();
         assert_eq!(
             kinds,
@@ -3171,7 +3203,7 @@ mod tests {
         // A match takes the lines its text has.
         let mut entries = entries;
         entries[2].lines = vec![1];
-        let (_, fitted) = all_rows(&entries);
+        let (_, fitted) = all_rows(&entries, None);
         let spare = hit_height(&[], 0) - hit_height(&[1], 0);
         assert!(spare > 0. && (total - fitted - spare).abs() < 0.01);
         entries[0].coverage = Some(search::Coverage {
@@ -3181,7 +3213,7 @@ mod tests {
             ..Default::default()
         });
         assert!(
-            all_rows(&entries)
+            all_rows(&entries, None)
                 .0
                 .iter()
                 .any(|(row, _)| *row == AllRow::DocError { doc_idx: 0 }),
@@ -3282,14 +3314,9 @@ mod tests {
         );
         assert!(req_a().is_some(), "alpha.pdf search started");
 
-        // Deliver results for alpha.pdf (2 hits on pages 1 and 3) -> gently selects hit 0 on alpha
-        // and pumps the queued 3rd document.
-        deliver_results(
-            key_a,
-            vec![hit(1, 0, 0, "target"), hit(3, 1, 0, "target")],
-            false,
-            cx,
-        );
+        // Split alpha across two result windows. Loading the second must preserve
+        // the selected first hit, and the next step must cross the boundary.
+        deliver_results(key_a, vec![hit(1, 0, 0, "target")], true, cx);
         assert_eq!(
             cx.read(|cx| AllSearch::try_entity(cx).unwrap().read(cx).current),
             Some((key_a, 0))
@@ -3298,11 +3325,6 @@ mod tests {
             cx.read(|cx| win1.read(cx).unwrap().agent_tabs().0.cloned()),
             Some(tab_a_id.clone())
         );
-        assert_eq!(
-            cx.read(|cx| view_a.read(cx).with_search_marks(cx, |m| m.len())),
-            2
-        );
-
         // Deliver results for beta.pdf (1 hit on page 4) and gamma.pdf (2 hits on pages 1 and 2).
         deliver_results(key_b, vec![hit(4, 0, 0, "target")], false, cx);
         let _ = req_b();
@@ -3314,6 +3336,21 @@ mod tests {
             cx,
         );
         assert!(!cx.read(|cx| AllSearch::try_entity(cx).unwrap().read(cx).is_searching()));
+
+        {
+            let mut ui = gpui::VisualTestContext::from_window(win1.window(), cx);
+            ui.update(|window, cx| window.draw(cx).clear(cx));
+            let point = ui.debug_bounds("search-all-more").unwrap().center();
+            ui.simulate_click(point, gpui::Modifiers::none());
+            ui.run_until_parked();
+            assert!(req_a().is_some() && req_b().is_none() && req_c().is_none());
+        }
+        deliver_results(key_a, vec![hit(3, 1, 0, "target")], false, cx);
+        cx.read(|cx| {
+            let all = AllSearch::try_entity(cx).unwrap();
+            assert_eq!(all.read(cx).current, Some((key_a, 0)));
+            assert_eq!(view_a.read(cx).with_search_marks(cx, |m| m.len()), 2);
+        });
 
         let next = if cfg!(target_os = "macos") {
             "cmd-g"
@@ -4663,7 +4700,7 @@ mod tests {
                 vec![key_plain, DocKey::Shared(locked_shared.entity_id()), key_secret],
                 "password-locked PDF must be reported while unlocked cold protected PDF stays searchable"
             );
-            assert!(matches!(all.read(cx).entries[1].state, DocState::Failed(_)));
+            assert_eq!(all.read(cx).entries[1].state, DocState::Failed("Locked".into()));
             assert!(all.read(cx).entries[2].protected);
             assert!(all.read(cx).entries[2].from_cold);
         });

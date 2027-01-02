@@ -2071,7 +2071,8 @@ export default {
             one: 'in {count} document',
             other: 'in {count} documents',
         }),
-        documentTruncatedNotice: 'Showing up to {limit} matches per document.',
+        loadMore: 'Load More',
+        locked: 'Locked',
         typeMinChars: plural({
             one: 'Type at least {count} character',
             other: 'Type at least {count} characters',

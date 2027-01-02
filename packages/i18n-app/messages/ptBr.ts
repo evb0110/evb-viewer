@@ -2096,7 +2096,8 @@ export default {
             one: 'em {count} documento',
             other: 'em {count} documentos',
         }),
-        documentTruncatedNotice: 'Exibindo até {limit} correspondências por documento.',
+        loadMore: 'Carregar mais',
+        locked: 'Bloqueado',
         typeMinChars: plural({
             one: 'Digite pelo menos {count} caractere',
             other: 'Digite pelo menos {count} caracteres',
