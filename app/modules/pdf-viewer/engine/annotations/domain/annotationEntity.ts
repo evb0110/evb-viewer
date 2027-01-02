@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import type { TPageIndex } from '@contracts/pageNumbers';
 import type { TEpochMs } from '@contracts/timestamps';
+import { PDF_NATIVE_MUTATION_LIMITS } from '@contracts/nativePdfMutationAdmission';
 
 import type {
     IAnnotationMarkerRect,
@@ -1007,7 +1008,41 @@ function firstDerivedSelectedText(entities: readonly ITextMarkupEntity[]) {
     return entities.find((entity) => entity.selectedText !== undefined && entity.selectedText !== null)?.selectedText ?? null;
 }
 
+const hasReplies = (entity: ITextMarkupEntity) => (entity.replies?.length ?? 0) > 0;
+
+/** Axis-aligned 2D difference `(union of lines) \ (union of excluded)` via `unionTextMarkupGeometry`. */
+function subtractHighlightGeometry(lines: readonly IAnnotationMarkerRect[], excluded: ReadonlyArray<readonly IAnnotationMarkerRect[]>) {
+    const eps = 1e-9;
+    let pieces = unionTextMarkupGeometry([lines]).map(rectBounds);
+    for (const cut of unionTextMarkupGeometry(excluded).map(rectBounds)) {
+        const next: typeof pieces = [];
+        const push = (left: number, top: number, right: number, bottom: number) => {
+            if (right - left > eps && bottom - top > eps) {
+                next.push({ left, top, right, bottom });
+            }
+        };
+        for (const p of pieces) {
+            if (cut.right <= p.left + eps || cut.left >= p.right - eps || cut.bottom <= p.top + eps || cut.top >= p.bottom - eps) {
+                next.push(p);
+                continue;
+            }
+            const midTop = Math.max(p.top, cut.top);
+            const midBottom = Math.min(p.bottom, cut.bottom);
+            push(p.left, p.top, p.right, cut.top);
+            push(p.left, cut.bottom, p.right, p.bottom);
+            push(p.left, midTop, cut.left, midBottom);
+            push(cut.right, midTop, p.right, midBottom);
+        }
+        pieces = next;
+    }
+    return unionTextMarkupGeometry([pieces.map((p) => ({ left: p.left, top: p.top, width: p.right - p.left, height: p.bottom - p.top }))]);
+}
+
 function preferredHighlightIdentity(left: ITextMarkupEntity, right: ITextMarkupEntity) {
+    const replyDelta = Number(hasReplies(right)) - Number(hasReplies(left));
+    if (replyDelta !== 0) {
+        return replyDelta;
+    }
     const leftPersisted = left.identity.pdfRef !== undefined || left.persistedRevision >= 0;
     const rightPersisted = right.identity.pdfRef !== undefined || right.persistedRevision >= 0;
     if (leftPersisted !== rightPersisted) {
@@ -1308,7 +1343,11 @@ function connectedHighlightEntities(created: ITextMarkupEntity, candidates: read
     return connected;
 }
 
-function buildHighlightSelectionPlan(input: { created: ITextMarkupEntity; entities: readonly AnnotationEntity[] }) {
+function buildHighlightSelectionPlan(input: {
+    created: ITextMarkupEntity;
+    entities: readonly AnnotationEntity[];
+    canDelete?: ((entity: ITextMarkupEntity) => boolean) | undefined;
+}) {
     const matching = input.entities.filter(
         (entity): entity is ITextMarkupEntity =>
             !entity.deleted &&
@@ -1318,23 +1357,26 @@ function buildHighlightSelectionPlan(input: { created: ITextMarkupEntity; entiti
             normalizeColor(entity.color) === normalizeColor(input.created.color),
     );
     const connected = connectedHighlightEntities(input.created, matching);
-    const mergedGeometry = unionTextMarkupGeometry([...connected.map((entity) => entity.quadPoints), input.created.quadPoints]);
+    const onlyCreated = (created: ITextMarkupEntity) => ({
+        replacements: [],
+        projection: { created, replacements: [] } satisfies ITextMarkupSelectionProjection,
+    });
     if (!connected.length) {
-        if (geometryEqual(mergedGeometry, input.created.quadPoints)) {
-            return null;
-        }
-        return {
-            replacements: [],
-            projection: {
-                created: {
-                    ...input.created,
-                    quadPoints: mergedGeometry,
-                },
-                replacements: [],
-            } satisfies ITextMarkupSelectionProjection,
-        };
+        const normalized = unionTextMarkupGeometry([input.created.quadPoints]);
+        return geometryEqual(normalized, input.created.quadPoints) ? null : onlyCreated({ ...input.created, quadPoints: normalized });
     }
-    if (mergedGeometry.length === 0) {
+    // Replies live as PDF /IRT children on their parent highlight object; merging cannot move them.
+    const separate =
+        connected.filter(hasReplies).length > 1 || (input.canDelete !== undefined && connected.some((entity) => !input.canDelete!(entity)));
+    if (separate) {
+        const uncovered = subtractHighlightGeometry(
+            input.created.quadPoints,
+            connected.map((entity) => entity.quadPoints),
+        );
+        return onlyCreated(uncovered.length === 0 ? structuredClone(connected[0]!) : { ...input.created, quadPoints: uncovered });
+    }
+    const mergedGeometry = unionTextMarkupGeometry([...connected.map((entity) => entity.quadPoints), input.created.quadPoints]);
+    if (mergedGeometry.length === 0 || mergedGeometry.length > PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems) {
         return null;
     }
     const canonical = [...connected].sort(preferredHighlightIdentity)[0]!;
@@ -1389,6 +1431,7 @@ export function buildTextMarkupSelectionPlan(input: {
     created: ITextMarkupEntity;
     overlapCandidates: readonly ITextMarkupOverlapCandidate[];
     entities: readonly AnnotationEntity[];
+    canDelete?: ((entity: ITextMarkupEntity) => boolean) | undefined;
 }) {
     const byId = new Map(input.entities.map((entity) => [entity.identity.id, entity]));
     const seen = new Set<AnnotationId>();
