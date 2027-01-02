@@ -993,6 +993,16 @@ fn pdf_reads_explain_unavailable_targets() {
     let client = TestClient::new();
     let cx = client.context(&fake, Caller::External);
 
+    assert_eq!(
+        tool(&cx, "evb_document_readiness", json!({"tabId": "tab-a"}))["structuredContent"]["tabs"]
+            [0]["readiness"],
+        json!({
+            "status": "unknown",
+            "reasons": ["Convert to PDF only for editing, annotating, or OCR."],
+            "recommendations": [],
+        })
+    );
+
     let read = tool(
         &cx,
         "evb_read_document_pages",

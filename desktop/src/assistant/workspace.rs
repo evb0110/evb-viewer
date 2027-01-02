@@ -69,10 +69,11 @@ impl TabView {
         let readiness = match self.kind {
             Kind::Empty => json!({"status": "empty", "reasons": [], "recommendations": []}),
             Kind::Pdf => json!({"status": "unknown", "reasons": [], "recommendations": []}),
-            Kind::Djvu => json!({"status": "needs-preparation",
-                "reasons": ["DjVu text can be read and searched directly, but editing, annotations, bookmarks, page labels, and OCR require PDF conversion."],
-                "recommendations": [{"id": "convert-to-pdf", "title": "Convert to PDF",
-                    "reason": "Convert the DjVu document to PDF before editing, annotating, or running OCR."}]}),
+            Kind::Djvu => json!({
+                "status": "unknown",
+                "reasons": ["Convert to PDF only for editing, annotating, or OCR."],
+                "recommendations": [],
+            }),
         };
         let path = self.path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let identity = self
