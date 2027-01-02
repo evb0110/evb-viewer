@@ -162,7 +162,13 @@ async function importSources(files: TSource[], route: 'intent' | 'saf') {
             if (!isSupportedBrowserOpenFileName(file.name)) {
                 throw new Error('Unsupported document type');
             }
-            const ref = await storeHostLaunch(file.name, file.mime, await fetchSource(file, route), false);
+            const ref = await storeHostLaunch(
+                file.name,
+                file.mime,
+                await fetchSource(file, route),
+                false,
+                route === 'intent' ? { soleCopy: true } : undefined,
+            );
             refs.push(ref);
             if (file.ownedUri) {
                 try {
@@ -323,7 +329,7 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
         const ref = createBrowserDocumentRef('EVB.pdf', `engine-${jobId}`);
         // A failed hydration is not permission to create over an existing directory.
         if (!(await browserDocumentStore.ensureEntry(ref))) {
-            await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false, ref, true);
+            await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false, { ref, unsaved: true });
         }
         // Startup can restore a damaged manifest as a working tab. Read the entire committed
         // revision before releasing the service's only copy, including after a fresh import.

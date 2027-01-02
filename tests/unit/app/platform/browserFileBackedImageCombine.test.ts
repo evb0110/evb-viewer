@@ -87,6 +87,22 @@ describe('browser image combine into a stored document', () => {
         expect(storeMock.rewrite).toHaveBeenCalledWith(ref, `token-of-${ref}`, expect.any(Function), {
             combineScratch: true,
         });
+
+        await createCombinedPdfFromPaths(['browser://documents/b/scan-1.jpg'], undefined, {
+            fileName: 'scan-1.pdf',
+            kind: 'source',
+            retention: 'durable',
+            unsaved: false,
+        });
+        expect(storeMock.rewrite).toHaveBeenLastCalledWith(
+            'browser://documents/created-2/scan-1.pdf',
+            'token-of-browser://documents/created-2/scan-1.pdf',
+            expect.any(Function),
+            {
+                combineScratch: true,
+                imported: true,
+            },
+        );
         expect(engineMock.run).toHaveBeenCalledOnce();
         expect(engineMock.run).toHaveBeenCalledWith(
             {

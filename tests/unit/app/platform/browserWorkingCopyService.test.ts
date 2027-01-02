@@ -8,7 +8,9 @@ import { collectDocuments } from '@document-store/collectDocuments';
 import { decodeManifest, type IManifest, isDirty } from '@document-store/documentDirectory';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { readWorkspaceCheckpoints } from '@document-store/workspaceCheckpoint';
-import { browserDocumentStore as windowDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { collectOrInspectBrowserDocuments } from '@app/platform/browser/browserRecentSourceRoots';
+import { browserDocumentLockName, browserDocumentStore as windowDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { browserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
 import { browserPublication } from '@app/platform/browser/browserPublication';
 import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
 import { nameBrowserWorkspaceDirectory } from '@app/platform/browser/browserWorkspaceRecovery';
@@ -60,16 +62,6 @@ vi.mock('@app/platform/browser-api/browserPdfAppendBase', async (importOriginal)
                 : original.probeBrowserPdfSignedOrInconclusive(input, options),
     };
 });
-const combinedPdfRun = vi.hoisted(() => vi.fn());
-// The combine stores its output as the document the caller names; here its bytes come from `combinedPdfRun`.
-vi.mock('@app/platform/browser-api/createCombinedPdfFromPaths', () => ({
-    createCombinedPdfFromPaths: async (paths: string[], progress: unknown, output: { fileName: string }) =>
-        serviceState.store!.createStoredDocument(output.fileName, await combinedPdfRun(paths, progress), {
-            ...output,
-            mimeType: 'application/pdf',
-            saveKind: 'pdf',
-        }),
-}));
 const PDF_SOURCE_OPTIONS = {
     mimeType: 'application/pdf',
     kind: 'source',
@@ -123,6 +115,9 @@ async function defaultEngineImpl(job: { kind: string; options?: { operation?: st
     if (job.kind === 'pdf-structure') {
         return { output: null, report: { pageCount: 1, warnings: [] } };
     }
+    if (job.kind === 'images-to-pdf') {
+        return { output: new Blob([DECRYPTED_PDF], { type: 'application/pdf' }), report: { pageCount: inputs.length } };
+    }
     throw new Error(`Unexpected engine job in test: ${JSON.stringify(job)}`);
 }
 
@@ -154,7 +149,6 @@ describe('browser working-copy decryption', () => {
         normalizeAppendBaseRun.mockResolvedValue({ output: null });
         engineRun.mockReset();
         engineRun.mockImplementation(defaultEngineImpl);
-        combinedPdfRun.mockReset();
     });
 
     afterEach(async () => {
@@ -321,6 +315,100 @@ describe('browser working-copy decryption', () => {
         await browserDocumentStore.release(opened.workingPath);
         expect((await collectDocuments(durable, async () => () => {})).unsaved).toEqual([workingId]);
         await expect(browserDocumentStore.read(opened.workingPath)).resolves.toEqual(DECRYPTED_PDF);
+    });
+
+    it('opens a single file-backed picture clean, recovers edits, cleans up stored copies once Recent forgets it, and keeps sole-copy or multi-image opens unsaved', async () => {
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
+        const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'working-copy-single-image-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const durable = { port: createNodeStorePort(root), publication: browserPublication };
+        const stores = { durable, memory: { port: createMemoryStorePort(), publication: browserPublication } };
+        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue(stores);
+        vi.spyOn(windowDocumentStore, 'stores').mockResolvedValue(stores);
+        const windowId = 'single-image-window';
+        browserDocumentStore.onDirectoryEdited = (id) => nameBrowserWorkspaceDirectory(windowId, id);
+
+        // 1. Single picture from a real file opens clean, requires Save As on first save, and leaves no open lock on the source or raw image.
+        const rawImageRef = await browserDocumentStore.registerFile(
+            new File([new Uint8Array([0xff, 0xd8, 0xff])], 'photo.jpg', { type: 'image/jpeg' }),
+        );
+        const rawImageId = browserDocumentRefId(rawImageRef);
+        const opened = await openDocumentPaths([rawImageRef]);
+        if (opened?.kind !== 'pdf') {
+            throw new Error('Expected an opened PDF');
+        }
+        expect(opened).toMatchObject({ kind: 'pdf', requiresSaveAsOnFirstSave: true });
+        expect(opened).not.toHaveProperty('isGenerated');
+        const originalId = browserDocumentRefId(opened.originalPath);
+        const workingDoc = (await browserDocumentStore.requireEntry(opened.workingPath)).doc!;
+        expect(workingDoc.state()).toMatchObject({ dirty: false, destination: null });
+        expect(workingDoc.state().baseline).toMatch(/^content-v2:/u);
+        expect(browserDocumentStore.openEntries().map((entry) => entry.ref)).toEqual([opened.workingPath]);
+        expect(browserDocumentStore.getRecentFiles().map((item) => item.originalPath)).toEqual([opened.originalPath]);
+
+        // Unedited close deletes the working copy immediately; while Recent holds originalPath, collection keeps only originalPath and drops the raw image directory.
+        await browserDocumentStore.cleanupDetachedDocument(opened.workingPath);
+        const whileRecent = await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName);
+        expect(whileRecent.unsaved).toEqual([]);
+        expect(await durable.port.list('documents')).toEqual([originalId]);
+
+        // Once the Recent entry is removed, startup collection deletes the made PDF source too (nothing left on disk).
+        await browserDocumentStore.removeRecentFile(opened.originalPath);
+        const afterRecentRemoved = await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName);
+        expect(afterRecentRemoved.unsaved).toEqual([]);
+        expect(await durable.port.list('documents')).toEqual([]);
+        expect(rawImageId).not.toBe(originalId);
+
+        // 2. Editing an opened single picture still marks it dirty and keeps it for recovery across restart.
+        const secondImageRef = await browserDocumentStore.registerFile(
+            new File([new Uint8Array([0xff, 0xd8, 0xff])], 'edited.jpg', { type: 'image/jpeg' }),
+        );
+        const openedEdited = await openDocumentPaths([secondImageRef]);
+        if (openedEdited?.kind !== 'pdf') {
+            throw new Error('Expected an opened PDF');
+        }
+        const editedBytes = new TextEncoder().encode('%PDF-1.7\nedited picture\n');
+        const { token } = await browserDocumentStore.getDocumentRevision(openedEdited.workingPath);
+        await browserDocumentStore.write(openedEdited.workingPath, editedBytes, { expectedDocumentRevisionToken: token });
+        const editedWorkingId = browserDocumentRefId(openedEdited.workingPath);
+        const editedOriginalId = browserDocumentRefId(openedEdited.originalPath);
+        await browserDocumentStore.release(openedEdited.workingPath);
+        await browserDocumentStore.removeRecentFile(openedEdited.originalPath);
+        const afterRestart = await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName);
+        expect(afterRestart.unsaved).toEqual([editedWorkingId]);
+        expect(await durable.port.list('documents')).toEqual([editedWorkingId]);
+        expect(editedOriginalId).not.toBe(editedWorkingId);
+        await expect(browserDocumentStore.read(openedEdited.workingPath)).resolves.toEqual(editedBytes);
+        await browserDocumentStore.remove(openedEdited.workingPath);
+
+        // 3. A sole-copy single picture (web-page drop, Android share or "open with") must still open unsaved and recoverable.
+        const soleCopyRef = await browserDocumentStore.registerFile(
+            new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shared.png', { type: 'image/png' }),
+            { soleCopy: true },
+        );
+        const openedSoleCopy = await openDocumentPaths([soleCopyRef]);
+        if (openedSoleCopy?.kind !== 'pdf') {
+            throw new Error('Expected an opened PDF');
+        }
+        expect(openedSoleCopy).toMatchObject({ kind: 'pdf', isGenerated: true });
+        expect((await browserDocumentStore.requireEntry(openedSoleCopy.workingPath)).doc!.state()).toMatchObject({
+            dirty: true,
+            baseline: null,
+            destination: null,
+        });
+        const soleWorkingId = browserDocumentRefId(openedSoleCopy.workingPath);
+        await browserDocumentStore.release(openedSoleCopy.workingPath);
+        expect((await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName)).unsaved).toEqual([soleWorkingId]);
+        await browserDocumentStore.remove(openedSoleCopy.workingPath);
+
+        // 4. Opening multiple pictures together stays generated/unsaved.
+        const multiA = await browserDocumentStore.registerFile(new File([new Uint8Array([1])], 'a.jpg', { type: 'image/jpeg' }));
+        const multiB = await browserDocumentStore.registerFile(new File([new Uint8Array([2])], 'b.jpg', { type: 'image/jpeg' }));
+        const openedMulti = await openDocumentPaths([multiA, multiB]);
+        expect(openedMulti).toMatchObject({ kind: 'pdf', isGenerated: true });
+        if (openedMulti?.kind === 'pdf') {
+            await browserDocumentStore.remove(openedMulti.workingPath);
+        }
     });
 
     it('returns a typed wrong-password result without changing the encrypted working copy', async () => {

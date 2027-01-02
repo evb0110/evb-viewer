@@ -55,7 +55,7 @@ vi.mock('@vueuse/core', () => ({
     }),
 }));
 
-function createDragEvent(paths: string[], types: string[] = ['Files'], options: { defaultPrevented?: boolean } = {}) {
+function createDragEvent(paths: string[], types: string[] = ['Files'], options: { defaultPrevented?: boolean; uriList?: string } = {}) {
     const files = paths.map((path, index) => {
         const file = new File([], `file-${index}`);
         Object.defineProperty(file, 'path', {
@@ -72,6 +72,7 @@ function createDragEvent(paths: string[], types: string[] = ['Files'], options: 
                 types,
                 files,
                 dropEffect: 'none',
+                getData: (type: string) => (type === 'text/uri-list' ? (options.uriList ?? '') : ''),
             },
         },
         defaultPrevented: {
@@ -209,5 +210,43 @@ describe('useExternalFileDrop', () => {
 
         expect(cleanupFileMock).toHaveBeenCalledTimes(1);
         expect(cleanupFileMock).toHaveBeenCalledWith('/docs/a.pdf');
+    });
+
+    it('marks web-page and non-file URI drops as soleCopy while leaving OS file drops unmarked', async () => {
+        const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
+        browserDocumentStoreMock.registerFileWithOwnership.mockResolvedValue({
+            ref: requireDocumentRef('/docs/photo.jpg'),
+            created: true,
+        });
+
+        useExternalFileDrop({ openPathsInAppropriateTab });
+
+        // 1. Plain OS file drop (macOS/Windows)
+        capturedListeners.drop?.(createDragEvent(['/docs/photo.jpg'], ['Files']));
+        await flushDropQueue();
+        expect(browserDocumentStoreMock.registerFileWithOwnership).toHaveBeenLastCalledWith(expect.any(File));
+
+        // 2. Linux file-manager drop with file:// URI list
+        capturedListeners.drop?.(
+            createDragEvent(['/docs/photo.jpg'], ['Files', 'text/uri-list'], {
+                uriList: '# comment\nfile:///home/reader/photo.jpg\r\n',
+            }),
+        );
+        await flushDropQueue();
+        expect(browserDocumentStoreMock.registerFileWithOwnership).toHaveBeenLastCalledWith(expect.any(File));
+
+        // 3. Image dragged from a web page (text/html + Files)
+        capturedListeners.drop?.(createDragEvent(['/tmp/web.png'], ['text/html', 'Files']));
+        await flushDropQueue();
+        expect(browserDocumentStoreMock.registerFileWithOwnership).toHaveBeenLastCalledWith(expect.any(File), { soleCopy: true });
+
+        // 4. Non-file URI drop (https://)
+        capturedListeners.drop?.(
+            createDragEvent(['/tmp/web.png'], ['text/uri-list', 'Files'], {
+                uriList: 'https://example.com/photo.png\r\n',
+            }),
+        );
+        await flushDropQueue();
+        expect(browserDocumentStoreMock.registerFileWithOwnership).toHaveBeenLastCalledWith(expect.any(File), { soleCopy: true });
     });
 });

@@ -215,6 +215,7 @@ export interface IBrowserDocumentEntry {
     saveName: string;
     saveHandle: FileSystemFileHandle | null;
     sourceRef?: TDocumentRef;
+    soleCopy?: boolean;
     memoryOnly: boolean;
     fileSize: number;
     updatedAt: number;
@@ -239,6 +240,7 @@ interface IEntryOptions {
     retention?: TRetention;
     saveKind?: TSaveKind;
     sourceRef?: string;
+    soleCopy?: boolean;
     saveHandle?: FileSystemFileHandle | null;
 }
 
@@ -285,6 +287,7 @@ const entryMeta = (options: IEntryOptions, extra: TEntryMeta = {}): TEntryMeta =
         retention: options.retention ?? (kind === 'working' ? 'transient' : 'durable'),
         ...(options.saveKind ? { saveKind: options.saveKind } : {}),
         ...(options.sourceRef ? { sourceRef: parseDocumentRef(options.sourceRef) ?? undefined } : {}),
+        ...(options.soleCopy ? { soleCopy: true } : {}),
         ...extra,
     };
 };
@@ -550,6 +553,9 @@ export class BrowserDocumentStore {
             (options.saveHandle && !knownEntry?.saveHandle) ||
             (meta.retention === 'durable' && !knownEntry?.doc && !knownEntry?.saveHandle);
         if (known && knownEntry && !needsMore) {
+            if (options.soleCopy) {
+                knownEntry.soleCopy = true;
+            }
             return { ref: known, created: false };
         }
         const ref = options.ref ?? known ?? createBrowserDocumentRef(file.name);
@@ -1691,6 +1697,7 @@ export class BrowserDocumentStore {
             saveName: fileName,
             saveHandle: null,
             ...(meta.sourceRef ? { sourceRef: meta.sourceRef } : {}),
+            ...(meta.soleCopy ? { soleCopy: true } : {}),
             memoryOnly: false,
             fileSize: 0,
             updatedAt: Date.now(),
