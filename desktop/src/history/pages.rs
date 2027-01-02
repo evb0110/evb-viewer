@@ -228,9 +228,15 @@ impl PageMap {
 
     /// The zero-based page that shows what `page` showed: itself, else the first that has part of it.
     pub fn shown_on(&self, page: u32) -> Option<u32> {
-        let mut shared = self.shared.iter();
         self.map(page)
-            .or_else(|| shared.find_map(|(old, new)| (*old == page).then_some(*new)))
+            .or_else(|| self.sharing(page).next().map(|(_, new)| *new))
+    }
+
+    /// The pairs of `shared` for zero-based `page` of the document before.
+    fn sharing(&self, page: u32) -> impl Iterator<Item = &(u32, u32)> {
+        let from = self.shared.partition_point(|(old, _)| *old < page);
+        let pairs = self.shared[from..].iter();
+        pairs.take_while(move |(old, _)| *old == page)
     }
 
     /// Where a reader on `page` goes: the page that shows it, else the first surviving page after it,
@@ -319,10 +325,7 @@ impl PageMap {
         let mut shared = Vec::new();
         for (old, between) in &self.shared {
             shared.extend(place(*between).map(|new| (*old, new)));
-            let from = next.shared.partition_point(|(page, _)| page < between);
-            let on = next.shared[from..].iter();
-            let on = on.take_while(|(page, _)| page == between);
-            shared.extend(on.map(|(_, new)| (*old, *new)));
+            shared.extend(next.sharing(*between).map(|(_, new)| (*old, *new)));
         }
         for (between, new) in &next.shared {
             if let Some(Slot::From(old)) = self.pages.get(*between as usize) {
