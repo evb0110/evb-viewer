@@ -3851,7 +3851,7 @@ impl Viewer {
         self.cancel_reveal();
         self.input(
             "wheel",
-            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.coasting(), "stepped": wheel::notches(event.delta).is_some()}),
+            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.coasting()}),
         );
         match intent {
             wheel::Intent::Zoom { rate } => {
@@ -3869,6 +3869,11 @@ impl Viewer {
                     (-dx, -dy)
                 };
                 let notches = wheel::notches(event.delta);
+                self.note_motion(if notches.is_some() {
+                    "wheel"
+                } else {
+                    "trackpad"
+                });
                 let shown = self.scroll;
                 (self.wheel.glide).resume(now, [dx, dy], &mut self.scroll);
                 let (before, page) = (self.scroll, self.page);
@@ -5767,6 +5772,7 @@ impl Viewer {
             })
             .collect();
         let summaries = document.tiles.summarize_frame(&summary_inputs);
+        let measure_sharp = crate::app_log::interactions_enabled();
         let visible_area = |rect: Bounds<Pixels>| -> f64 {
             let hit = rect.intersect(&bounds);
             if hit.is_empty() {
@@ -5782,7 +5788,9 @@ impl Viewer {
         let mut page_bounds_list = Vec::with_capacity(page_plans.len());
         for ((page, probe, _), summary) in page_plans.iter().zip(&summaries) {
             let page_bounds = page.seen(bounds.origin, sf);
-            total_area += visible_area(page_bounds);
+            if measure_sharp {
+                total_area += visible_area(page_bounds);
+            }
             frame.pages.push(page_bounds);
             page_bounds_list.push(page_bounds);
             let Some(probe) = probe else {
@@ -5858,7 +5866,9 @@ impl Viewer {
             };
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             if !live && summary.all_ready {
-                sharp_area += visible_area(page_bounds);
+                if measure_sharp {
+                    sharp_area += visible_area(page_bounds);
+                }
                 if count_rows {
                     frame.counts.painted_rows += summary.ready_rows;
                 }
@@ -5918,7 +5928,9 @@ impl Viewer {
                         frame.images.push((rect, image.clone(), Some(key.clone())));
                     }
                     merge_painted_rects(&mut painted_rects);
-                    sharp_area += painted_rects.iter().map(|r| visible_area(*r)).sum::<f64>();
+                    if measure_sharp {
+                        sharp_area += painted_rects.iter().map(|r| visible_area(*r)).sum::<f64>();
+                    }
                     frame.painted_clips.push((page.page, painted_rects));
                 }
                 PageReveal::StandIns(stand_ins) => {
@@ -5980,11 +5992,13 @@ impl Viewer {
                 document.page_settled(probe.page, generation);
             }
         }
-        frame.sharp_share = if total_area > 0.0 {
-            (sharp_area / total_area).clamp(0.0, 1.0) as f32
-        } else {
-            1.0
-        };
+        if measure_sharp {
+            frame.sharp_share = if total_area > 0.0 {
+                (sharp_area / total_area).clamp(0.0, 1.0) as f32
+            } else {
+                1.0
+            };
+        }
         if placed.iter().any(|page| page.part.is_some()) {
             let clips = frame.images.iter().map(|(.., key)| {
                 let page = (placed.iter().zip(&frame.pages))
@@ -7003,7 +7017,8 @@ impl Render for Viewer {
                                 cx.stop_propagation();
                             }
                         });
-                        let paint_started = Instant::now();
+                        let interaction_paint = crate::app_log::interactions_enabled()
+                            .then(|| (Instant::now(), frame.picture_kind(strip.is_some())));
                         for page in &frame.pages {
                             paint_paper(window, *page, frame.zoom);
                         }
@@ -7013,8 +7028,6 @@ impl Render for Viewer {
                         for highlight in &frame.highlights {
                             highlight.paint_on_paper(window);
                         }
-                        let picture = crate::app_log::interactions_enabled()
-                            .then(|| frame.picture_kind(strip.is_some()));
                         let mut keys = Vec::with_capacity(frame.images.len());
                         // G08: a tile that cannot be painted is reported, not left white.
                         let mut failures = Vec::new();
@@ -7183,7 +7196,7 @@ impl Render for Viewer {
                                 .iter()
                                 .any(|(key, _)| key.page as usize == viewer.page);
                             let dropped = viewer.painted(keys, refused, window, cx);
-                            if let Some(picture) = picture {
+                            if let Some((paint_started, picture)) = interaction_paint {
                                 viewer.observe_painted_page(
                                     if failures.is_empty() {
                                         picture

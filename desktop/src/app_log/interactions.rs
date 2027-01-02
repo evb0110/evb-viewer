@@ -237,6 +237,7 @@ pub(crate) fn capture_interactions<R>(f: impl FnOnce() -> R) -> (R, Vec<Event>) 
     }
 }
 
+#[inline]
 pub(crate) fn interactions_enabled() -> bool {
     #[cfg(test)]
     if CAPTURE.with(|c| c.borrow().is_some()) {

@@ -4128,7 +4128,11 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
-    let link = lock.view_link.clone();
+    let link = if frames::on() {
+        lock.view_link.clone()
+    } else {
+        None
+    };
     drop(lock);
     frames.begin_frame();
     let options = RequestFrameOptions {
@@ -4159,7 +4163,11 @@ fn draw_after_input(this: &AnyObject) {
         return;
     }
     let view_link = view_link.clone();
-    let link = lock.view_link.clone();
+    let link = if frames::on() {
+        lock.view_link.clone()
+    } else {
+        None
+    };
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };

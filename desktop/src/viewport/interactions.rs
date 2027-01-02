@@ -83,7 +83,9 @@ impl Observations {
 
 impl Drop for Observations {
     fn drop(&mut self) {
-        self.flush_active(evb_pointer::frames::now());
+        if self.active_motion.is_some() {
+            self.flush_active(evb_pointer::frames::now());
+        }
     }
 }
 
@@ -330,6 +332,9 @@ impl Viewer {
     }
 
     pub(super) fn command_event(&mut self, action: Action, source: Origin, decision: &'static str) {
+        if !app_log::interactions_enabled() {
+            return;
+        }
         if decision == "dispatched" {
             use crate::shell::catalog::Command::{NavigateBack, NavigateForward};
             if matches!(
@@ -347,8 +352,15 @@ impl Viewer {
         });
     }
 
+    #[inline]
     pub(super) fn note_motion(&mut self, cause: &'static str) {
-        if !app_log::interactions_enabled() || self.document.is_none() {
+        if app_log::interactions_enabled() {
+            self.note_motion_enabled(cause);
+        }
+    }
+
+    fn note_motion_enabled(&mut self, cause: &'static str) {
+        if self.document.is_none() {
             return;
         }
         let now = evb_pointer::frames::now();
@@ -429,9 +441,6 @@ impl Viewer {
             return;
         }
         let motion_cause = match kind {
-            "wheel" if detail["zoom"] == true => Some("zoom"),
-            "wheel" if detail["stepped"] == true => Some("wheel"),
-            "wheel" => Some("trackpad"),
             "pinch" | "zoom-area" => Some("zoom"),
             "key" => match detail["key"].as_str() {
                 Some("up" | "down" | "left" | "right" | "space") => Some("keys"),
