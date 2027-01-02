@@ -545,9 +545,15 @@ impl<I> Tiles<I> {
         let start = self.rested.iter().filter_map(|key| self.entries.get(key));
         let start = start.filter(|entry| !entry.wanted);
         let beside = cap + start.map(|entry| lease_bytes(&entry.lease)).sum::<u64>();
-        let start_stays = beside <= ledger.share();
+        let start_stays = !self.rested.is_empty() && beside <= ledger.share();
         let target = if start_stays { beside } else { cap }.min(ledger.share());
         (start_stays, headroom_cpu, headroom_combined, target)
+    }
+
+    /// Whether a page sends its tiles to the graphics card before it is whole. Only in a scroll
+    /// from a view at rest that has its room beside the cap: not after a zoom or in a small store.
+    pub fn sends_unseen(&self, ledger: &Ledger) -> bool {
+        self.reserve_budget(ledger).0
     }
 
     pub fn clear_held(&mut self, retire_unwanted: bool, ledger: &mut Ledger) {
@@ -8090,6 +8096,35 @@ mod tests {
         assert_eq!(after, before + 8 * bytes);
         assert_eq!(run(48, true), run(48, false));
         assert!(!run(48, true).0, "the rows ahead need its room here");
+    }
+
+    /// Waiting tiles go to the graphics card early only in a scroll from a view at rest that has
+    /// its room beside the cap: not before resting, not after a zoom, and not in a small store.
+    #[test]
+    fn unseen_tiles_go_early_only_in_a_scroll_from_rest_with_room() {
+        let bytes = key(1, 1, 1.0, 0).bytes();
+        let view =
+            |page: u32| -> Vec<TileKey> { (0..8).map(|x| key(1, page, 1.0, x * 512)).collect() };
+        let mut ledger = limited(bytes * 100, 2, 1);
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(view(2), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        assert!(!tiles.sends_unseen(&ledger), "not rested yet");
+        tiles.rest_at(&view(2));
+        tiles.plan(view(3), &mut ledger);
+        assert!(tiles.sends_unseen(&ledger), "scroll from rest with room");
+        tiles.forget_rest();
+        assert!(!tiles.sends_unseen(&ledger), "zoom gave up the rested view");
+        ends_empty(&mut tiles, &mut ledger);
+
+        let mut small = limited(bytes * 24, 2, 1);
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(view(2), &mut small);
+        settle(&mut tiles, &mut small, 10);
+        tiles.rest_at(&view(2));
+        tiles.plan(view(3), &mut small);
+        assert!(!tiles.sends_unseen(&small), "no room beside the cap");
+        ends_empty(&mut tiles, &mut small);
     }
 
     #[test]
