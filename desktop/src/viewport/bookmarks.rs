@@ -1506,6 +1506,20 @@ impl Viewer {
         }));
     }
 
+    fn sticky_bookmark<'a>(
+        sidebar: Option<&'a super::tab::Sidebar>,
+        relocated: Option<&'a Path>,
+        tree: &[Value],
+    ) -> Option<&'a Path> {
+        let sidebar = sidebar?;
+        let active = sidebar.outline.active.as_ref()?;
+        if std::ptr::eq(&*sidebar.outline.cache.as_ref()?.tree, tree) {
+            Some(active)
+        } else {
+            relocated
+        }
+    }
+
     fn reading_place(&mut self) -> Option<&ReadingPlace> {
         let tree = self.bookmark_tree()?;
         let place = &mut self.reading;
@@ -1513,14 +1527,8 @@ impl Viewer {
         if !std::ptr::eq(&**source, &*tree) {
             return None;
         }
-        let sticky = self.tab.sidebar.as_ref().and_then(|s| {
-            let active = s.outline.active.as_ref()?;
-            if std::ptr::eq(&*s.outline.cache.as_ref()?.tree, &*tree) {
-                Some(active)
-            } else {
-                place.relocated.as_ref()
-            }
-        });
+        let sticky =
+            Self::sticky_bookmark(self.tab.sidebar.as_ref(), place.relocated.as_ref(), &tree);
         if place.page != self.page || place.sticky.as_ref() != sticky {
             place.page = self.page;
             place.sticky = sticky.cloned();
@@ -1537,7 +1545,16 @@ impl Viewer {
     /// The chapter `page` is in. After a change of the bookmarks the last names stay until the new ones are read.
     pub(super) fn chapter_title(&self, page: usize) -> Option<&str> {
         let (tree, index) = self.reading.index.as_ref()?;
-        shown_title(tree, &index.resolve_active(page, None)?)
+        let sticky = (page == self.page)
+            .then(|| {
+                Self::sticky_bookmark(
+                    self.tab.sidebar.as_ref(),
+                    self.reading.relocated.as_ref(),
+                    tree,
+                )
+            })
+            .flatten();
+        shown_title(tree, &index.resolve_active(page, sticky)?)
     }
 
     pub(super) fn reading_title(&mut self) -> Option<SharedString> {

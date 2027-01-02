@@ -2641,7 +2641,7 @@ impl Viewer {
         let key = format!("all-hit-{flat_pos}");
         let page = strings
             .text("searchResults.page")
-            .replace("{page}", &results::printed_page(&labels, hit.page_number));
+            .replace("{page}", &labels.printed_page(hit.page_number as usize));
         let match_label = strings
             .text("searchResults.match")
             .replace("{index}", &(hit.page_match_index + 1).to_string());

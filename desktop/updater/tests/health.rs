@@ -561,159 +561,70 @@ fn a_marker_that_cannot_be_written_refuses_the_install() {
     assert!(profile.names().is_empty());
 }
 
-// Candidate evidence: launch, inspected restored session, clean next start.
+// Candidate evidence: one usable start.
 
+/// A power cut or a forced end says nothing against a version that was usable.
 #[test]
-fn a_candidate_is_healthy_only_with_all_three_pieces_of_evidence() {
+fn one_usable_start_settles_it_however_the_next_ones_end() {
     let profile = Profile::new();
     let _ = profile.store().commit_install("2.0.0").unwrap();
-
-    let first = profile.store();
-    let startup = first.record_startup("2.0.0").unwrap();
+    for failed in 0..2 {
+        let startup = profile.store().record_startup("2.0.0").unwrap();
+        assert_eq!(startup.ticket.candidate_start(), Some(failed + 1));
+        assert_eq!(
+            startup.candidate,
+            CandidateStatus::Tracked(CandidateHealth::Pending)
+        );
+    }
+    let store = profile.store();
+    let startup = store.record_startup("2.0.0").unwrap();
     assert!(startup.legacy.as_ref().unwrap().installation_applied);
-    assert_eq!(
-        startup.candidate,
-        CandidateStatus::Tracked(CandidateHealth::Pending)
-    );
-    assert_eq!(startup.ticket.candidate_start(), Some(1));
     profile.set_now(1_700_000_000_100);
-    let launch = first.record_launch(&startup.ticket).unwrap();
+    let launch = store.record_launch(&startup.ticket).unwrap();
     assert!(launch.legacy_cleared);
-    assert!(!launch.clean_start_recorded);
     assert_eq!(
         launch.candidate,
-        CandidateStatus::Tracked(CandidateHealth::Pending)
+        CandidateStatus::Tracked(CandidateHealth::Healthy)
     );
     assert!(!profile.file(LEGACY_MARKER_FILE).exists());
-    profile.set_now(1_700_000_000_200);
-    assert_eq!(
-        first.record_session_inspected(&startup.ticket, 4).unwrap(),
-        CandidateStatus::Tracked(CandidateHealth::Pending)
-    );
-    first.record_clean_shutdown(&startup.ticket).unwrap();
-    drop(first);
-
-    let second = profile.store();
-    let startup = second.record_startup("2.0.0").unwrap();
-    assert_eq!(startup.legacy, None);
-    assert!(startup.ticket.previous_exit_clean());
-    profile.set_now(1_700_000_000_300);
-    let launch = second.record_launch(&startup.ticket).unwrap();
-    assert!(launch.clean_start_recorded);
-    assert_eq!(
-        launch.candidate,
-        CandidateStatus::Tracked(CandidateHealth::Healthy)
-    );
-
-    let record = second.candidate_record().unwrap();
-    assert_eq!(
-        (record.launch.unwrap().start, record.launch.unwrap().at),
-        (1, 1_700_000_000_100)
-    );
-    let inspection = record.session_inspection.unwrap();
-    assert_eq!(
-        (inspection.start, inspection.at, inspection.documents),
-        (1, 1_700_000_000_200, 4)
-    );
-    assert_eq!(
-        (
-            record.clean_start.unwrap().start,
-            record.clean_start.unwrap().at
-        ),
-        (2, 1_700_000_000_300)
-    );
-    assert_eq!(record.failed_starts, 0);
-    second.record_clean_shutdown(&startup.ticket).unwrap();
-    drop(second);
+    let record = store.candidate_record().unwrap();
+    assert_eq!((record.starts, record.failed_starts), (3, 2));
+    let launch = record.launch.unwrap();
+    assert_eq!((launch.start, launch.at), (3, 1_700_000_000_100));
 
     let before = fs::read(profile.file(CANDIDATE_RECORD_FILE)).unwrap();
-    let third = profile.store();
-    let startup = third.record_startup("2.0.0").unwrap();
-    assert_eq!(
-        startup.candidate,
-        CandidateStatus::Tracked(CandidateHealth::Healthy)
-    );
-    assert_eq!(
-        startup.ticket.candidate_start(),
-        None,
-        "tracking has stopped"
-    );
-    third.record_launch(&startup.ticket).unwrap();
+    for _ in 0..4 {
+        let startup = profile.store().record_startup("2.0.0").unwrap();
+        assert_eq!(
+            startup.candidate,
+            CandidateStatus::Tracked(CandidateHealth::Healthy)
+        );
+        assert_eq!(
+            startup.ticket.candidate_start(),
+            None,
+            "tracking has stopped"
+        );
+    }
     assert_eq!(
         fs::read(profile.file(CANDIDATE_RECORD_FILE)).unwrap(),
         before
     );
 }
 
+/// What a version up to 0.2.8 wrote after three forced ends of a usable one.
 #[test]
-fn a_crash_after_inspection_withholds_the_clean_start() {
+fn a_usable_version_that_was_called_failing_is_healthy() {
     let profile = Profile::new();
-    let _ = profile.store().commit_install("2.0.0").unwrap();
-
-    let first = profile.store();
-    let startup = first.record_startup("2.0.0").unwrap();
-    first.record_launch(&startup.ticket).unwrap();
-    first.record_session_inspected(&startup.ticket, 1).unwrap();
-    drop(first); // Crash: no clean shutdown.
-
-    let second = profile.store();
-    let startup = second.record_startup("2.0.0").unwrap();
-    assert!(!startup.ticket.previous_exit_clean());
-    let launch = second.record_launch(&startup.ticket).unwrap();
-    assert!(!launch.clean_start_recorded);
-    assert_eq!(
-        launch.candidate,
-        CandidateStatus::Tracked(CandidateHealth::Pending)
-    );
-    assert_eq!(second.candidate_record().unwrap().failed_starts, 1);
-    second.record_clean_shutdown(&startup.ticket).unwrap();
-    drop(second);
-
-    let third = profile.store();
-    let startup = third.record_startup("2.0.0").unwrap();
-    assert!(
-        third
-            .record_launch(&startup.ticket)
-            .unwrap()
-            .clean_start_recorded
+    write(
+        &profile.file(CANDIDATE_RECORD_FILE),
+        r#"{"version":1,"candidateVersion":"2.0.0","starts":4,"failedStarts":3,
+            "openStart":{"start":4,"launched":true},"launch":{"start":1,"at":1},
+            "sessionInspection":null,"cleanStart":null}"#,
     );
     assert_eq!(
-        third.candidate_status("2.0.0"),
+        profile.store().record_startup("2.0.0").unwrap().candidate,
         CandidateStatus::Tracked(CandidateHealth::Healthy)
     );
-}
-
-#[test]
-fn launch_and_inspection_in_one_run_are_not_a_clean_start() {
-    let profile = Profile::new();
-    let _ = profile.store().commit_install("2.0.0").unwrap();
-    let store = profile.store();
-    let startup = store.record_startup("2.0.0").unwrap();
-    store.record_session_inspected(&startup.ticket, 0).unwrap();
-    store.record_launch(&startup.ticket).unwrap();
-    assert!(
-        !store
-            .record_launch(&startup.ticket)
-            .unwrap()
-            .clean_start_recorded
-    );
-    assert_eq!(
-        store.candidate_status("2.0.0"),
-        CandidateStatus::Tracked(CandidateHealth::Pending)
-    );
-}
-
-#[test]
-fn a_shutdown_before_launch_is_a_failed_start() {
-    let profile = Profile::new();
-    let _ = profile.store().commit_install("2.0.0").unwrap();
-    let first = profile.store();
-    let startup = first.record_startup("2.0.0").unwrap();
-    first.record_clean_shutdown(&startup.ticket).unwrap();
-    drop(first);
-    let startup = profile.store().record_startup("2.0.0").unwrap();
-    assert!(!startup.ticket.previous_exit_clean());
-    assert_eq!(profile.store().candidate_record().unwrap().failed_starts, 1);
 }
 
 #[test]
@@ -765,7 +676,6 @@ fn the_next_candidate_replaces_the_previous_record() {
     let startup = store.record_startup("2.0.0").unwrap();
     store.record_launch(&startup.ticket).unwrap();
     let _ = store.commit_install("3.0.0").unwrap();
-    store.record_clean_shutdown(&startup.ticket).unwrap();
     drop(store);
 
     let store = profile.store();
@@ -818,9 +728,7 @@ fn evidence_from_an_earlier_start_is_ignored() {
     let current = profile.store().record_startup("2.0.0").unwrap().ticket;
     assert!(!store.record_launch(&stale).unwrap().legacy_cleared);
     assert_eq!(store.legacy_marker().unwrap().startup_attempts, 2.0);
-    store.record_session_inspected(&stale, 2).unwrap();
-    let record = store.candidate_record().unwrap();
-    assert_eq!((record.launch, record.session_inspection), (None, None));
+    assert_eq!(store.candidate_record().unwrap().launch, None);
     store.record_launch(&current).unwrap();
     assert_eq!(store.candidate_record().unwrap().launch.unwrap().start, 2);
 }

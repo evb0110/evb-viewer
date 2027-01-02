@@ -344,7 +344,7 @@ trait Installer: Send + Sync {
     fn setup_runs(&self) -> bool {
         false
     }
-    /// Whether an open handoff ends without a usable page. Then nothing is
+    /// Whether an open handoff ends without a usable start. Then nothing is
     /// confirmed, and only [`Updates::look_again`] reads it after the start.
     fn ends_by_itself(&self) -> bool {
         false
@@ -964,23 +964,32 @@ impl Updates {
         Some(staging)
     }
 
+    /// The check that nobody asked for. An offer or a download stays as it is until
+    /// there is an answer, and without one.
+    pub fn check_quietly(&mut self) -> Option<Job> {
+        let ready = match &self.state {
+            State::Ready(tag) => Some(tag.clone()),
+            State::Available(..) => None,
+            _ => return self.check(),
+        };
+        let attempt = self.new_attempt();
+        let engine = self.engine.clone()?;
+        Some(Job {
+            attempt,
+            staging: None,
+            gate: None,
+            work: Box::new(move |_| {
+                Ok(match engine.ask() {
+                    Ok(selection) if !ready.is_some_and(|tag| selection.selects(&tag)) => {
+                        engine.checked(selection)
+                    }
+                    _ => Done::Cancelled,
+                })
+            }),
+        })
+    }
+
     pub fn check(&mut self) -> Option<Job> {
-        if let State::Ready(tag) = &self.state {
-            let tag = tag.clone();
-            let attempt = self.new_attempt();
-            let engine = self.engine.clone()?;
-            return Some(Job {
-                attempt,
-                staging: None,
-                gate: None,
-                work: Box::new(move |_| {
-                    Ok(match engine.ask() {
-                        Ok(selection) if !selection.selects(&tag) => engine.checked(selection),
-                        _ => Done::Cancelled,
-                    })
-                }),
-            });
-        }
         if self.stopping()
             || !matches!(
                 self.state,
@@ -1462,7 +1471,11 @@ impl Updates {
                     {
                         return Ok(engine.offer_again());
                     }
-                    Err(refusal @ (Refusal::Unavailable(_) | Refusal::Busy)) => {
+                    Err(
+                        refusal @ (Refusal::Unavailable(_)
+                        | Refusal::RateLimited(_)
+                        | Refusal::Busy),
+                    ) => {
                         return Ok(Done::Kept(refusal));
                     }
                     Err(refusal) => return Err(refusal),
@@ -1493,7 +1506,7 @@ impl Updates {
         })
     }
 
-    /// Work for a background thread at the first drawn page or Start page. Only
+    /// Work for a background thread once the app shows that it is usable. Only
     /// after it does an update give up the version it replaced.
     pub fn confirm_start(&mut self) -> Option<Confirmation> {
         self.usable = true;
@@ -1546,7 +1559,7 @@ impl Updates {
         Some(report)
     }
 
-    /// Instead of [`Self::confirm_start`] in an app that quits before a usable page.
+    /// Instead of [`Self::confirm_start`] in an app that quits before it is usable.
     pub fn report_start(&self) -> Result<(), String> {
         match &self.unconfirmed {
             Some((installer, running)) => installer.report(running),
@@ -1558,22 +1571,6 @@ impl Updates {
         self.health
             .as_ref()
             .map(|h| h.store.record_launch(&h.ticket))
-    }
-
-    pub fn record_session_inspected(
-        &self,
-        documents: u32,
-    ) -> Option<Result<CandidateStatus, HealthError>> {
-        self.health
-            .as_ref()
-            .map(|h| h.store.record_session_inspected(&h.ticket, documents))
-    }
-
-    /// Ordinary quit or Event::Exit, only once exit is irrevocable.
-    pub fn record_clean_shutdown(&self) -> Option<Result<CandidateStatus, HealthError>> {
-        self.health
-            .as_ref()
-            .map(|h| h.store.record_clean_shutdown(&h.ticket))
     }
 }
 
