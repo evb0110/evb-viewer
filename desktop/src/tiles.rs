@@ -3319,8 +3319,12 @@ impl<I> Tiles<I> {
 
     /// Ends a painted frame. Tiles retired before the previous frame are no
     /// longer referenced by the renderer: their images drop and their
-    /// leases go back. Returns the images to drop from the window.
-    pub fn frame_painted(&mut self, ledger: &mut Ledger) -> Vec<I> {
+    /// leases go back. What neither of the last two frames showed keeps one copy:
+    /// it is uploaded again when it comes back. Returns the images to drop from the window.
+    pub fn frame_painted(&mut self, ledger: &mut Ledger) -> Vec<I>
+    where
+        I: Clone,
+    {
         self.frame += 1;
         let frame = self.frame;
         let mut dropped = Vec::new();
@@ -3334,6 +3338,18 @@ impl<I> Tiles<I> {
                 dropped.extend(image);
             } else {
                 index += 1;
+            }
+        }
+        for (key, entry) in &mut self.entries {
+            // A held frame paints its tiles without naming them here.
+            if let State::Retained(image) = &entry.state
+                && entry.lease.gpu() > 0
+                && entry.painted + 2 < frame
+                && !(entry.thumbnail || entry.base || self.held.contains(key))
+            {
+                ledger.charge_gpu(&mut entry.lease, 0);
+                dropped.push(image.clone());
+                released = true;
             }
         }
         if released && (self.ahead_deferred || self.held_deferred) {

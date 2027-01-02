@@ -2971,6 +2971,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What left the glass keeps one copy, so a large window has room for two old views: the
+    /// page just passed and the view the motion began at. Four tiles come in each frame.
+    #[gpui::test]
+    fn a_large_window_keeps_the_page_just_passed_and_the_start(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("two-old-views", cx);
+        let (width, height) = (1513.0, 920.0);
+        let area = gpui::Bounds::new(Default::default(), gpui::size(px(width), px(height)));
+        let mut generation = 1000;
+        let mut frame = |way: f64, tiles: usize, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_micros(16_667));
+            view.update(cx, |viewer, cx| {
+                if way != 0.0 {
+                    viewer.scroll_by(0.0, way * f64::from(height) / 6.0);
+                }
+                viewer.prepare(area, 2.0, false, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                let gone = |key: &&TileKey| doc.tiles.image(key).is_none();
+                let missing = viewer.planned.iter().filter(gone).count();
+                for key in &viewer.planned {
+                    doc.tiles.painted(key, &mut viewer.ledger);
+                }
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                let mut drawn = Vec::new();
+                while drawn.len() < tiles
+                    && let Some(key) = doc.tiles.next_visible_request(generation, &viewer.ledger)
+                {
+                    doc.tiles.delivered(generation, true, &mut viewer.ledger);
+                    let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                    doc.tiles.uploaded(&key, image, &mut viewer.ledger);
+                    drawn.push(key);
+                    generation += 1;
+                }
+                (missing, drawn)
+            })
+        };
+        for (on, back) in [(3, 1), (8, 8)] {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+                let page = PageBox {
+                    view_box: [0.0, 0.0, 612.0, 792.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                doc.pages = vec![page; 30];
+                doc.pages_generation += 1;
+                viewer.continuous = true;
+                viewer.zoom = super::super::Zoom::Manual(4.04);
+                viewer.clear_quiet();
+                viewer.prepare(area, 2.0, false, cx);
+                viewer.jump(4);
+                viewer.clear_page_turn_hold();
+                viewer.clear_quiet();
+            });
+            for _ in 0..40 {
+                frame(0.0, usize::MAX, cx);
+            }
+            let (mut missing, mut drawn) = (0, Vec::new());
+            for way in [vec![1.0; on * 6], vec![-1.0; back * 6]].concat() {
+                let (gone, came) = frame(way, 4, cx);
+                missing = gone;
+                drawn.extend(came);
+            }
+            assert_eq!(missing, 0, "missing at the end of {on} on, {back} back");
+            if back == 1 {
+                let once: std::collections::HashSet<_> = drawn.iter().collect();
+                assert_eq!(drawn.len(), once.len(), "drawn twice");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn no_tidying_while_moving_and_once_after_stillness(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("step1-tidy", cx);
