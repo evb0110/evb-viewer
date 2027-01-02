@@ -1,8 +1,7 @@
 //! The one owner of the session across windows: the open documents, the checkpoint writer, recent
 //! files, the start-up claim and restore, activation routing, and quit.
 //!
-//! Hooks for the release track's updater (section 13): `on_session_inspected` runs once the start-up
-//! claim has decided what the session holds, with the number of documents it brought back. The clean
+//! `on_session_inspected` runs once the start-up claim has decided what the session holds. The clean
 //! quit needs no hook of its own: `quit` closes every window only after its unsaved work is settled,
 //! and the last window's close quits through the shutdown owner (`application::shutdown`), which
 //! ends with GPUI's `on_app_quit` handlers. A system shutdown skips the prompts: `preserve` makes
@@ -68,13 +67,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What the start-up claim found, for the updater's install admission.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SessionInspected {
-    pub documents: usize,
-}
-
-type Inspected = Box<dyn FnOnce(SessionInspected, &mut App)>;
+type Inspected = Box<dyn FnOnce(&mut App)>;
 
 enum Job {
     Write {
@@ -377,7 +370,7 @@ pub struct Session {
     next_reopen_wait_id: u64,
     next_quit_attempt: u64,
     recent: history::History,
-    inspected: Option<SessionInspected>,
+    inspected: bool,
     inspection: Option<Inspection>,
     /// The claim is complete and its windows are open. Unlike `inspected` this does not ask
     /// whether every file could be opened.
@@ -502,7 +495,7 @@ pub fn install(
         next_key: 0,
         next_reopen_wait_id: 0,
         next_quit_attempt: 0,
-        inspected: None,
+        inspected: false,
         inspection: None,
         settled: false,
         waiting: Vec::new(),
@@ -660,14 +653,12 @@ pub fn set_next_exports(exports: Exports, cx: &mut App) {
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
-pub fn on_session_inspected(
-    callback: impl FnOnce(SessionInspected, &mut App) + 'static,
-    cx: &mut App,
-) {
+pub fn on_session_inspected(callback: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     let session = cx.global_mut::<Session>();
-    match session.inspected {
-        Some(inspected) => cx.defer(move |cx| callback(inspected, cx)),
-        None => session.waiting.push(Box::new(callback)),
+    if session.inspected {
+        cx.defer(callback);
+    } else {
+        session.waiting.push(Box::new(callback));
     }
 }
 
@@ -722,16 +713,15 @@ fn inspected(documents: usize, cx: &mut App) {
 }
 
 fn publish_inspection(documents: usize, cx: &mut App) {
-    let inspected = SessionInspected { documents };
     let session = cx.global_mut::<Session>();
-    session.inspected = Some(inspected);
+    session.inspected = true;
     let waiting = std::mem::take(&mut session.waiting);
     log(
         json!({"event": "session-inspected", "documents": documents}),
         cx,
     );
     for callback in waiting {
-        callback(inspected, cx);
+        callback(cx);
     }
 }
 
@@ -1295,8 +1285,10 @@ pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
 }
 
 pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
+    let opening = window::opening(cx);
     cx.windows()
         .into_iter()
+        .filter(|h| Some(h.window_id()) != opening)
         .filter_map(WorkspaceHandle::of)
         .collect()
 }
@@ -1317,7 +1309,7 @@ fn restart_state(cx: &App) -> crate::viewport::RestartState {
         .into_iter()
         .filter(|&window| !is_about_window(window, cx))
         .count();
-    if !(session.settled || session.inspected.is_some())
+    if !(session.settled || session.inspected)
         || session.quitting.is_some()
         || !session.extracting.is_empty()
         || windows.is_empty()
@@ -3887,7 +3879,8 @@ pub async fn start(
                     cx,
                 )
             });
-            let _ = done.await;
+            // Without a window there is no Start page either.
+            empty_start &= done.await.is_ok();
         }
         _ => {}
     }
@@ -4240,7 +4233,7 @@ fn finish_next_import(cx: &mut App) {
 
 /// Once there is a window to tell it in.
 pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &mut App) {
-    on_session_inspected(move |_, cx| tell_about_next(notice, cx), cx);
+    on_session_inspected(move |cx| tell_about_next(notice, cx), cx);
 }
 
 fn tell_about_next(notice: NextNotice, cx: &mut App) {

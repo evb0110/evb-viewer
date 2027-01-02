@@ -695,7 +695,6 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
 /// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
 /// Explorer starts for a selected picture ends here, so the list grows with them.
 fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) -> bool {
-    update::set_empty_start(false, cx);
     update::interrupt_install(cx);
     if !update::accepting(cx) {
         crate::app_log::info(&format!(
@@ -738,7 +737,6 @@ fn submit_with(
     }
     // An activation which arrives during revalidation wins over an update.
     // Do not acknowledge a forwarded open only to quit before presenting it.
-    update::set_empty_start(false, cx);
     update::interrupt_install(cx);
     if !update::accepting(cx) {
         crate::app_log::info(&format!(
@@ -1213,7 +1211,6 @@ pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
         Activation::Open(paths) => paths,
         Activation::Combine { combine } => return submit_to_combine(combine, cx),
         Activation::OverLimit { attempted } => {
-            update::set_empty_start(false, cx);
             report_limit(attempted as usize, true, cx);
             return true;
         }
@@ -1296,17 +1293,19 @@ pub fn run(
     let is_installed = installed_profile.is_some();
     // Before anything else that can end the start: it keeps unsaved work from an older version.
     let chosen = chosen.transpose().map_err(failure)?;
-    let store = crate::store::Store::for_session(owner, chosen).map_err(failure)?;
+    let (first_place, inspect) =
+        crate::store::Store::for_session(owner, chosen).map_err(failure)?;
     let recent = crate::workspace::recent::Recent::load(profile.as_deref(), is_installed)
         .map_err(failure)?;
-    let store_root = store.as_ref().map(|store| store.root().to_owned());
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => {
+            let _store = inspect();
             #[cfg(windows)]
-            startup::installing_notice(store, &settings.active.strings);
+            startup::installing_notice(_store, &settings.active.strings);
             return Ok(());
         }
         Some(evb_desktop::updates::Launch::StillInstalling) => {
+            let _store = inspect();
             #[cfg(target_os = "linux")]
             startup::still_installing(&settings.active.strings);
             return Ok(());
@@ -1333,23 +1332,10 @@ pub fn run(
     app.on_reopen(move |_| {
         let _ = reopen.unbounded_send(Activation::Reopen);
     });
-    app.run(move |cx| {
-        #[cfg(target_os = "macos")]
-        dock::refresh();
-        if crate::version::is_packaged() {
-            // The installer's shortcuts carry the same ID, so a pinned icon
-            // and the running window share one taskbar button.
-            cx.set_app_identity(
-                crate::version::Identity::THIS_BUILD.bundle_id(),
-                crate::version::product_name(),
-            );
-        }
-        field::install(cx);
-        cx.set_global(settings);
-        crate::ui::install(cx);
-        Settings::follow_text_size(cx);
-        crate::ui::motion::follow_system(cx);
-        crate::ui::contrast::follow_system(cx);
+    let start = move |store: Option<crate::store::Store>,
+                      close: Rc<std::cell::Cell<bool>>,
+                      cx: &mut App| {
+        let store_root = store.as_ref().map(|store| store.root().to_owned());
         if let Some(updates) = updates {
             update::install(updates, cx);
         }
@@ -1417,7 +1403,6 @@ pub fn run(
                 })
                 .detach();
         }
-        update::observe_session(cx);
         crate::shell::install(cx);
         crate::assistant::runtime::install(
             (!diagnostic).then(profile_root).and_then(Result::ok),
@@ -1514,19 +1499,62 @@ pub fn run(
             let mut empty_start = no_file_argument && empty_start;
             cx.update(|cx| {
                 while let Ok(event) = rx.try_recv() {
-                    empty_start &= !handle_activation(event, cx);
+                    if handle_activation(event, cx) {
+                        empty_start = false;
+                        close.set(false);
+                    }
+                }
+                if close.get() {
+                    session::quit(cx);
                 }
                 if let Some(startup) = startup {
                     update::activation_ready(startup, cx);
                 }
                 if empty_start {
-                    update::set_empty_start(true, cx);
-                    cx.refresh_windows();
+                    update::page_ready(cx);
                 }
             });
             while let Some(event) = rx.next().await {
                 cx.update(|cx| handle_activation(event, cx));
             }
+        })
+        .detach();
+    };
+    app.run(move |cx| {
+        #[cfg(target_os = "macos")]
+        dock::refresh();
+        if crate::version::is_packaged() {
+            // The installer's shortcuts carry the same ID, so a pinned icon
+            // and the running window share one taskbar button.
+            cx.set_app_identity(
+                crate::version::Identity::THIS_BUILD.bundle_id(),
+                crate::version::product_name(),
+            );
+        }
+        field::install(cx);
+        cx.set_global(settings);
+        crate::ui::install(cx);
+        Settings::follow_text_size(cx);
+        crate::ui::motion::follow_system(cx);
+        crate::ui::contrast::follow_system(cx);
+        let close = Rc::new(std::cell::Cell::new(false));
+        if !is_installed {
+            return start(inspect(), close, cx);
+        }
+        let work = cx.background_executor().spawn(async move { inspect() });
+        if std::env::var_os("EVB_RESTORE_BACKGROUND").as_deref() != Some(std::ffi::OsStr::new("1"))
+        {
+            crate::workspace::window::show_if_slow(
+                first_place,
+                window_size,
+                FIRST_BATCH_BUDGET,
+                close.clone(),
+                cx,
+            );
+        }
+        cx.spawn(async move |cx| {
+            let store = work.await;
+            cx.update(|cx| start(store, close, cx));
         })
         .detach();
     });

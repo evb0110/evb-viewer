@@ -2061,6 +2061,7 @@ impl Viewer {
         self.tab.restoring = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         self.tab.opened_ok = true;
+        crate::application::update::page_ready(cx);
         if !self.tab.settled {
             self.tab.settled = true;
             cx.emit(TabEvent::Ready { ok: true });

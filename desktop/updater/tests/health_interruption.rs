@@ -90,25 +90,13 @@ fn child_startup() {
                     CandidateStatus::Tracked(CandidateHealth::Failing { .. })
                 ));
             }
-            "inspect" => {
+            "launch" => {
                 let legacy = startup.legacy.unwrap();
                 assert!(legacy.installation_applied);
                 assert_eq!(legacy.marker.startup_attempts, 3.0);
                 assert_eq!(store.legacy_marker(), Some(legacy.marker));
                 assert_eq!(startup.ticket.candidate_start(), Some(1));
                 assert!(store.record_launch(&startup.ticket).unwrap().legacy_cleared);
-                store.record_session_inspected(&startup.ticket, 3).unwrap();
-                store.record_clean_shutdown(&startup.ticket).unwrap();
-            }
-            "relaunch" => {
-                assert_eq!(startup.legacy, None);
-                assert!(startup.ticket.previous_exit_clean());
-                assert!(
-                    store
-                        .record_launch(&startup.ticket)
-                        .unwrap()
-                        .clean_start_recorded
-                );
             }
             _ => panic!("unknown child operation"),
         }
@@ -137,8 +125,7 @@ fn counts(profile: &Profile, requested_at: u64) -> (u64, u64) {
         candidate,
         serde_json::json!({
             "version": 1, "candidateVersion": "2.0.0", "starts": starts,
-            "failedStarts": starts - 1, "openStart": {"start": starts, "launched": false},
-            "launch": null, "sessionInspection": null, "cleanStart": null
+            "failedStarts": starts - 1, "launch": null
         })
     );
     (attempts, starts)
@@ -288,21 +275,13 @@ fn a_crash_between_the_two_startup_writes_recovers() {
         fs::read(&candidate).unwrap_err().kind(),
         ErrorKind::NotFound
     );
-    profile.run("inspect");
+    profile.run("launch");
     assert_eq!(
         fs::read(store.legacy_marker_path()).unwrap_err().kind(),
         ErrorKind::NotFound
     );
     let record = store.candidate_record().unwrap();
     assert_eq!((record.starts, record.failed_starts), (1, 0));
-    assert_eq!(record.session_inspection.unwrap().documents, 3);
-    assert_eq!(record.open_start, None);
-    assert_eq!(record.health(), CandidateHealth::Pending);
-
-    profile.run("relaunch");
-    let record = store.candidate_record().unwrap();
-    assert_eq!((record.starts, record.failed_starts), (2, 0));
-    assert_eq!(record.clean_start.unwrap().start, 2);
     assert_eq!(record.health(), CandidateHealth::Healthy);
 }
 
@@ -326,7 +305,6 @@ fn a_crash_between_launch_evidence_and_the_marker_removal_recovers() {
         "not reported as a failed install"
     );
     assert_eq!(legacy.marker.startup_attempts, 2.0);
-    assert_eq!(store.candidate_record().unwrap().failed_starts, 1);
     let launch = store.record_launch(&startup.ticket).unwrap();
     assert!(launch.legacy_cleared);
     assert_eq!(store.candidate_record().unwrap().launch.unwrap().start, 1);

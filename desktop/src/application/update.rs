@@ -48,6 +48,13 @@ pub(crate) enum StateSummary {
     Suppressed,
 }
 
+impl StateSummary {
+    /// Whether the server may be asked for a newer version now, by the button or by the timer.
+    fn may_check(&self) -> bool {
+        matches!(self, Self::Idle | Self::Available { .. } | Self::Suppressed)
+    }
+}
+
 impl From<&State> for StateSummary {
     fn from(state: &State) -> Self {
         match state {
@@ -253,7 +260,7 @@ struct LastError {
     retry: Option<Command>,
 }
 
-/// A clean early quit proves update health, but only a usable page can
+/// A clean early quit proves update health, but only a usable start can
 /// accept a handover from Next.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LaunchHealth {
@@ -292,18 +299,14 @@ struct Owner {
     health: LaunchHealth,
     next_cleanup: Option<NextCleanup>,
     startup: Option<super::instance::Startup>,
-    empty_start: Option<bool>,
-    /// A card about a file, a question for its password or the Combine page is on
-    /// its way to the screen. Each proves an app that works.
-    card: bool,
     /// The engine did not answer when a file was opened. It can have answered
     /// before or since.
     engine_failed: bool,
-    /// A window has painted, whatever it showed.
-    painted: bool,
+    /// A window of the reader was made, whatever it shows.
+    window_made: bool,
 }
 
-/// Session restoration and the first usable paint can finish in either order.
+/// Session restoration and the first usable page can finish in either order.
 pub(super) fn activation_ready(startup: super::instance::Startup, cx: &mut App) {
     if cx.has_global::<Owner>() {
         let owner = cx.global_mut::<Owner>();
@@ -733,10 +736,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         health: LaunchHealth::Pending,
         next_cleanup: None,
         startup: None,
-        empty_start: None,
-        card: false,
         engine_failed: false,
-        painted: false,
+        window_made: false,
     };
     if let Some(kind) = initial {
         owner.failed(kind);
@@ -745,21 +746,12 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     if let Some(look) = look {
         look_again(look, cx);
     }
-    // GPUI has committed to exiting. A dismissed prompt or a cancelled
-    // restart never reaches this observer.
-    cx.on_app_quit(|cx| {
-        let updates = cx.global::<Owner>().source.live();
-        if let Some(Err(error)) = updates.and_then(Updates::record_clean_shutdown) {
-            let safe = crate::app_log::redact_private_paths(&error.to_string());
-            stderr_line!("Cannot record clean update shutdown: {safe}");
-        }
-        std::future::ready(())
-    })
-    .detach();
     if !supported(cx) {
         return;
     }
-    // Match the two-minute startup delay and six-hour poll with ±12% jitter.
+    // The first look comes two minutes after the start, then one about every hour.
+    // One that finds nothing newer asks only the website. GitHub answers 60
+    // anonymous questions an hour for all computers behind one address.
     cx.spawn(async move |cx| {
         let mut delay = if check_now {
             Duration::ZERO
@@ -775,9 +767,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
                 let owner = cx.global::<Owner>();
                 if !owner.changing
                     && match owner.summary() {
-                        StateSummary::Idle | StateSummary::Suppressed => true,
                         StateSummary::Ready { .. } => owner.automatic(),
-                        _ => false,
+                        state => state.may_check(),
                     }
                 {
                     check(Origin::Auto, cx);
@@ -788,62 +779,17 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
             }
             let mut seed = [128];
             let _ = getrandom::fill(&mut seed);
-            delay = Duration::from_secs_f64(21_600. * (0.88 + 0.24 * f64::from(seed[0]) / 255.));
+            delay = Duration::from_secs_f64(3_600. * (0.88 + 0.24 * f64::from(seed[0]) / 255.));
         }
     })
     .detach();
-}
-
-/// Only the owner of the startup claim can certify a restored session.
-pub(super) fn observe_session(cx: &mut App) {
-    if !cx.has_global::<Owner>() {
-        return;
-    }
-    session::on_session_inspected(
-        |inspected, cx| {
-            let owner = cx.global_mut::<Owner>();
-            if let Some(updates) = owner.source.live()
-                && let Ok(documents) = u32::try_from(inspected.documents)
-                && let Some(Err(error)) = updates.record_session_inspected(documents)
-            {
-                let safe = crate::app_log::redact_private_paths(&error.to_string());
-                stderr_line!("Cannot record update session inspection: {safe}");
-                owner.failed(LastError {
-                    key: "updates.installPreparationFailed",
-                    version: None,
-                    reason: format!("update session inspection failed: {safe}"),
-                    step: UpdateStep::Install,
-                    occurred_at: local_time_now(),
-                    retry: None,
-                });
-                cx.refresh_windows();
-            }
-        },
-        cx,
-    );
-}
-
-pub(crate) fn set_empty_start(eligible: bool, cx: &mut App) {
-    if cx.has_global::<Owner>() {
-        let owner = cx.global_mut::<Owner>();
-        owner.empty_start = Some(eligible && owner.empty_start != Some(false));
-    }
-}
-
-pub(crate) fn empty_start_painted(cx: &mut App) {
-    if cx
-        .try_global::<Owner>()
-        .is_some_and(|owner| owner.empty_start == Some(true))
-    {
-        page_ready(cx);
-    }
 }
 
 /// `key` is what the card says about a file that did not open. The general text
 /// is about an engine that did not answer. If it never did, that proves nothing.
 pub(crate) fn file_card_shown(key: &str, cx: &mut App) {
     if key != "errors.file.open" || crate::engine::answered() {
-        card_shown(cx);
+        page_ready(cx);
     } else if cx.has_global::<Owner>() {
         cx.global_mut::<Owner>().engine_failed = true;
     }
@@ -856,53 +802,27 @@ pub(crate) fn combine_shown(cx: &mut App) {
         .try_global::<Owner>()
         .is_some_and(|owner| !owner.engine_never_answered())
     {
-        card_shown(cx);
-    }
-}
-
-pub(crate) fn card_shown(cx: &mut App) {
-    if cx.has_global::<Owner>() {
-        cx.global_mut::<Owner>().card = true;
-    }
-}
-
-/// Whether the next drawn window has to call [`window_painted`].
-pub(crate) fn start_is_open(cx: &App) -> bool {
-    cx.try_global::<Owner>().is_some_and(|owner| {
-        owner.health == LaunchHealth::Pending && (owner.card || !owner.painted)
-    })
-}
-
-pub(crate) fn window_painted(cx: &mut App) {
-    if !cx.has_global::<Owner>() {
-        return;
-    }
-    let owner = cx.global_mut::<Owner>();
-    owner.painted = true;
-    if owner.card {
         page_ready(cx);
     }
 }
 
+pub(crate) fn window_made(cx: &mut App) {
+    if cx.has_global::<Owner>() {
+        cx.global_mut::<Owner>().window_made = true;
+    }
+}
+
 /// The reader quits or has closed the last window, which can no longer be
-/// cancelled. Without a usable page so far, as in a minimised window or while a
-/// file still opens, that shows that the app works, once its engine has
-/// answered. `shutdown::leave` calls this for no other end.
+/// cancelled. Without a usable page so far, as while a file still opens, that
+/// shows that the app works, once its engine has answered. `shutdown::leave`
+/// calls this for no other end.
 pub(super) fn confirm_by_quit(cx: &mut App) {
     if !cx.has_global::<Owner>() {
         return;
     }
     let owner = cx.global_mut::<Owner>();
-    if owner.health != LaunchHealth::Pending {
-        owner.health = LaunchHealth::Quit;
-        // What the first page had to say may not have got through yet.
-        if let Some(Err(error)) = owner.source.live().map(Updates::report_start) {
-            let safe = crate::app_log::redact_private_paths(&error.to_string());
-            stderr_line!("Cannot confirm the update: {safe}");
-        }
-        return;
-    }
-    if !owner.painted || !crate::engine::answered() {
+    // What a usable page had to say may not have got through yet.
+    if owner.health == LaunchHealth::Pending && (!owner.window_made || !crate::engine::answered()) {
         return;
     }
     owner.health = LaunchHealth::Quit;
@@ -927,9 +847,11 @@ pub(crate) fn after_next_import(cx: &mut App, cleanup: impl FnOnce(&mut App) + '
     }
 }
 
-/// The one milestone of a usable start: a document's tile plan, an eligible
-/// Start page, the Combine page, or a card about a file or its password has
-/// painted. Only updater health can also be confirmed by an early quit.
+/// The one milestone of a usable start: a document is open, the Start page or the
+/// Combine page stands, or a card says something about a file or its password.
+/// None of them waits for a frame, because the system asks for none while the
+/// display sleeps or the window is covered. Only updater health can also be
+/// confirmed by an early quit.
 pub(crate) fn page_ready(cx: &mut App) {
     if cx
         .try_global::<Owner>()
@@ -944,27 +866,36 @@ pub(crate) fn page_ready(cx: &mut App) {
     if let Some(cleanup) = cx.global_mut::<Owner>().next_cleanup.take() {
         cleanup(cx);
     }
-    cx.defer(|cx| {
-        confirm_start(cx);
-        let owner = cx.global_mut::<Owner>();
-        let result = owner.source.live().and_then(Updates::record_launch);
-        match result {
-            Some(Err(error)) => {
-                let safe = crate::app_log::redact_private_paths(&error.to_string());
-                stderr_line!("Cannot record update launch: {safe}");
-                owner.failed(LastError {
-                    key: "updates.installPreparationFailed",
-                    version: None,
-                    reason: format!("update launch health recording failed: {safe}"),
-                    step: UpdateStep::Install,
-                    occurred_at: local_time_now(),
-                    retry: None,
-                });
-            }
-            _ => return,
+    // A version that ends at the first frames of its page is still a failed start.
+    const FIRST_FRAMES: Duration = Duration::from_secs(5);
+    let drawn = cx.background_executor().timer(FIRST_FRAMES);
+    cx.spawn(async move |cx| {
+        drawn.await;
+        cx.update(record_start);
+    })
+    .detach();
+}
+
+fn record_start(cx: &mut App) {
+    confirm_start(cx);
+    let owner = cx.global_mut::<Owner>();
+    let result = owner.source.live().and_then(Updates::record_launch);
+    match result {
+        Some(Err(error)) => {
+            let safe = crate::app_log::redact_private_paths(&error.to_string());
+            stderr_line!("Cannot record update launch: {safe}");
+            owner.failed(LastError {
+                key: "updates.installPreparationFailed",
+                version: None,
+                reason: format!("update launch health recording failed: {safe}"),
+                step: UpdateStep::Install,
+                occurred_at: local_time_now(),
+                retry: None,
+            });
         }
-        cx.refresh_windows();
-    });
+        _ => return,
+    }
+    cx.refresh_windows();
 }
 
 fn confirm_start(cx: &mut App) {
@@ -1606,7 +1537,17 @@ fn handle_event(
     });
     let owner = cx.global_mut::<Owner>();
     owner.check_result = result;
-    if matches!(event, Event::Available | Event::Ready) {
+    // Without an answer from the server nothing was tried, so the same wait goes on. A version that
+    // failed in any other way is not tried again by itself.
+    let kept = matches!(
+        (&event, &state),
+        (Event::Refused(_), StateSummary::Ready { .. })
+    );
+    let tried = installing && failure.is_some() && !kept;
+    if tried {
+        owner.attempted = version.as_deref().and_then(ReleaseTag::parse_version);
+    }
+    if tried || matches!(event, Event::Available | Event::Ready) {
         owner.waiting = None;
         owner.waits_for = None;
     }
@@ -1663,14 +1604,7 @@ fn handle_event(
                 && ReleaseTag::parse_version(&version) > owner.attempted
             {
                 owner.notice = Notice::Off;
-                let wait = cx.spawn(async move |cx| {
-                    loop {
-                        let asked = cx.update(restart_when_quiet);
-                        // A restart that could not keep everything is not tried each second.
-                        let pause = Duration::from_secs(if asked { 60 } else { 1 });
-                        cx.background_executor().timer(pause).await;
-                    }
-                });
+                let wait = wait_for_quiet(Duration::ZERO, cx);
                 cx.global_mut::<Owner>().waiting = Some(wait);
             }
         }
@@ -1790,7 +1724,7 @@ impl Command {
     fn admitted_summary(self, state: &StateSummary) -> bool {
         use StateSummary::*;
         match self {
-            Self::Check => matches!(state, Idle | Available { .. } | Suppressed),
+            Self::Check => state.may_check(),
             Self::Download | Self::DownloadForMe | Self::DownloadForAdministrator => {
                 matches!(state, Available { .. })
             }
@@ -2014,7 +1948,11 @@ fn check(origin: Origin, cx: &mut App) {
         Source::Live(updates) => {
             updates.set_native_nightly(nightly);
             updates.set_skipped(skipped);
-            let job = updates.check();
+            let job = if origin == Origin::Auto {
+                updates.check_quietly()
+            } else {
+                updates.check()
+            };
             (job.is_some(), job)
         }
         #[cfg(test)]
@@ -2172,9 +2110,40 @@ pub(crate) fn workspace_settled(cx: &App) -> bool {
         && super::pending(cx) == 0
 }
 
+/// Looks for the moment to restart each second, the first time after `delay`.
+fn wait_for_quiet(delay: Duration, cx: &mut App) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        // A restart that got no answer from the server is asked for again after five minutes.
+        // What it waits for is told meanwhile.
+        const PAUSE: u32 = 5 * 60;
+        let mut pause = 0;
+        loop {
+            let asked = cx.update(|cx| restart_when_quiet(pause == 0, cx));
+            pause = if asked {
+                PAUSE
+            } else {
+                pause.saturating_sub(1)
+            };
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+        }
+    })
+}
+
+/// An automatic restart could not keep everything. It says why for a minute, then tries again.
+fn wait_after_hold(reason: Option<&'static str>, cx: &mut App) {
+    let wait = wait_for_quiet(Duration::from_secs(60), cx);
+    let owner = cx.global_mut::<Owner>();
+    owner.waiting = Some(wait);
+    owner.waits_for = reason;
+    if owner.notice == Notice::Off {
+        owner.notice = Notice::Pending;
+    }
+}
+
 /// Restarts for a ready update at the first quiet moment in which nothing would be lost, and until
-/// then says what it waits for. Returns whether it asked for the restart.
-fn restart_when_quiet(cx: &mut App) -> bool {
+/// then says what it waits for. Returns whether it asked for the restart, which it does only if it `may`.
+fn restart_when_quiet(may: bool, cx: &mut App) -> bool {
     const QUIET: Duration = Duration::from_secs(3);
     let owner = cx.global::<Owner>();
     if owner.health != LaunchHealth::Page || !Command::Install.enabled(cx) {
@@ -2191,7 +2160,7 @@ fn restart_when_quiet(cx: &mut App) -> bool {
         }
         cx.refresh_windows();
     }
-    let restart = waits_for.is_none() && idle >= QUIET && workspace_settled(cx);
+    let restart = may && waits_for.is_none() && idle >= QUIET && workspace_settled(cx);
     if restart {
         perform(Command::Install, cx);
         cx.global_mut::<Owner>().check_origin = Origin::Auto;
@@ -2252,19 +2221,11 @@ fn finish_preservation(
             if !automatic {
                 session::present_restart_held(cx);
             } else {
-                let owner = cx.global_mut::<Owner>();
-                owner.waits_for = result.err();
-                if owner.notice == Notice::Off {
-                    owner.notice = Notice::Pending;
-                }
+                wait_after_hold(result.err(), cx);
             }
         }
         InstallStep::Recheck(job) => {
-            owner.waiting = None;
             owner.waits_for = None;
-            if let State::Rechecking(tag) = updates.state() {
-                owner.attempted = Some(tag.clone());
-            }
             session::seal_for_update_restart(cx);
             let (tx, mut rx) = mpsc::unbounded();
             job.when_cancel_changes(move || {
@@ -2349,7 +2310,6 @@ fn run(job: Job, cx: &mut App) {
             };
             let event = updates.finish(completion);
             let cohort = updates.cohort().map(str::to_owned);
-            let state_summary = StateSummary::from(updates.state());
             let offer_tag = match updates.state() {
                 State::Available(offer, _) => Some(offer.tag.clone()),
                 State::Ready(tag) => Some(tag.clone()),
@@ -2426,7 +2386,7 @@ fn run(job: Job, cx: &mut App) {
                 download,
                 installing,
                 skipped,
-                if installing && matches!(state_summary, StateSummary::Available { .. }) {
+                if installing {
                     prior_version
                 } else {
                     offered_version
@@ -2468,10 +2428,8 @@ pub(crate) mod test_support {
             health: LaunchHealth::Pending,
             next_cleanup: None,
             startup: None,
-            empty_start: None,
-            card: false,
             engine_failed: false,
-            painted: false,
+            window_made: false,
         });
     }
 
@@ -2481,6 +2439,11 @@ pub(crate) mod test_support {
             mock.idle = Some(seconds);
         }
         owner.attempted = ReleaseTag::parse_version(tried);
+    }
+
+    pub(crate) fn hold(reason: &'static str, cx: &mut App) {
+        wait_after_hold(Some(reason), cx);
+        cx.refresh_windows();
     }
 
     pub(crate) fn background(cx: &mut App) -> Option<bool> {
@@ -2895,7 +2858,7 @@ mod tests {
             let id = std::fs::read_to_string(dir.path().join("native-instance")).unwrap();
             cx.update(|cx| {
                 test_support::install_mock(StateSummary::Idle, cx);
-                window_painted(cx);
+                window_made(cx);
                 if !quit_first {
                     activation_ready(instance.startup(true).unwrap(), cx);
                 }
