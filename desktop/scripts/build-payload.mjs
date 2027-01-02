@@ -26,7 +26,7 @@ const { values } = parseArgs({
 if (!values.bin) {
     throw new Error('Expected --bin NEW_DIR');
 }
-const fastProfile = values.fast || process.env.EVB_FAST_PAYLOAD === '1';
+const fastProfile = false; // throwaway measuring build: real release settings
 const bin = path.resolve(values.bin);
 const plan = hostPackagePlan(values);
 const { distribution, windowsPublisher, macTeam } = plan.expected;
