@@ -733,32 +733,54 @@ fn codex_mcp(args: &[String]) -> i32 {
             kept.push(line.to_owned())
         }
     }
-    let value = |key: &str| -> Option<String> {
-        ours.iter()
-            .find_map(|l| l.strip_prefix(&format!("{key} = ")).map(str::to_owned))
-    };
     match args.get(1).map(String::as_str) {
         Some("get") => {
             if ours.is_empty() {
                 eprintln!("No MCP server named '{name}' found.");
                 return 1;
             }
+            let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+                eprintln!("config.toml is invalid TOML");
+                return 1;
+            };
+            let Some(entry) = doc
+                .get("mcp_servers")
+                .and_then(toml_edit::Item::as_table)
+                .and_then(|servers| servers.get(&name))
+                .and_then(toml_edit::Item::as_table)
+            else {
+                eprintln!("No MCP server named '{name}' found.");
+                return 1;
+            };
+            let enabled = entry
+                .get("enabled")
+                .and_then(toml_edit::Item::as_bool)
+                .unwrap_or(true);
+            let command: Value = entry
+                .get("command")
+                .and_then(toml_edit::Item::as_str)
+                .map_or(Value::Null, |s| Value::String(s.to_owned()));
+            let arguments: Value = entry
+                .get("args")
+                .and_then(toml_edit::Item::as_array)
+                .map_or(Value::Null, |arr| {
+                    Value::Array(
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(|s| Value::String(s.to_owned())))
+                            .collect(),
+                    )
+                });
             let mut env_map = serde_json::Map::new();
-            let mut in_env = false;
-            for line in &ours {
-                if line.starts_with('[') {
-                    in_env = *line == env_header;
-                } else if in_env && let Some((k, v)) = line.split_once(" = ") {
-                    env_map.insert(k.to_owned(), serde_json::from_str(v).unwrap_or_default());
+            if let Some(env) = entry.get("env").and_then(toml_edit::Item::as_table_like) {
+                for (k, v) in env.iter() {
+                    if let Some(s) = v.as_str() {
+                        env_map.insert(k.to_owned(), Value::String(s.to_owned()));
+                    }
                 }
             }
-            let command: Value =
-                serde_json::from_str(&value("command").unwrap_or_default()).unwrap_or_default();
-            let arguments: Value =
-                serde_json::from_str(&value("args").unwrap_or_default()).unwrap_or_default();
             println!(
                 "{}",
-                json!({"name": name, "enabled": true, "transport": {"type": "stdio",
+                json!({"name": name, "enabled": enabled, "transport": {"type": "stdio",
                 "command": command, "args": arguments, "env": env_map}})
             );
             0
