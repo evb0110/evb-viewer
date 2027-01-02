@@ -17,6 +17,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -412,7 +413,7 @@ impl Updater {
         let record = match self.release_record(tag) {
             // Never after an answer that GitHub gave and this updater refused.
             // Landing relays only the update files, and has no disk image.
-            Err(Refusal::Unavailable(_))
+            Err(Refusal::Unavailable(_) | Refusal::RateLimited(_))
                 if self.may_relay() && !self.disk_image && !selected.relayed.is_empty() =>
             {
                 ReleaseRecord::relayed(selected, &self.endpoints)
@@ -790,6 +791,13 @@ impl Updater {
             }
             403 | 429 if let Some(reset) = fetched.retry_at => {
                 return Err(Refusal::RateLimited(reset));
+            }
+            500..=599 => {
+                return Err(Refusal::RateLimited(
+                    fetched
+                        .retry_at
+                        .unwrap_or_else(|| SystemTime::now() + Duration::from_secs(30)),
+                ));
             }
             status => {
                 return Err(Refusal::Unavailable(format!(

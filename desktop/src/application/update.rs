@@ -2599,6 +2599,7 @@ mod tests {
             [
                 Response::status(403),
                 Response::status(429).header("retry-after", "45"),
+                Response::status(504),
                 Response::status(403)
                     .header("x-ratelimit-remaining", "0")
                     .header("x-ratelimit-reset", &reset.to_string()),
@@ -2606,6 +2607,15 @@ mod tests {
         );
         assert!(matches!(ask(), Err(Refusal::Unavailable(_))));
         assert!(matches!(ask(), Err(Refusal::RateLimited(_))));
+        let before = SystemTime::now();
+        let Err(Refusal::RateLimited(retry_504)) = ask() else {
+            panic!("expected 504 to wait for a retry");
+        };
+        let wait_504 = retry_504.duration_since(before).unwrap();
+        assert!(
+            (Duration::from_secs(25)..=Duration::from_secs(35)).contains(&wait_504),
+            "unexpected 504 retry wait: {wait_504:?}"
+        );
         let refusal = ask().unwrap_err();
         assert_eq!(
             refusal,
@@ -2704,7 +2714,7 @@ mod tests {
                 .iter()
                 .filter(|(url, _)| url == path)
                 .count(),
-            4
+            5
         );
     }
 
