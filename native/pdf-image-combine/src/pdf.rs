@@ -3027,7 +3027,7 @@ mod tests {
 
         // Unconditionally validate the written >10 GiB tail structure (so the
         // test verifies the on-disk /Type /XRef stream even on runners without
-        // external qpdf or Node binaries).
+        // Node).
         {
             use std::io::Read;
             let mut read_file = fs::File::open(&pdf_path).unwrap();
@@ -3053,36 +3053,22 @@ mod tests {
         }
 
         let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let qpdf = [
-            repo_root.join("resources/qpdf/darwin-arm64/bin/qpdf"),
-            repo_root.join("resources/qpdf/linux-x64/bin/qpdf"),
-            PathBuf::from("qpdf"),
-        ]
-        .into_iter()
-        .find(|candidate| {
-            Command::new(candidate)
-                .arg("--version")
-                .output()
-                .is_ok_and(|out| out.status.success())
-        });
-
-        if let Some(qpdf_bin) = qpdf {
-            let output = Command::new(&qpdf_bin)
-                .args(["--check"])
-                .arg(&pdf_path)
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                output.status.success(),
-                "qpdf --check failed on >10 GiB XRef stream PDF:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-            );
-            assert!(
-                !stderr.contains("WARNING"),
-                "qpdf --check emitted warnings:\n{stderr}"
-            );
-        }
+        let qpdf_bin = external_tool::tool_path("QPDF_PATH", "qpdf", "qpdf");
+        let output = Command::new(&qpdf_bin)
+            .args(["--check"])
+            .arg(&pdf_path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "qpdf --check failed on >10 GiB XRef stream PDF:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("WARNING"),
+            "qpdf --check emitted warnings:\n{stderr}"
+        );
 
         let pdfjs_entry = repo_root.join("node_modules/pdfjs-dist/legacy/build/pdf.mjs");
         if pdfjs_entry.is_file()

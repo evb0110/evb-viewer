@@ -349,7 +349,7 @@ fn provider_choice(
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector)
-        .role(A11y::Button)
+        .keyboard_control_when(A11y::Button, !blocked, theme)
         .aria_label(SharedString::from(accessible.clone()))
         .app_tooltip(SharedString::from(accessible), "")
         .min_w_0()
@@ -370,7 +370,6 @@ fn provider_choice(
         })
         .when(!blocked, |el| {
             el.when_some(focus, |el, fh| el.track_focus(&fh))
-                .keyboard_control(theme)
                 .control_states(theme.raised, false)
                 .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
                 .keeps_press_keys()

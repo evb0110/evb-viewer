@@ -2770,7 +2770,7 @@ impl Viewer {
             let mut btn = div()
                 .id(("optimize-compare", index))
                 .debug_selector(|| format!("optimize-compare-{index}"))
-                .role(Role::Button)
+                .keyboard_control_when(Role::Button, !disabled, theme)
                 .aria_label(aria_label)
                 .aria_toggled(if is_current {
                     Toggled::True
@@ -2797,10 +2797,7 @@ impl Viewer {
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
                 .when(disabled && is_current, |el| theme.raised.mark_on(el))
-                .when(!disabled, |el| {
-                    el.keyboard_control(theme)
-                        .control_states(theme.raised, is_current)
-                })
+                .when(!disabled, |el| el.control_states(theme.raised, is_current))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                     window.prevent_default();
                 })
