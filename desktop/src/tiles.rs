@@ -536,14 +536,21 @@ impl<I> Tiles<I> {
     /// Ordinary reserve budget shared by [`Self::plan_with_rail`] and
     /// [`Self::clear_held`]: keep room for one more view of the current plan
     /// (combined CPU + GPU), capped at `4×` that view (at least 64 MiB) and
-    /// never past `ledger.share()`.
-    fn reserve_budget(&self, ledger: &Ledger) -> (u64, u64, u64) {
+    /// never past `ledger.share()`. The view a motion began at stays beside the cap if
+    /// the share has room for both. The rows ahead give the room of its copy in memory,
+    /// so the target grows by one copy. If not, it is an old view like any other.
+    fn reserve_budget(&self, ledger: &Ledger) -> (Option<u64>, u64, u64, u64) {
         let headroom_cpu: u64 = self.plan.iter().map(TileKey::bytes).sum();
         let headroom_combined = headroom_cpu.saturating_mul(2);
-        let retained_target = ledger
-            .share()
-            .min(headroom_combined.saturating_mul(4).max(64 << 20));
-        (headroom_cpu, headroom_combined, retained_target)
+        let cap = headroom_combined.saturating_mul(4).max(64 << 20);
+        let start = self.rested.iter().filter_map(|key| self.entries.get(key));
+        let start = start.filter(|entry| !entry.wanted);
+        let (one, both) = start.fold((0, 0), |(one, both), entry| {
+            (one + entry.lease.cpu(), both + lease_bytes(&entry.lease))
+        });
+        let start = (cap + both <= ledger.share()).then_some(one);
+        let target = (cap + start.unwrap_or(0)).min(ledger.share());
+        (start, headroom_cpu, headroom_combined, target)
     }
 
     pub fn clear_held(&mut self, retire_unwanted: bool, ledger: &mut Ledger) {
@@ -552,7 +559,7 @@ impl<I> Tiles<I> {
             self.set_held([], ledger);
         } else {
             self.held.clear();
-            let (_, _, retained_target) = self.reserve_budget(ledger);
+            let (.., retained_target) = self.reserve_budget(ledger);
             let pending_gpu: u64 = self.plan[..self.viewport_plan_len]
                 .iter()
                 .filter_map(|k| self.entries.get(k))
@@ -649,6 +656,11 @@ impl<I> Tiles<I> {
         if !known && self.all_ready(view) {
             self.rested = view.iter().cloned().collect();
         }
+    }
+
+    /// The pages take another size: no scroll leads back to the view a motion began at.
+    pub fn forget_rest(&mut self) {
+        self.rested.clear();
     }
 
     /// None keeps continuous scrolling on leading-edge admission.
@@ -1065,7 +1077,7 @@ impl<I> Tiles<I> {
         // of this size (combined CPU + GPU), and cap retained off-screen bytes
         // so large-RAM pools do not bloat idle RSS on ordinary documents, while
         // protecting active stand-ins needed for the current incomplete plan.
-        let (headroom_cpu, headroom_combined, retained_target) = self.reserve_budget(ledger);
+        let (start, headroom_cpu, headroom_combined, retained_target) = self.reserve_budget(ledger);
         self.shed_to_target(
             headroom_combined,
             retained_target,
@@ -1078,11 +1090,15 @@ impl<I> Tiles<I> {
         } else {
             let ahead_cap_cpu = headroom_cpu
                 .saturating_mul(ledger.policy().read_ahead_views() as u64)
-                .clamp(16 << 20, 48 << 20);
+                .clamp(16 << 20, 48 << 20)
+                .saturating_sub(start.unwrap_or(0))
+                .max(16 << 20);
             let mut ahead_bytes: u64 = self
                 .entries
                 .iter()
                 .filter(|(_, entry)| entry.ahead && !entry.thumbnail)
+                // The view a motion began at was there before: the rows nearer need not wait.
+                .filter(|(key, _)| !self.rested.contains(*key))
                 .map(|(key, _)| key.bytes())
                 .sum();
             // Views left behind give way to the rows to come. Without this they
@@ -1432,15 +1448,16 @@ impl<I> Tiles<I> {
                 .filter(|(_, entry)| !entry.wanted)
                 .map(|(key, entry)| (false, true, false, entry.painted, true, key.clone())),
         );
-        // The view where a motion began goes last, before it the page just left and page 1:
-        // a reader returns to them.
+        // The view where a motion began goes last, if it has its room, before it the page just
+        // left and page 1: a reader returns to them.
+        let start_stays = self.reserve_budget(ledger).0.is_some();
         let just_left = retained
             .iter()
             .filter(|(_, _, wanted, _, _, key)| !wanted && !self.is_thumbnail(key))
             .max_by_key(|(_, _, _, painted, ..)| *painted)
             .map(|(.., key)| key.page);
         retained.sort_by_key(|(stand_in, same_active_scale, wanted, painted, _, key)| {
-            let returned_to = if self.rested.contains(key) {
+            let returned_to = if start_stays && self.rested.contains(key) {
                 3
             } else if just_left == Some(key.page) {
                 2
@@ -3417,7 +3434,7 @@ impl<I> Tiles<I> {
             self.retire(&key, ledger);
             self.counts.evicted += 1;
         }
-        let (_, _, retained_target) = self.reserve_budget(ledger);
+        let (.., retained_target) = self.reserve_budget(ledger);
         let target_plan = self.plan[..self.viewport_plan_len].to_vec();
         count += self.shed_to_target(0, retained_target, &target_plan, false, ledger);
         count
@@ -7844,7 +7861,8 @@ mod tests {
         }
     }
 
-    /// What a motion passes gives way before the view it began at, and the room stays the same.
+    /// What a motion passes gives way before the view it began at. One copy of that view is all
+    /// that the store holds more, and a share without room for it holds the same as before.
     #[test]
     fn the_view_a_motion_began_at_goes_last() {
         let bytes = key(1, 1, 1.0, 0).bytes();
@@ -7873,7 +7891,9 @@ mod tests {
             (whole, peak)
         };
         let ((gone, before), (stays, after)) = (run(200, false), run(200, true));
-        assert!(!gone && stays && after <= before, "{before} {after}");
+        assert!(!gone && stays);
+        assert_eq!(after, before + 8 * bytes);
+        assert_eq!(run(48, true), run(48, false));
         assert!(!run(48, true).0, "the rows ahead need its room here");
     }
 
