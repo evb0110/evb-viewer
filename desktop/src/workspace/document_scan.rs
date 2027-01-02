@@ -900,8 +900,10 @@ impl SharedDocument {
             // A drill holds detection here so a lane can stop it before the engine starts.
             crate::store::drill::delay_at("scan-detection");
             if !source_unchanged(&basis) {
-                let err = crate::engine::Error::new("changed-before-run", "the document changed");
-                let _ = tx.unbounded_send(Event::Done(Err(Some(err).filter(|_| !stop.stopped()))));
+                let err = (!stop.stopped()).then(|| {
+                    crate::engine::Error::new("changed-before-run", "the document changed")
+                });
+                let _ = tx.unbounded_send(Event::Done(Err(err)));
                 return;
             }
             let progress = tx.clone();
