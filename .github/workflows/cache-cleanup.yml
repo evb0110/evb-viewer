@@ -3,18 +3,23 @@ name: Cache Cleanup
 # 1. A cache saved by a pull request or a branch is only visible to that ref,
 #    yet it counts against the repository's 10 GB cache limit and pushes main's
 #    caches out. Delete a branch's caches when the branch is deleted.
-# 2. When desktop/Cargo.lock or native/Cargo.lock updates on main, Swatinem/rust-cache
-#    writes a new ~0.8-1.2 GB entry while leaving superseded main entries behind
-#    that recently had their last_accessed_at refreshed as restore-keys, causing
-#    LRU eviction to wipe active native/ Rust caches. Prune strictly superseded
-#    anchored main Rust caches once daily after canonical main CI Nightly
-#    succeeds, keeping daytime PR and push bursts free of cleanup traffic.
+# 2. When desktop/Cargo.lock, native/Cargo.lock, or rolling main caches update,
+#    a new entry is saved while superseded main entries stay behind (often with
+#    recently refreshed last_accessed_at from restore-keys), causing LRU
+#    eviction to wipe active native/ and desktop/ caches. Prune strictly
+#    superseded anchored main caches as soon as a main cache-saving workflow
+#    finishes; concurrency coalesces bursts into at most one running + one queued
+#    pruner.
 
 on:
   delete:
   workflow_run:
     workflows:
+      - CI
       - CI Nightly
+      - Platform Breakpoint
+      - Warm CI Caches
+      - Release
     branches:
       - main
     types:
@@ -69,7 +74,8 @@ jobs:
       ${{
         (github.event_name == 'workflow_run' &&
           github.repository == 'evb0110/evb-viewer' &&
-          github.event.workflow_run.conclusion == 'success' &&
+          (github.event.workflow_run.conclusion == 'success' ||
+            github.event.workflow_run.conclusion == 'failure') &&
           github.event.workflow_run.head_branch == 'main' &&
           github.event.workflow_run.head_repository.full_name == 'evb0110/evb-viewer') ||
         (github.event_name == 'workflow_dispatch' &&

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import {
     CANONICAL_REPOSITORY,
     classifyMainRustCacheFamily,
@@ -5,7 +6,9 @@ import {
     MAIN_REF,
     planMainCachePrune,
 } from '@scripts/ci/prune-main-caches.mjs';
+import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 
 describe('prune-main-caches classification', () => {
     it('classifies anchored desktop-native, registry, native Rust, WASM Rust, rolling, and retired main cache keys', () => {
@@ -64,6 +67,9 @@ describe('prune-main-caches classification', () => {
         expect(classifyMainRustCacheFamily('v0-rust-scan-cleanup-catastrophe-v2-Linux-x64-0dd2f6ac-3f846d66', { policyMode: 'full' })).toBe(
             'native-x64:scan-cleanup-catastrophe-v2',
         );
+        expect(classifyMainRustCacheFamily('v0-rust-scan-cleanup-oracle-Linux-x64-0dd2f6ac-3f846d66')).toBe(
+            'native-x64:scan-cleanup-oracle',
+        );
         expect(classifyMainRustCacheFamily('v0-rust-windows-native-ci-v2-Windows_NT-x64-0dd2f6ac-3f846d66')).toBe(
             'native-win-x64:windows-native-ci-v2',
         );
@@ -94,6 +100,9 @@ describe('prune-main-caches classification', () => {
             'rolling:native-tools-v3-ubuntu-26.04-Linux-X64',
         );
         expect(classifyMainRustCacheFamily('windows-job-launcher-Windows-X64-613d93fa')).toBe('rolling:windows-job-launcher-Windows-X64');
+        expect(classifyMainRustCacheFamily('native-fuzz-v2-Linux-X64-nightly-2026-12-01-abcdef12')).toBe(
+            'rolling:native-fuzz-v2-Linux-X64',
+        );
         expect(classifyMainRustCacheFamily('v0-rust-desktop-native-aarch64-pc-windows-msvc-Windows_NT-arm64-3daeeec9-9d45c004')).toMatch(
             /^retired:/u,
         );
@@ -295,5 +304,35 @@ describe('planMainCachePrune and executeMainCachePrune', () => {
         expect(applied.prunedCount).toBe(2);
         expect(applied.alreadyGoneCount).toBe(1);
         expect(deletedIds.sort((a, b) => a - b)).toEqual([201, 202, 204]);
+    });
+
+    it('triggers cache-cleanup on every main cache-saving workflow without cancelling in-flight prunes', () => {
+        const schema = v.looseObject({
+            on: v.looseObject({
+                workflow_run: v.looseObject({
+                    workflows: v.array(v.string()),
+                    branches: v.array(v.string()),
+                    types: v.array(v.string()),
+                }),
+            }),
+            jobs: v.looseObject({
+                prune_superseded_main_caches: v.looseObject({
+                    if: v.string(),
+                    concurrency: v.looseObject({
+                        group: v.string(),
+                        'cancel-in-progress': v.boolean(),
+                    }),
+                }),
+            }),
+        });
+        const workflow = v.parse(schema, parseYaml(readFileSync('.github/workflows/cache-cleanup.yml', 'utf8')));
+        expect(workflow.on.workflow_run.workflows).toEqual(['CI', 'CI Nightly', 'Platform Breakpoint', 'Warm CI Caches', 'Release']);
+        expect(workflow.on.workflow_run.branches).toEqual(['main']);
+        expect(workflow.on.workflow_run.types).toEqual(['completed']);
+        const job = workflow.jobs.prune_superseded_main_caches;
+        expect(job.concurrency).toEqual({ group: 'cache-cleanup-main', 'cancel-in-progress': false });
+        expect(job.if).toContain("github.event.workflow_run.conclusion == 'success'");
+        expect(job.if).toContain("github.event.workflow_run.conclusion == 'failure'");
+        expect(job.if).toContain("github.event.workflow_run.head_branch == 'main'");
     });
 });
