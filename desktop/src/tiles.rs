@@ -545,9 +545,22 @@ impl<I> Tiles<I> {
         let start = self.rested.iter().filter_map(|key| self.entries.get(key));
         let start = start.filter(|entry| !entry.wanted);
         let beside = cap + start.map(|entry| lease_bytes(&entry.lease)).sum::<u64>();
-        let start_stays = beside <= ledger.share();
+        let start_stays = !self.rested.is_empty() && beside <= ledger.share();
         let target = if start_stays { beside } else { cap }.min(ledger.share());
+        // A page that waits for its last tile took its graphics copies out of that room already.
+        let unseen = self.entries.iter().filter(|(key, entry)| {
+            let shown = entry.painted + 2 >= self.frame || self.held.contains(*key);
+            !(self.rested.is_empty() || shown || entry.thumbnail || entry.base)
+        });
+        let sent: u64 = unseen.map(|(_, entry)| entry.lease.gpu()).sum();
+        let headroom_combined = headroom_combined.saturating_sub(sent);
         (start_stays, headroom_cpu, headroom_combined, target)
+    }
+
+    /// Whether a page sends its tiles to the graphics card before it is whole. Only in a scroll
+    /// from a view at rest that has its room beside the cap: not after a zoom or in a small store.
+    pub fn sends_unseen(&self, ledger: &Ledger) -> bool {
+        self.reserve_budget(ledger).0
     }
 
     pub fn clear_held(&mut self, retire_unwanted: bool, ledger: &mut Ledger) {
@@ -8090,6 +8103,61 @@ mod tests {
         assert_eq!(after, before + 8 * bytes);
         assert_eq!(run(48, true), run(48, false));
         assert!(!run(48, true).0, "the rows ahead need its room here");
+    }
+
+    /// Pages pass before they are whole. Their tiles go to the graphics card already, and no old
+    /// tile goes for it. In a small store and after a zoom they wait.
+    #[test]
+    fn copies_sent_before_a_page_is_whole_cost_no_old_tile() {
+        let bytes = key(1, 1, 1.0, 0).bytes();
+        let view = |page: u32| -> Vec<TileKey> {
+            let tiles = 0..8;
+            tiles.map(|x| key(1, page, 1.0, x * 512)).collect()
+        };
+        let run = |share: u64, early: bool| {
+            let mut ledger = limited(bytes * share / 2, 2, 1);
+            let mut tiles = Tiles::<u32>::default();
+            let (mut kept, mut sent) = (Vec::new(), 0);
+            for page in 2..=14 {
+                let whole = page < 9;
+                for frame in 0..4 {
+                    tiles.plan(view(page), &mut ledger);
+                    kept.push((2..=page).flat_map(view).collect::<Vec<_>>());
+                    let there = kept.last_mut().expect("pushed");
+                    there.retain(|key| tiles.image(key).is_some());
+                    for seq in 0..if frame > 0 { 0 } else { 7 + u64::from(whole) } {
+                        let seq = u64::from(page) * 100 + seq;
+                        let key = tiles.next_request(seq, &ledger).expect("asked for");
+                        arrive(&mut tiles, seq, &key, seq as u32, &mut ledger);
+                    }
+                    if whole {
+                        paint(&mut tiles, &mut ledger);
+                        continue;
+                    }
+                    for key in view(page) {
+                        if early && tiles.sends_unseen(&ledger) {
+                            tiles.uploaded_unseen(&key, &mut ledger);
+                        }
+                    }
+                    tiles.frame_painted(&mut ledger);
+                    sent = ledger.gpu();
+                }
+                if page == 2 {
+                    tiles.rest_at(&view(page));
+                }
+            }
+            tiles.forget_rest();
+            assert!(!tiles.sends_unseen(&ledger), "after a zoom");
+            ends_empty(&mut tiles, &mut ledger);
+            (kept, sent)
+        };
+        let ((before, none), (after, sent)) = (run(200, false), run(200, true));
+        assert_eq!((none, sent), (0, 7 * bytes));
+        for (before, after) in before.iter().zip(&after) {
+            let gone = before.iter().find(|key| !after.contains(key));
+            assert_eq!(gone, None, "an old tile went for a copy");
+        }
+        assert_eq!(run(48, true), run(48, false));
     }
 
     #[test]

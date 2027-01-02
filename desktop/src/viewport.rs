@@ -5899,7 +5899,8 @@ impl Viewer {
                 )
             };
             refit &= matches!(reveal, PageReveal::StandIns(_));
-            if !live && !matches!(reveal, PageReveal::Complete(_)) {
+            let hidden = matches!(reveal, PageReveal::Suppressed | PageReveal::Shell);
+            if !live && hidden && document.tiles.sends_unseen(&self.ledger) {
                 let ready = page_keys.iter().filter_map(|key| {
                     let image = document.tiles.image(key)?;
                     Some((Arc::clone(image), key.clone()))
