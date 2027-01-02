@@ -187,11 +187,42 @@ fn has_every_page(doc: &Document, pages: &[ObjectId]) -> bool {
     })
 }
 
+/// If `bytes` looks like a PDF that lost its `%PDF-` header line, prepend one
+/// and hide the now-shifted cross-reference pointer so repair rebuilds every
+/// offset.
+pub(super) fn restore_header(bytes: &mut Vec<u8>) -> Result<bool> {
+    let head = &bytes[..bytes.len().min(1024)];
+    let looks_headerless = !contains(head, b"%PDF-")
+        && bytes.trim_ascii_end().ends_with(b"%%EOF")
+        && head
+            .split(|c| matches!(c, b'\r' | b'\n'))
+            .map(<[u8]>::trim_ascii_start)
+            .find(|line| !line.is_empty() && !line.starts_with(b"%"))
+            .and_then(object_header)
+            .is_some();
+    if !looks_headerless {
+        return Ok(false);
+    }
+    const HEADER: &[u8] = b"%PDF-1.7\n";
+    ensure_eager_len(bytes.len().saturating_add(HEADER.len()) as u64)?;
+    bytes
+        .try_reserve_exact(HEADER.len())
+        .map_err(|error| domain_error(NativeErrorCode::TooLarge, error.to_string()))?;
+    bytes.splice(..0, HEADER.iter().copied());
+    strip_index(bytes);
+    Ok(true)
+}
+
 /// `bytes` with the unusable terminal pointer hidden. The normal reader still
 /// applies structural, object and stream limits, then lopdf reconstructs from
 /// object headers and the newest trailer, including incremental data.
 pub(super) fn without_index(bytes: &[u8]) -> Vec<u8> {
     let mut copy = bytes.to_vec();
+    strip_index(&mut copy);
+    copy
+}
+
+fn strip_index(copy: &mut Vec<u8>) {
     // A file cut off in transfer ends inside an object, mostly in a stream
     // that no reader can bound. The objects before it are whole.
     if let Some(end) = copy.windows(ENDOBJ.len()).rposition(|w| w == ENDOBJ) {
@@ -201,7 +232,7 @@ pub(super) fn without_index(bytes: &[u8]) -> Vec<u8> {
         }
     }
     let Some(marker) = copy.windows(9).rposition(|w| w == b"startxref") else {
-        return copy;
+        return;
     };
     copy[marker] = b'%';
     // A linearized PDF also has a first-page trailer with a dummy
@@ -217,7 +248,6 @@ pub(super) fn without_index(bytes: &[u8]) -> Vec<u8> {
             }
         }
     }
-    copy
 }
 
 /// Loads `bytes` within the limits of `load_pdf_bytes`, whatever the state of
