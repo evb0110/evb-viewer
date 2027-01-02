@@ -3633,14 +3633,14 @@ mod tests {
         let (tx, _) = open_with_probe(&view, cx);
         assert_eq!(scale_state(&view, cx), (false, false));
         let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
-        cx.simulate_click(actual_size, Modifiers::none());
+        cx.simulate_click(actual_size, gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(scale_state(&view, cx), (false, false));
         tx.send(Ok(vec!["office".into()])).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
-        cx.simulate_click(actual_size, Modifiers::none());
+        cx.simulate_click(actual_size, gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(scale_state(&view, cx), (true, true));
         cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
@@ -3651,7 +3651,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("print-scale-option-0").is_some());
         let actual_size = cx.debug_bounds("print-scale-option-1").unwrap().center();
-        cx.simulate_click(actual_size, Modifiers::none());
+        cx.simulate_click(actual_size, gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(scale_state(&view, cx), (false, false));
         cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
