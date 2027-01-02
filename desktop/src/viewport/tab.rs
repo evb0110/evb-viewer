@@ -3873,22 +3873,33 @@ pub(super) mod tests {
         // The page its row in Recent Files names.
         let row = |cx: &gpui::App| session::opening_page(&session::recent_entries(cx)[0], cx);
 
-        // Leave the book on page 4 at a custom zoom while the setting is still missing (OFF).
-        view.update_in(cx, |viewer, _, cx| {
-            open_plain(viewer, cx);
-            viewer.commit_open_for_test(cx);
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        view.update_in(cx, |viewer, _, cx| {
-            viewer.viewport = (1000.0, 760.0);
-            viewer.jump(4);
-            viewer.zoom = Zoom::Manual(1.5);
-            viewer.release(cx);
-        });
-        cx.run_until_parked();
+        // Opens the book, goes to page 4 at a custom zoom and closes it.
+        let leave_on_page_four = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |viewer, _, cx| {
+                open_plain(viewer, cx);
+                viewer.commit_open_for_test(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            view.update_in(cx, |viewer, _, cx| {
+                viewer.viewport = (1000.0, 760.0);
+                viewer.jump(4);
+                viewer.zoom = Zoom::Manual(1.5);
+                viewer.release(cx);
+            });
+            cx.run_until_parked();
+        };
+        let stored = || {
+            let list = Recent::load(Some(dir.path()), false).unwrap();
+            assert_eq!(list.entries().len(), 1);
+            Recent::view(list.entries(), &path).map(|view| view.current_page)
+        };
 
-        // Normal open with no stored setting starts at page 1 with the default zoom despite the stored place.
+        // While the setting is still missing (OFF), a close stores no place.
+        leave_on_page_four(cx);
+        assert_eq!(stored(), None);
+
+        // Normal open with no stored setting starts at page 1 with the default zoom.
         view.update_in(cx, |viewer, _, cx| {
             viewer.page = 1;
             viewer.zoom = Zoom::FitWidth;
@@ -3901,7 +3912,7 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
 
-        // Switching the setting on brings back the place stored while it was off.
+        // With the setting on, a close stores the place and the next open returns to it.
         cx.update(|_, cx| {
             Settings::set_preference(
                 crate::shell::settings::PreferenceEdit::RememberDocumentView(true),
@@ -3911,6 +3922,8 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         assert!(Settings::load(Some(dir.path())).active.remember_view);
+        leave_on_page_four(cx);
+        assert_eq!(stored(), Some(4));
 
         view.update_in(cx, |viewer, _, cx| {
             viewer.page = 1;

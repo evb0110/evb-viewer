@@ -422,8 +422,12 @@ pub fn opening_page(entry: &Entry, cx: &App) -> Option<(usize, usize)> {
     returns_to_place(cx).then(|| entry.stopped_at())?
 }
 
-/// Remembers where the reader left `path`. `witness` names the version of it the view showed.
+/// Remembers where the reader left `path`, if the user wants that. `witness` names the version of it
+/// the view showed.
 pub fn remember_view(path: &Path, witness: &str, view: ReadingView, cx: &App) {
+    if !returns_to_place(cx) {
+        return;
+    }
     enqueue(
         Request::Position(path.to_owned(), witness.to_owned(), view),
         cx,
