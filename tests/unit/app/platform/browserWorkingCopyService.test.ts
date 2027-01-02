@@ -47,14 +47,18 @@ vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine:
 // Node runs no engine worker; tests that open a PDF see the input its append admission was given.
 const normalizeAppendBaseRun = vi.hoisted(() => vi.fn());
 const probeSignedOverride = vi.hoisted(() => ({
-    run: null as ((input: Uint8Array | Blob, options?: { signal?: AbortSignal }) => Promise<boolean>) | null,
+    run: null as
+        ((input: Uint8Array | Blob, options?: { signal?: AbortSignal; repairedFallback?: Blob | null }) => Promise<boolean>) | null,
 }));
 vi.mock('@app/platform/browser-api/browserPdfAppendBase', async (importOriginal) => {
     const original = await importOriginal<typeof TAppendBase>();
     return {
         ...original,
         normalizeBrowserPdfAppendBase: normalizeAppendBaseRun,
-        probeBrowserPdfSignedOrInconclusive: (input: Uint8Array | Blob, options?: { signal?: AbortSignal }) =>
+        probeBrowserPdfSignedOrInconclusive: (
+            input: Uint8Array | Blob,
+            options?: { signal?: AbortSignal; repairedFallback?: Blob | null },
+        ) =>
             probeSignedOverride.run
                 ? probeSignedOverride.run(input, options)
                 : original.probeBrowserPdfSignedOrInconclusive(input, options),
@@ -1095,6 +1099,295 @@ describe('browser working-copy decryption', () => {
         await expect(probeBrowserPdfSignedOrInconclusive(rawBytes, { signal: controller.signal })).rejects.toMatchObject({
             name: 'AbortError',
         });
+
+        // 6. When repairedFallback is supplied, probe reuses it instead of running conformance-repair a second time.
+        attempt = 0;
+        engineRun.mockReset().mockImplementation(async (job: { kind: string; options?: { operation?: string } }) => {
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'conformance') {
+                attempt += 1;
+                if (attempt === 1) {
+                    throw new SerializableError({ code: 'corrupt-xref', message: 'corrupt xref' });
+                }
+                return factsResult(false);
+            }
+            throw new Error('conformance-repair must not run twice when repairedFallback is provided');
+        });
+        await expect(probeBrowserPdfSignedOrInconclusive(rawBytes, { repairedFallback: new Blob([repairedBytes]) })).resolves.toBe(false);
+        expect(structureRepairCalls()).toEqual([]);
+    });
+
+    it('checks conformance-repair pagesMissing only after repair succeeds and leaves healthy or refused files untouched', async () => {
+        const actualAppendBase = await vi.importActual<typeof TAppendBase>('@app/platform/browser-api/browserPdfAppendBase');
+        const originalBlob = new Blob([new TextEncoder().encode('%PDF-1.4\ndamaged\n%%EOF\n')], { type: 'application/pdf' });
+        const rewrittenBlob = new Blob([new TextEncoder().encode('%PDF-1.4\nrewritten\n%%EOF\n')], { type: 'application/pdf' });
+        const conformanceBlob = new Blob([new TextEncoder().encode('%PDF-1.4\nconformance\n%%EOF\n')], { type: 'application/pdf' });
+        const admission = (verdict: 'appendable' | 'repairable', repairKind?: 'xref' | 'page-tree') => ({
+            output: null,
+            report: {
+                pageCount: 1,
+                bytes: 0,
+                appended: false,
+                data:
+                    verdict === 'appendable'
+                        ? {
+                              format: 'evb-pdf-append-admission',
+                              schemaVersion: 1,
+                              verdict: 'appendable',
+                              reason: null,
+                          }
+                        : {
+                              format: 'evb-pdf-append-admission',
+                              schemaVersion: 1,
+                              verdict: 'repairable',
+                              repairKind: repairKind ?? 'xref',
+                              reason: 'damaged',
+                          },
+            },
+        });
+
+        // 1. Healthy file: zero rewrite and zero conformance-repair calls.
+        engineRun.mockReset().mockResolvedValueOnce(admission('appendable'));
+        await expect(actualAppendBase.normalizeBrowserPdfAppendBase(originalBlob)).resolves.toEqual({
+            output: null,
+            pagesMissing: false,
+            conformanceRepaired: null,
+        });
+        expect(engineRun).toHaveBeenCalledTimes(1);
+
+        // 2. Lossless xref repair: conformance-repair runs once on original and reports pagesMissing: false.
+        engineRun
+            .mockReset()
+            .mockResolvedValueOnce(admission('repairable', 'xref'))
+            .mockResolvedValueOnce({ output: rewrittenBlob, report: { pageCount: 2, warnings: [] } })
+            .mockResolvedValueOnce(admission('appendable'))
+            .mockResolvedValueOnce({ output: conformanceBlob, report: { pageCount: 2, warnings: ['rebuilt'], pagesMissing: false } });
+        await expect(actualAppendBase.normalizeBrowserPdfAppendBase(originalBlob)).resolves.toEqual({
+            output: rewrittenBlob,
+            pagesMissing: false,
+            conformanceRepaired: conformanceBlob,
+        });
+        expect(engineRun.mock.calls[3]).toEqual([{ kind: 'pdf-structure', options: { kind: 'conformance-repair' } }, [originalBlob]]);
+
+        // 3. Incomplete page-tree repair: conformance-repair runs after repairPageTreeFile and reports pagesMissing: true.
+        engineRun
+            .mockReset()
+            .mockResolvedValueOnce(admission('repairable', 'page-tree'))
+            .mockResolvedValueOnce({ output: rewrittenBlob, report: { pageCount: 1, bytes: 0, appended: false, data: {} } })
+            .mockResolvedValueOnce(admission('appendable'))
+            .mockResolvedValueOnce({ output: conformanceBlob, report: { pageCount: 1, warnings: ['mended'], pagesMissing: true } });
+        await expect(actualAppendBase.normalizeBrowserPdfAppendBase(originalBlob)).resolves.toEqual({
+            output: rewrittenBlob,
+            pagesMissing: true,
+            conformanceRepaired: conformanceBlob,
+        });
+
+        // 4. Refused damaged file (no-pages): throws refusal without invoking conformance-repair.
+        engineRun
+            .mockReset()
+            .mockResolvedValueOnce(admission('repairable', 'page-tree'))
+            .mockRejectedValueOnce(engineError('no-pages', 'No pages left'));
+        await expect(actualAppendBase.normalizeBrowserPdfAppendBase(originalBlob)).rejects.toMatchObject({ code: 'no-pages' });
+        expect(engineRun).toHaveBeenCalledTimes(2);
+    });
+
+    it('protects an incomplete repaired original from plain Save and Save As while letting healthy files save in place', async () => {
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
+        const { savePdfAsFromWorkingCopy, saveWorkingBytesToSource, saveWorkingBytesToSourceStructured } =
+            await import('@app/platform/browser-api/browserSaveTargets');
+        const { inheritBrowserProtectedOriginal, isBrowserProtectedIncompleteOriginal, isBrowserProtectedSignedOriginal } =
+            await import('@app/platform/browser/browserSignedOriginalProtection');
+        const { getRepairedPdfName } = await import('@app/platform/browser-api/browserFileName');
+
+        expect(getRepairedPdfName('report.pdf')).toBe('report-repaired.pdf');
+        expect(getRepairedPdfName('report.2024')).toBe('report.2024-repaired.pdf');
+
+        const originalBytes = new TextEncoder().encode('%PDF-1.4\noriginal-damaged-2-pages\n%%EOF\n');
+        const repairedBytes = new TextEncoder().encode('%PDF-1.4\nrepaired-1-page\n%%EOF\n');
+        const editedBytes = new TextEncoder().encode('%PDF-1.4\nedited-1-page\n%%EOF\n');
+        let storedOriginal = originalBytes.slice();
+        const originalCreateWritable = vi.fn(async () => ({
+            write: vi.fn(async (chunk: BlobPart) => {
+                storedOriginal = new Uint8Array(await new Blob([chunk]).arrayBuffer());
+            }),
+            close: vi.fn(async () => undefined),
+            abort: vi.fn(async () => undefined),
+        }));
+        const originalHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'damaged.pdf',
+                getFile: async () => new File([storedOriginal], 'damaged.pdf', { type: 'application/pdf', lastModified: 100 }),
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: originalCreateWritable,
+            },
+        ) as unknown as FileSystemFileHandle;
+        const aliasHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'damaged.pdf',
+                getFile: async () => new File([storedOriginal], 'damaged.pdf', { type: 'application/pdf', lastModified: 100 }),
+                isSameEntry: async (other) => other === originalHandle,
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: originalCreateWritable,
+            },
+        ) as unknown as FileSystemFileHandle;
+        let savedCopyBytes = new Uint8Array();
+        const copyHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'damaged-repaired.pdf',
+                getFile: async () => new File([savedCopyBytes], 'damaged-repaired.pdf', { type: 'application/pdf', lastModified: 200 }),
+                isSameEntry: async () => false,
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: vi.fn(async () => ({
+                    write: vi.fn(async (chunk: BlobPart) => {
+                        savedCopyBytes = new Uint8Array(await new Blob([chunk]).arrayBuffer());
+                    }),
+                    close: vi.fn(async () => undefined),
+                    abort: vi.fn(async () => undefined),
+                })),
+            },
+        ) as unknown as FileSystemFileHandle;
+
+        // 1. Unsigned incomplete repaired file: flags pagesMissing + requiresSaveAsOnFirstSave, signed=false, incomplete=true.
+        probeSignedOverride.run = async () => false;
+        normalizeAppendBaseRun.mockResolvedValueOnce({
+            output: new Blob([repairedBytes]),
+            pagesMissing: true,
+            conformanceRepaired: new Blob([repairedBytes]),
+        });
+        const damagedSource = await browserDocumentStore.createStoredDocument('damaged.pdf', originalBytes, {
+            ...PDF_SOURCE_OPTIONS,
+            saveHandle: originalHandle,
+            storageMode: 'handle',
+        });
+        const openedDamaged = await openDocumentPaths([damagedSource]);
+        expect(openedDamaged).toMatchObject({
+            kind: 'pdf',
+            originalPath: damagedSource,
+            requiresSaveAsOnFirstSave: true,
+            pagesMissing: true,
+        });
+        const damagedWorking = (openedDamaged as { workingPath: import('@contracts/documentRef').TDocumentRef }).workingPath;
+        expect(isBrowserProtectedIncompleteOriginal(damagedWorking)).toBe(true);
+        expect(isBrowserProtectedSignedOriginal(damagedWorking)).toBe(false);
+
+        const rev = await browserDocumentStore.getDocumentRevision(damagedWorking);
+        await browserDocumentStore.write(damagedWorking, editedBytes, { expectedDocumentRevisionToken: rev.token });
+        const editedRev = await browserDocumentStore.getDocumentRevision(damagedWorking);
+
+        // Plain Save (both direct and structured) refuses with the general message (never signed) and leaves original unchanged.
+        await expect(saveWorkingBytesToSource(damagedWorking, { expectedDocumentRevisionToken: editedRev.token })).rejects.toThrow(
+            'Cannot overwrite the original PDF with a copy; choose a different file location.',
+        );
+        const structured = await saveWorkingBytesToSourceStructured(damagedWorking, { expectedDocumentRevisionToken: editedRev.token });
+        expect(structured).toMatchObject({
+            ok: false,
+            externalWriteCommitted: false,
+            message: 'Cannot overwrite the original PDF with a copy; choose a different file location.',
+        });
+        expect(structured.ok === false && structured.message).not.toMatch(/signed/iu);
+        expect(originalCreateWritable).not.toHaveBeenCalled();
+        expect(storedOriginal).toEqual(originalBytes);
+
+        // Save As proposes `<stem>-repaired.pdf`, refuses original handle with general message, succeeds to a new handle.
+        const pickerOptions: Array<{ suggestedName?: string }> = [];
+        const pickerMock = vi
+            .fn<(opts?: { suggestedName?: string }) => Promise<FileSystemFileHandle>>()
+            .mockImplementationOnce(async (opts) => {
+                pickerOptions.push(opts ?? {});
+                return aliasHandle;
+            })
+            .mockImplementationOnce(async (opts) => {
+                pickerOptions.push(opts ?? {});
+                return copyHandle;
+            });
+        const previousWindow = globalThis.window;
+        vi.stubGlobal('window', { localStorage: new MemoryStorage(), showSaveFilePicker: pickerMock });
+        try {
+            await expect(
+                savePdfAsFromWorkingCopy(damagedWorking, undefined, { expectedDocumentRevisionToken: editedRev.token }),
+            ).rejects.toThrow('Cannot overwrite the original PDF with a copy; choose a different file location.');
+            expect(pickerOptions[0]?.suggestedName).toBe('damaged-repaired.pdf');
+            expect(originalCreateWritable).not.toHaveBeenCalled();
+
+            engineRun.mockResolvedValueOnce({ report: { pageCount: 1, warnings: [] } });
+            const savedRef = await savePdfAsFromWorkingCopy(damagedWorking, undefined, {
+                expectedDocumentRevisionToken: editedRev.token,
+            });
+            expect(savedRef).toBeTruthy();
+            expect(storedOriginal).toEqual(originalBytes);
+            expect(savedCopyBytes).toEqual(editedBytes);
+            expect(isBrowserProtectedIncompleteOriginal(savedRef!)).toBe(false);
+        } finally {
+            vi.stubGlobal('window', previousWindow);
+        }
+
+        // 2. Non-handle original (OPFS Recent / Android destination): direct saveWorkingBytesToSource also refuses before saving.
+        const opfsSource = await browserDocumentStore.createStoredDocument('android-or-opfs.pdf', originalBytes, PDF_SOURCE_OPTIONS);
+        probeSignedOverride.run = async () => false;
+        normalizeAppendBaseRun.mockResolvedValueOnce({
+            output: new Blob([repairedBytes]),
+            pagesMissing: true,
+            conformanceRepaired: new Blob([repairedBytes]),
+        });
+        const openedOpfs = await openDocumentPaths([opfsSource]);
+        const opfsWorking = (openedOpfs as { workingPath: import('@contracts/documentRef').TDocumentRef }).workingPath;
+        await expect(saveWorkingBytesToSource(opfsWorking)).rejects.toThrow(
+            'Cannot overwrite the original PDF with a copy; choose a different file location.',
+        );
+        // Forking inherits the same incomplete, unsigned protection record.
+        const forkedWorking = await browserDocumentStore.cloneAsWorkingCopy(opfsWorking);
+        await inheritBrowserProtectedOriginal(forkedWorking, opfsWorking, opfsSource);
+        expect(isBrowserProtectedIncompleteOriginal(forkedWorking)).toBe(true);
+        expect(isBrowserProtectedSignedOriginal(forkedWorking)).toBe(false);
+
+        // 3. Healthy file: no pagesMissing, no requiresSaveAsOnFirstSave, plain Save writes to handle in place.
+        let healthyStored = originalBytes.slice();
+        const healthyCreateWritable = vi.fn(async () => {
+            let pending = new Uint8Array();
+            return {
+                write: vi.fn(async (chunk: BlobPart) => {
+                    pending = new Uint8Array(await new Blob([chunk]).arrayBuffer());
+                }),
+                close: vi.fn(async () => {
+                    healthyStored = pending;
+                }),
+                abort: vi.fn(async () => undefined),
+            };
+        });
+        const healthyHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'healthy.pdf',
+                getFile: async () => new File([healthyStored], 'healthy.pdf', { type: 'application/pdf', lastModified: 300 }),
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: healthyCreateWritable,
+            },
+        ) as unknown as FileSystemFileHandle;
+        normalizeAppendBaseRun.mockResolvedValueOnce({ output: null, pagesMissing: false, conformanceRepaired: null });
+        const healthySource = await browserDocumentStore.registerFile(
+            new File([healthyStored], 'healthy.pdf', { type: 'application/pdf', lastModified: 300 }),
+            { saveHandle: healthyHandle },
+        );
+        const openedHealthy = await openDocumentPaths([healthySource]);
+        expect(openedHealthy).toMatchObject({ kind: 'pdf', originalPath: healthySource });
+        expect(openedHealthy).not.toHaveProperty('requiresSaveAsOnFirstSave');
+        expect(openedHealthy).not.toHaveProperty('pagesMissing');
+        const healthyWorking = (openedHealthy as { workingPath: import('@contracts/documentRef').TDocumentRef }).workingPath;
+        expect(isBrowserProtectedIncompleteOriginal(healthyWorking)).toBe(false);
+        const healthyRev = await browserDocumentStore.getDocumentRevision(healthyWorking);
+        await browserDocumentStore.write(healthyWorking, editedBytes, { expectedDocumentRevisionToken: healthyRev.token });
+        const healthyEditedRev = await browserDocumentStore.getDocumentRevision(healthyWorking);
+        await expect(
+            saveWorkingBytesToSource(healthyWorking, { expectedDocumentRevisionToken: healthyEditedRev.token }),
+        ).resolves.toBeTruthy();
+        expect(healthyCreateWritable).toHaveBeenCalledOnce();
+        expect(healthyStored).toEqual(editedBytes);
     });
 });
 
