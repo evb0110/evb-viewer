@@ -25,7 +25,7 @@ Keep application settings, commands and window integration here.
 
 - Keep stateful controls in entities. Observe changes for live previews and
   commit once on release or confirmation. See [slider.rs](slider.rs) and
-  [number_field.rs](number_field.rs).
+  [number_field.rs](../../crates/evb-ui/src/number_field.rs).
 - Mount `ui::menu_layer` once at the window root. Keep icons consistent
   within a menu section. Put the check on the trailing side of a checked row.
 - Build [dialogs](dialog.rs) from caller state. If the caller handles
