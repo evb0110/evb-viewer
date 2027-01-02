@@ -2345,15 +2345,16 @@ impl<I> Tiles<I> {
     }
 
     /// Whether the in-flight request for `generation` belongs to a tile in the
-    /// current visible viewport plan.
+    /// current visible viewport plan. Of a row, one cell in view is enough.
     pub fn pending_in_viewport(&self, generation: u64) -> bool {
         self.in_flight
             .iter()
             .find(|slot| slot.generation == generation)
             .is_some_and(|slot| {
-                slot.abandoned_lease.is_none()
-                    && !slot.base
-                    && self.viewport_plan().contains(&slot.key)
+                !slot.base
+                    && slot.cells.iter().any(|cell| {
+                        cell.abandoned_lease.is_none() && self.viewport_plan().contains(&cell.key)
+                    })
             })
     }
 
@@ -7978,6 +7979,26 @@ mod tests {
         ));
 
         ends_empty(&mut tiles, &mut ledger);
+    }
+
+    /// A request that fails only stops what is in view: one cell of its row in view is enough.
+    #[test]
+    fn a_row_half_in_view_counts_as_in_view() {
+        let mut ledger = limited(1 << 28, 2, 1);
+        let mut tiles = Tiles::<u32>::default();
+        let (shown, row) = (key(1, 2, 1.0, 0), [0, 512, 1024].map(|x| key(1, 3, 1.0, x)));
+        tiles.plan_ahead(vec![shown.clone()], row.to_vec(), &mut ledger);
+        assert_eq!(tiles.next_request(1, &ledger), Some(shown.clone()));
+        assert!(tiles.pending_in_viewport(1));
+        arrive(&mut tiles, 1, &shown, 0, &mut ledger);
+        let first = tiles.next_ahead_request(2, &ledger).unwrap();
+        tiles.take_row(first);
+        assert_eq!(tiles.spans(2).len(), 3);
+        assert!(!tiles.pending_in_viewport(2), "read ahead only");
+        tiles.plan(vec![row[2].clone()], &mut ledger);
+        assert!(tiles.pending_in_viewport(2), "its last cell came into view");
+        tiles.plan(vec![shown], &mut ledger);
+        assert!(!tiles.pending_in_viewport(2), "nobody waits for it");
     }
 
     #[test]
