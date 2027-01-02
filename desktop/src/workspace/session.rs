@@ -1367,42 +1367,49 @@ pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
 }
 
 /// What the restart nobody asked for waits for, in the words of its notice: work that is not saved,
-/// what is under way, and, while the reader is `in_use` of the app, a place no start brings back.
-/// The reading position, Back and Forward, zoom, panels, tabs, page choices of a scan and finished
-/// chats come back. Full screen may be a presentation, so in front it holds without a limit.
-pub(crate) fn restart_waits_for(in_use: bool, cx: &mut App) -> Option<&'static str> {
+/// what is under way, and, for a minute after it, what the reader is doing here that no
+/// start brings back. The reading position, Back and Forward, zoom, panels, tabs, page choices of a
+/// scan and finished chats come back. A typed search or the steps of Undo that merely stand there
+/// hold nothing. A full-screen window may be a presentation, also while another window is in front.
+pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static str> {
     use crate::viewport::RestartState;
+    const PAUSE: Duration = Duration::from_secs(60);
     match tab_restart_state(cx) {
         RestartState::Assistant => return Some("updates.waitsForDraft"),
         RestartState::Combine => return Some("updates.waitsForCombine"),
         _ => {}
     }
     let (mut unsaved, mut dialog, mut place) = (unsaved(cx), about_window(cx).is_some(), false);
-    let mut full = false;
+    let (mut full, mut numbering) = (false, false);
     for window in workspaces(cx) {
         let _ = window.update(cx, |workspace, window, cx| {
             dialog |= workspace.has_dialog(window, cx)
                 || crate::ui::WindowOverlays::menu_open(window, cx);
+            let front = attention::is_front_window(window, cx);
             full |= crate::shell::fullscreen(window);
-            place |=
-                full || crate::field::focused_edit_state(window, cx).is_some_and(|e| e.can_undo);
+            place |= front
+                && (crate::field::typed_within(PAUSE, window, cx)
+                    || idle < PAUSE
+                        && (workspace.active_viewer())
+                            .is_some_and(|viewer| viewer.read(cx).has_passing_place(cx)));
             for (_, viewer) in workspace.owned_tabs() {
-                let viewer = viewer.read(cx);
-                unsaved |= viewer.shows_unsaved(cx);
-                place |= viewer.has_passing_place(cx);
+                unsaved |= viewer.read(cx).shows_unsaved(cx);
+                numbering |= viewer.read(cx).has_unapplied_numbering(cx);
             }
         });
     }
     if unsaved {
         Some("updates.waitsForSave")
+    } else if numbering {
+        Some("updates.waitsForNumbering")
     } else if dialog {
         Some("updates.waitsForDialog")
     } else if !can_restart(cx) || is_changing(cx) || cx.has_active_drag() {
         Some("updates.waitsForWork")
-    } else if full && !in_background(cx) {
+    } else if full {
         Some("updates.waitsForFullscreen")
     } else {
-        (in_use && place).then_some("updates.waitsForPause")
+        place.then_some("updates.waitsForPause")
     }
 }
 

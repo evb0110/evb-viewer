@@ -2578,6 +2578,8 @@ export default {
         agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
         agentMcpEntryKept:
             'Le MCP externe est désactivé, mais l’entrée « {name} » des réglages de Codex n’est plus telle qu’EVB Viewer l’a créée ; elle y figure donc toujours.',
+        agentMcpEntryPreserved:
+            'EVB Viewer a laissé l’entrée Codex « {name} » inchangée car ce n’est pas une entrée EVB Viewer standard ou elle n’a pas pu être vérifiée. Mettez-la à jour manuellement à l’aide du guide de configuration.',
         agentMcpServerName: 'Serveur',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuration automatique de Codex',
@@ -2619,12 +2621,13 @@ export default {
         downloadingDescription: 'Téléchargement de {version} : {percent} %',
         readyNotice: 'La version {version} est prête',
         waitsForSave: 'Redémarrage dès que vos modifications seront enregistrées.',
+        waitsForNumbering: 'Redémarrage dès que vous aurez appliqué ou effacé la saisie dans « Numéroter les pages ».',
         waitsForWork: 'Redémarrage dès que le travail en cours sera terminé.',
         waitsForDialog: 'Redémarrage dès que la boîte de dialogue ou le menu sera fermé.',
         waitsForDraft: 'Redémarrage dès que le message à l’Assistant sera envoyé ou effacé.',
         waitsForFullscreen: 'Redémarrage dès que vous quitterez le plein écran.',
         waitsForCombine: 'Redémarrage dès que la liste à combiner sera vide.',
-        waitsForPause: 'Redémarrage après dix minutes de pause.',
+        waitsForPause: 'Redémarrage après une courte pause.',
         restartNow: 'Redémarrer maintenant',
         readyTitle: 'Mise à jour prête à installer',
         readyDescription: 'La version {version} a été téléchargée. Redémarrez maintenant pour l’installer.',

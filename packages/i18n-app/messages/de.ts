@@ -2586,6 +2586,8 @@ export default {
         agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
         agentMcpEntryKept:
             'Externes MCP ist ausgeschaltet, aber der Eintrag „{name}“ in den Codex-Einstellungen ist nicht mehr so, wie EVB Viewer ihn angelegt hat, und steht deshalb noch dort.',
+        agentMcpEntryPreserved:
+            'EVB Viewer hat den Codex-Eintrag „{name}“ unverändert gelassen, weil er kein unveränderter EVB-Viewer-Eintrag ist oder nicht geprüft werden konnte. Aktualisieren Sie ihn bei Bedarf manuell anhand der Einrichtungsanleitung.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-Einrichtung',
@@ -2627,12 +2629,13 @@ export default {
         downloadingDescription: 'Lade {version} herunter: {percent} %',
         readyNotice: 'Version {version} ist bereit',
         waitsForSave: 'Neustart, sobald Ihre Änderungen gespeichert sind.',
+        waitsForNumbering: 'Neustart, sobald Sie die Eingaben unter „Seiten nummerieren“ anwenden oder löschen.',
         waitsForWork: 'Neustart, sobald die laufende Arbeit beendet ist.',
         waitsForDialog: 'Neustart, sobald der Dialog oder das Menü geschlossen ist.',
         waitsForDraft: 'Neustart, sobald die Nachricht an den Assistant gesendet oder gelöscht ist.',
         waitsForFullscreen: 'Neustart, sobald Sie den Vollbildmodus verlassen.',
         waitsForCombine: 'Neustart, sobald die Liste zum Zusammenführen leer ist.',
-        waitsForPause: 'Neustart nach zehn Minuten Pause.',
+        waitsForPause: 'Neustart nach einer kurzen Pause.',
         restartNow: 'Jetzt neu starten',
         readyTitle: 'Update bereit zur Installation',
         readyDescription: 'Version {version} wurde heruntergeladen. Jetzt neu starten, um zu installieren.',

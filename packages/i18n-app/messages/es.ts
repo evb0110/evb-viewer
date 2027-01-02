@@ -2559,6 +2559,8 @@ export default {
         agentMcpEntryLeft: 'El MCP externo está desactivado, pero su entrada sigue en la configuración de Codex: {error}',
         agentMcpEntryKept:
             'El MCP externo está desactivado, pero la entrada «{name}» de la configuración de Codex ya no es como la creó EVB Viewer, así que sigue ahí.',
+        agentMcpEntryPreserved:
+            'EVB Viewer dejó sin cambios la entrada «{name}» de Codex porque no es una entrada estándar de EVB Viewer o no se pudo verificar. Actualízala manualmente con la guía de configuración.',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuración automática de Codex',
@@ -2599,12 +2601,13 @@ export default {
         downloadingDescription: 'Descargando {version}: {percent} %',
         readyNotice: 'La versión {version} está lista',
         waitsForSave: 'Se reiniciará cuando guardes los cambios.',
+        waitsForNumbering: 'Se reiniciará cuando apliques o borres lo que has introducido en «Numerar páginas».',
         waitsForWork: 'Se reiniciará cuando termine el trabajo en curso.',
         waitsForDialog: 'Se reiniciará cuando cierres el diálogo o el menú.',
         waitsForDraft: 'Se reiniciará cuando envíes o borres el mensaje al Assistant.',
         waitsForFullscreen: 'Se reiniciará cuando salga de la pantalla completa.',
         waitsForCombine: 'Se reiniciará cuando la lista para combinar esté vacía.',
-        waitsForPause: 'Se reiniciará tras diez minutos de pausa.',
+        waitsForPause: 'Se reiniciará tras una breve pausa.',
         restartNow: 'Reiniciar ahora',
         readyTitle: 'Actualización lista para instalar',
         readyDescription: 'La versión {version} se ha descargado. Reinicia ahora para instalarla.',

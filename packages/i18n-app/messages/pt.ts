@@ -2566,6 +2566,8 @@ export default {
         agentMcpEntryLeft: 'O MCP externo está desativado, mas a sua entrada continua nas definições do Codex: {error}',
         agentMcpEntryKept:
             'O MCP externo está desativado, mas a entrada «{name}» nas definições do Codex já não está como o EVB Viewer a criou, por isso continua lá.',
+        agentMcpEntryPreserved:
+            'O EVB Viewer deixou a entrada «{name}» do Codex inalterada porque não é uma entrada padrão do EVB Viewer ou não pôde ser verificada. Atualize-a manualmente através do guia de configuração.',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuração automática do Codex',
@@ -2607,12 +2609,13 @@ export default {
         downloadingDescription: 'A transferir {version}: {percent}%',
         readyNotice: 'A versão {version} está pronta',
         waitsForSave: 'Reinicia quando as alterações estiverem guardadas.',
+        waitsForNumbering: 'Reinicia quando aplicar ou limpar o que introduziu em «Numerar páginas».',
         waitsForWork: 'Reinicia quando o trabalho em curso terminar.',
         waitsForDialog: 'Reinicia quando a caixa de diálogo ou o menu for fechado.',
         waitsForDraft: 'Reinicia quando a mensagem ao Assistant for enviada ou apagada.',
         waitsForFullscreen: 'Reinicia quando sair do ecrã inteiro.',
         waitsForCombine: 'Reinicia quando a lista para combinar estiver vazia.',
-        waitsForPause: 'Reinicia após dez minutos de pausa.',
+        waitsForPause: 'Reinicia após uma breve pausa.',
         restartNow: 'Reiniciar agora',
         readyTitle: 'Atualização pronta para instalar',
         readyDescription: 'A versão {version} foi transferida. Reinicie agora para instalar.',

@@ -275,6 +275,18 @@ pub fn focused_edit_state(window: &Window, cx: &App) -> Option<EditState> {
     })
 }
 
+/// Whether the reader changed the text of the focused [`Field`] less than `time` ago.
+pub fn typed_within(time: std::time::Duration, window: &Window, cx: &App) -> bool {
+    let active = cx.try_global::<ActiveField>().and_then(|f| f.0.as_ref());
+    active
+        .and_then(gpui::WeakEntity::upgrade)
+        .is_some_and(|field| {
+            let field = field.read(cx);
+            field.focus_handle.is_focused(window)
+                && (field.edited).is_some_and(|at| cx.background_executor().now() - at < time)
+        })
+}
+
 /// A multiline editor. The parent handles CommitNote and CancelNote actions
 /// and owns the PDF transaction. Only the synthetic probe logs field text.
 pub struct Field {
@@ -289,6 +301,7 @@ pub struct Field {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     typing: bool,
+    edited: Option<std::time::Instant>,
     pub local_history: bool,
     pub width: f32,
     pub direction: BaseDirection,
@@ -928,6 +941,7 @@ impl Field {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
+            edited: None,
             local_history: false,
             width,
             direction: BaseDirection::Auto,
@@ -1091,7 +1105,10 @@ impl Field {
         self.anchor = 0;
         self.head = self.text.len();
         self.typing = false;
+        let edited = self.edited;
         self.edit(0..self.text.len(), text, window, cx);
+        // The app wrote this, not the reader.
+        self.edited = edited;
         self.set_caret(0, Affinity::Downstream, false, window, cx);
     }
 
@@ -1197,6 +1214,7 @@ impl Field {
             self.redo.clear();
         }
         self.typing = typed;
+        self.edited = Some(cx.background_executor().now());
         self.drag = DragMode::None;
         self.text.replace_range(range.clone(), new_text);
         self.commit_composition();

@@ -2566,6 +2566,8 @@ export default {
         agentMcpEntryLeft: 'Externe MCP is uitgeschakeld, maar de vermelding staat nog in de Codex-instellingen: {error}',
         agentMcpEntryKept:
             'Externe MCP is uitgeschakeld, maar de vermelding ‘{name}’ in de Codex-instellingen is niet meer zoals EVB Viewer die heeft gemaakt en staat er daarom nog.',
+        agentMcpEntryPreserved:
+            'EVB Viewer heeft de Codex-vermelding ‘{name}’ ongewijzigd gelaten omdat het geen standaard EVB Viewer-vermelding is of niet kon worden geverifieerd. Werk deze handmatig bij met de installatiehandleiding.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-configuratie',
@@ -2607,12 +2609,13 @@ export default {
         downloadingDescription: 'Downloaden van {version}: {percent}%',
         readyNotice: 'Versie {version} staat klaar',
         waitsForSave: 'Start opnieuw op zodra je wijzigingen zijn opgeslagen.',
+        waitsForNumbering: 'Start opnieuw op zodra je de invoer bij ‘Pagina’s nummeren’ toepast of wist.',
         waitsForWork: 'Start opnieuw op zodra het lopende werk klaar is.',
         waitsForDialog: 'Start opnieuw op zodra het dialoogvenster of menu is gesloten.',
         waitsForDraft: 'Start opnieuw op zodra het bericht aan de Assistant is verstuurd of gewist.',
         waitsForFullscreen: 'Start opnieuw op zodra u het volledige scherm verlaat.',
         waitsForCombine: 'Start opnieuw op zodra de samenvoeglijst leeg is.',
-        waitsForPause: 'Start opnieuw op na tien minuten pauze.',
+        waitsForPause: 'Start opnieuw op na een korte pauze.',
         restartNow: 'Nu opnieuw opstarten',
         readyTitle: 'Update klaar om te installeren',
         readyDescription: 'Versie {version} is gedownload. Herstart nu om te installeren.',
