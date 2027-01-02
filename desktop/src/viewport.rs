@@ -1547,13 +1547,6 @@ impl Viewer {
                     if !v.rested || !v.pane_visible {
                         return None;
                     }
-                    if let Some(doc) = &mut v.document {
-                        if doc.tiles.retire_other_scales(&mut v.ledger) > 0 {
-                            cx.notify();
-                        }
-                        let stand_ins = doc.rotated_stand_ins.drain().map(|(_, i)| i).collect();
-                        v.drop_on_owner_window(stand_ins, cx);
-                    }
                     v.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
                     v.release_later(false, cx);
                     None
@@ -6122,6 +6115,14 @@ impl Viewer {
         }
         if self.planned.is_empty() {
             return;
+        }
+        if let Some(document) = &mut self.document {
+            document.tiles.retire_other_scales(&mut self.ledger);
+            if !document.rotated_stand_ins.is_empty() {
+                document
+                    .dropped_stand_ins
+                    .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
+            }
         }
         // A first tile can be white margin. Dismiss the marker after the
         // visible plan has painted, and wait for that clean frame before

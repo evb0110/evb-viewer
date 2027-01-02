@@ -1032,12 +1032,6 @@ mod tests {
         let mut generation = 1000;
         view.update(cx, |viewer, cx| {
             book(viewer, 30, &mut generation, cx);
-            // Drop the 1.0x tiles from book() before warming 0.75x so they do not linger
-            // as a protected stand-in on page 1 until the 1 s tidy timer runs.
-            let doc = viewer.document.as_mut().unwrap();
-            doc.tiles.close(&mut viewer.ledger);
-            doc.tiles.frame_painted(&mut viewer.ledger);
-            doc.tiles.frame_painted(&mut viewer.ledger);
             viewer.zoom = super::super::Zoom::Manual(0.75);
         });
         // Warm pages 8..=10 at 0.75x (fits well inside the 64 MiB retained cap at 2x HiDPI),
@@ -2904,7 +2898,7 @@ mod tests {
     fn no_tidying_while_moving_and_once_after_stillness(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("step1-tidy", cx);
         let mut generation = 1000;
-        let (p25, rot90) = view.update(cx, |viewer, cx| {
+        let p25 = view.update(cx, |viewer, cx| {
             let doc = viewer.document.as_mut().unwrap();
             doc.tiles.close(&mut viewer.ledger);
             doc.tiles.frame_painted(&mut viewer.ledger);
@@ -2912,27 +2906,17 @@ mod tests {
             viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
             book(viewer, 30, &mut generation, cx);
             viewer.zoom = super::super::Zoom::Manual(0.5);
-            // Warm far page 25 at 0.5x (for KeepNear) and page 1 rotated 90° (for retire_other_scales).
+            // Warm far page 25 at 0.5x for KeepNear.
             viewer.jump(25);
             next(viewer, cx);
             deliver_tiles(viewer, &mut generation);
             let p25 = viewer.planned[0].clone();
-            viewer.rotation = 90;
-            viewer.jump(1);
-            next(viewer, cx);
-            deliver_tiles(viewer, &mut generation);
-            let rot90 = viewer.planned[0].clone();
-            viewer.rotation = 0;
             viewer.jump(1);
             viewer.clear_page_turn_hold();
             viewer.clear_quiet();
             next(viewer, cx);
             deliver_tiles(viewer, &mut generation);
-            let img = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
-            let key = viewer.planned[0].clone();
-            let doc = viewer.document.as_mut().unwrap();
-            doc.rotated_stand_ins.insert((key, 90), img);
-            (p25, rot90)
+            p25
         });
         let paint = |cx: &mut VisualTestContext, gen_id: &mut u64| {
             cx.update(|window, cx| {
@@ -2961,8 +2945,8 @@ mod tests {
                 let viewer = view.read(cx);
                 let doc = viewer.document.as_ref().unwrap();
                 assert!(viewer.rested);
-                assert!(!doc.rotated_stand_ins.is_empty());
-                assert!(doc.tiles.image(&rot90).is_some());
+                assert!(doc.tiles.image(&p25).is_some());
+                assert!(viewer.tidy_task.is_some());
                 assert!(viewer.release_task.is_none());
             });
         }
@@ -2972,18 +2956,16 @@ mod tests {
         cx.read(|cx| {
             let viewer = view.read(cx);
             let doc = viewer.document.as_ref().unwrap();
-            assert!(!doc.rotated_stand_ins.is_empty());
-            assert!(doc.tiles.image(&rot90).is_some());
+            assert!(doc.tiles.image(&p25).is_some());
+            assert!(viewer.tidy_task.is_some());
             assert!(viewer.release_task.is_none());
         });
-        // Past 1 s stillness: tidying runs once (other scales, rotated stand-ins, 2 s KeepNear armed).
+        // Past 1 s stillness: tidying runs once (2 s KeepNear armed).
         cx.executor().advance_clock(Duration::from_millis(150));
         cx.run_until_parked();
         cx.read(|cx| {
             let viewer = view.read(cx);
             let doc = viewer.document.as_ref().unwrap();
-            assert!(doc.rotated_stand_ins.is_empty());
-            assert!(doc.tiles.image(&rot90).is_none());
             assert!(doc.tiles.image(&p25).is_some());
             assert!(viewer.tidy_task.is_none());
             assert!(viewer.release_task.is_some());
