@@ -1,8 +1,7 @@
 //! The one owner of the session across windows: the open documents, the checkpoint writer, recent
 //! files, the start-up claim and restore, activation routing, and quit.
 //!
-//! Hooks for the release track's updater (section 13): `on_session_inspected` runs once the start-up
-//! claim has decided what the session holds, with the number of documents it brought back. The clean
+//! `on_session_inspected` runs once the start-up claim has decided what the session holds. The clean
 //! quit needs no hook of its own: `quit` closes every window only after its unsaved work is settled,
 //! and the last window's close quits through the shutdown owner (`application::shutdown`), which
 //! ends with GPUI's `on_app_quit` handlers. A system shutdown skips the prompts: `preserve` makes
@@ -68,13 +67,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What the start-up claim found, for the updater's install admission.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SessionInspected {
-    pub documents: usize,
-}
-
-type Inspected = Box<dyn FnOnce(SessionInspected, &mut App)>;
+type Inspected = Box<dyn FnOnce(&mut App)>;
 
 enum Job {
     Write {
@@ -377,7 +370,7 @@ pub struct Session {
     next_reopen_wait_id: u64,
     next_quit_attempt: u64,
     recent: history::History,
-    inspected: Option<SessionInspected>,
+    inspected: bool,
     inspection: Option<Inspection>,
     /// The claim is complete and its windows are open. Unlike `inspected` this does not ask
     /// whether every file could be opened.
@@ -423,6 +416,8 @@ pub struct Session {
     /// Final detached Scan Cleanup write failures held until a window can show the notice once,
     /// and retained for preservation until acknowledged by write id or superseded by a later write.
     pending_scan_failures: Vec<PendingScanFailure>,
+    /// Lasting notices queued while no workspace window is in front, drained onto the next window.
+    pending_lasting_notices: Vec<String>,
     /// The kept versions being written down, and whether that worked. A quit waits for them.
     kept_notes: Vec<(KeptOriginal, future::Shared<oneshot::Receiver<bool>>)>,
     next_import: Option<NextNotice>,
@@ -502,7 +497,7 @@ pub fn install(
         next_key: 0,
         next_reopen_wait_id: 0,
         next_quit_attempt: 0,
-        inspected: None,
+        inspected: false,
         inspection: None,
         settled: false,
         waiting: Vec::new(),
@@ -530,6 +525,7 @@ pub fn install(
         scan_writes: Vec::new(),
         kept_notes: Vec::new(),
         pending_scan_failures: Vec::new(),
+        pending_lasting_notices: Vec::new(),
         next_import: None,
         next_notices: HashMap::new(),
         next_folders_read: None,
@@ -660,14 +656,12 @@ pub fn set_next_exports(exports: Exports, cx: &mut App) {
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
-pub fn on_session_inspected(
-    callback: impl FnOnce(SessionInspected, &mut App) + 'static,
-    cx: &mut App,
-) {
+pub fn on_session_inspected(callback: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     let session = cx.global_mut::<Session>();
-    match session.inspected {
-        Some(inspected) => cx.defer(move |cx| callback(inspected, cx)),
-        None => session.waiting.push(Box::new(callback)),
+    if session.inspected {
+        cx.defer(callback);
+    } else {
+        session.waiting.push(Box::new(callback));
     }
 }
 
@@ -722,16 +716,15 @@ fn inspected(documents: usize, cx: &mut App) {
 }
 
 fn publish_inspection(documents: usize, cx: &mut App) {
-    let inspected = SessionInspected { documents };
     let session = cx.global_mut::<Session>();
-    session.inspected = Some(inspected);
+    session.inspected = true;
     let waiting = std::mem::take(&mut session.waiting);
     log(
         json!({"event": "session-inspected", "documents": documents}),
         cx,
     );
     for callback in waiting {
-        callback(inspected, cx);
+        callback(cx);
     }
 }
 
@@ -1269,7 +1262,7 @@ pub fn quit_ended(cx: &App) -> bool {
 }
 
 pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
-    let (show_next, show_scan) = {
+    let (show_next, show_scan, show_lasting) = {
         let session = cx.global_mut::<Session>();
         session
             .front
@@ -1284,6 +1277,7 @@ pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
                 .pending_scan_failures
                 .iter()
                 .any(|failure| failure.shown_in.is_none()),
+            !session.pending_lasting_notices.is_empty(),
         )
     };
     if show_next {
@@ -1291,6 +1285,9 @@ pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
     }
     if show_scan {
         cx.defer(show_pending_scan_failures);
+    }
+    if show_lasting {
+        cx.defer(drain_lasting_notices);
     }
 }
 
@@ -1319,7 +1316,7 @@ fn restart_state(cx: &App) -> crate::viewport::RestartState {
         .into_iter()
         .filter(|&window| !is_about_window(window, cx))
         .count();
-    if !(session.settled || session.inspected.is_some())
+    if !(session.settled || session.inspected)
         || session.quitting.is_some()
         || !session.extracting.is_empty()
         || windows.is_empty()
@@ -1361,6 +1358,7 @@ pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
         RestartState::Assistant if !crate::assistant::runtime::enabled(cx) => "updates.draftOff",
         RestartState::Assistant => "updates.draftPending",
         RestartState::Combine => "updates.combinePending",
+        RestartState::Optimize => "updates.waitsForOptimize",
         _ if removal_failed() => "errors.workspace.openTabsTitle",
         _ => "updates.restartHeldDescription",
     }
@@ -1377,6 +1375,7 @@ pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static
     match tab_restart_state(cx) {
         RestartState::Assistant => return Some("updates.waitsForDraft"),
         RestartState::Combine => return Some("updates.waitsForCombine"),
+        RestartState::Optimize => return Some("updates.waitsForOptimize"),
         _ => {}
     }
     let (mut unsaved, mut dialog, mut place) = (unsaved(cx), about_window(cx).is_some(), false);
@@ -1585,7 +1584,7 @@ pub(crate) fn save_log_for_period(
                     let title = strings.text("status.saved").to_owned();
                     let label = strings.text("status.showInFolder").to_owned();
                     let action = ui::ToastAction::new("log-reveal", label, move |_, cx| {
-                        let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+                        crate::shell::reveal::reveal_in_folder(&path, cx);
                     })
                     .icon("ph:folder-open");
                     let item = ui::ToastItem::new("log-saved", ui::ToastTone::Success, title)
@@ -2559,14 +2558,32 @@ pub(crate) fn add_external_notice(notice: String, cx: &mut App) {
 }
 
 /// Adds a notice that stays in the front workspace window until it is dismissed.
+/// If no workspace window is open yet, holds the notice for the next window that comes to front.
 pub fn add_lasting_notice(notice: String, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
-    if let Some(handle) = front(cx) {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_persistent_notices(vec![notice], cx)
-        });
+    cx.global_mut::<Session>()
+        .pending_lasting_notices
+        .push(notice);
+    drain_lasting_notices(cx);
+}
+
+fn drain_lasting_notices(cx: &mut App) {
+    let Some(handle) = cx.has_global::<Session>().then(|| front(cx)).flatten() else {
+        return;
+    };
+    let notices = std::mem::take(&mut cx.global_mut::<Session>().pending_lasting_notices);
+    if !notices.is_empty()
+        && handle
+            .update(cx, |workspace, _, cx| {
+                workspace.add_persistent_notices(notices.clone(), cx)
+            })
+            .is_err()
+    {
+        cx.global_mut::<Session>()
+            .pending_lasting_notices
+            .splice(0..0, notices);
     }
 }
 
@@ -3204,6 +3221,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
     let answers = std::mem::take(&mut quitting.answers);
     attention::cancel_reason(attention::Reason::Quit, cx);
     cx.global_mut::<Session>().pending_scan_failures.clear();
+    cx.global_mut::<Session>().pending_lasting_notices.clear();
     stop_extractions(cx);
     close_about_window(cx);
     for handle in workspaces(cx) {
@@ -3315,6 +3333,7 @@ pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
     }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy
+        | crate::viewport::RestartState::Optimize
         | crate::viewport::RestartState::Assistant
         | crate::viewport::RestartState::Combine => {
             if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
@@ -3356,6 +3375,7 @@ fn continue_update_restart(cx: &mut App) {
     }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy
+        | crate::viewport::RestartState::Optimize
         | crate::viewport::RestartState::Assistant
         | crate::viewport::RestartState::Combine => {
             fail_restarting(restarting, false, cx);
@@ -3889,7 +3909,8 @@ pub async fn start(
                     cx,
                 )
             });
-            let _ = done.await;
+            // Without a window there is no Start page either.
+            empty_start &= done.await.is_ok();
         }
         _ => {}
     }
@@ -4242,7 +4263,7 @@ fn finish_next_import(cx: &mut App) {
 
 /// Once there is a window to tell it in.
 pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &mut App) {
-    on_session_inspected(move |_, cx| tell_about_next(notice, cx), cx);
+    on_session_inspected(move |cx| tell_about_next(notice, cx), cx);
 }
 
 fn tell_about_next(notice: NextNotice, cx: &mut App) {

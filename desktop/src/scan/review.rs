@@ -771,7 +771,11 @@ impl OcrOffer {
         }
         let last = &self.covered[&last];
         let pages = match map {
-            Some(map) => map.follow(last),
+            // A page of two halves has text only when both had it.
+            Some(map) => {
+                let left = (1..=map.previous_count()).filter(|page| !last.contains(page));
+                &map.follow(last) - &map.follow(&left.collect())
+            }
             None => last.clone(),
         };
         self.covered.insert(revision, pages);
@@ -1924,6 +1928,13 @@ mod tests {
         offer.revised(3, None);
         offer.cover(3, [1]);
         assert!(!offer.stands(3));
+        // A page whose second half was not read is not read.
+        let split = PageMap::split(3, &[1]).unwrap();
+        let mut halves = OcrOffer::new(1);
+        halves.cover(1, [1, 2, 4]);
+        halves.revised(2, Some(&split.invert()));
+        halves.cover(2, [1, 3]);
+        assert!(halves.stands(3));
     }
 
     #[test]

@@ -848,6 +848,10 @@ pub fn color_picker(
             .child(recent_row)
     });
 
+    let strings = &cx
+        .global::<crate::shell::settings::Settings>()
+        .active
+        .strings;
     let fine_tuning = Disclosure::new(
         "color-picker-fine-tuning",
         labels.fine_tuning.clone(),
@@ -880,7 +884,7 @@ pub fn color_picker(
                 labels.saturation.clone(),
                 &saturation,
                 sat_stops,
-                format!("{:.0}%", preview_hsla.s * 100.0),
+                strings.format_percent((preview_hsla.s * 100.).round() as i64),
                 scale,
                 theme,
                 cx,
@@ -889,7 +893,7 @@ pub fn color_picker(
                 labels.lightness.clone(),
                 &lightness,
                 lit_stops,
-                format!("{:.0}%", preview_hsla.l * 100.0),
+                strings.format_percent((preview_hsla.l * 100.).round() as i64),
                 scale,
                 theme,
                 cx,

@@ -766,13 +766,61 @@ impl Viewer {
         true
     }
 
+    /// Which screen axes `carry` may scroll along: moving and corner handles
+    /// scroll both ways, a side handle only along the axis it moves, and
+    /// rotating never scrolls.
+    fn carry_scroll_axes(&self, carry: &Carry, place: Placement) -> (bool, bool) {
+        let Grip::Resize(handle) = carry.grip else {
+            return (carry.grip == Grip::Move, carry.grip == Grip::Move);
+        };
+        if handle[0] != 0. && handle[1] != 0. {
+            return (true, true);
+        }
+        let fallback = (handle[0] != 0., handle[1] != 0.);
+        let Some(doc) = &self.document else {
+            return fallback;
+        };
+        let Some(&page) = doc.pages.get(carry.page_index as usize) else {
+            return fallback;
+        };
+        let entity = self
+            .editor
+            .image
+            .as_ref()
+            .filter(|e| e.identity.id == carry.id)
+            .or_else(|| {
+                self.editor
+                    .label_draft()
+                    .filter(|d| d.id() == carry.id)
+                    .map(NoteDraft::annotation)
+            })
+            .or_else(|| doc.edits.as_ref()?.get(&carry.id));
+        let Some(frame) = entity.and_then(|e| Frame::of(e, page)) else {
+            return fallback;
+        };
+        let placed = Placed {
+            placement: place,
+            page,
+        };
+        let way = placed.window(frame.at(handle)) - placed.window(frame.at([0., 0.]));
+        let len = f32::from(way.x).hypot(f32::from(way.y));
+        if len > 0. {
+            (
+                f32::from(way.x).abs() > len * 1e-3,
+                f32::from(way.y).abs() > len * 1e-3,
+            )
+        } else {
+            fallback
+        }
+    }
+
     /// Only scroll toward a part of the *carried page* beyond the measured pane.
     fn carry_scroll_delta(&self, position: Point<Pixels>) -> (f64, f64) {
         let Some(carry) = self
             .editor
             .carry
             .as_ref()
-            .filter(|carry| carry.press.is_none() && carry.movable && carry.grip == Grip::Move)
+            .filter(|carry| carry.press.is_none() && carry.movable && carry.grip != Grip::Rotate)
             .filter(|_| self.page_turn_hold.is_none())
         else {
             return (0., 0.);
@@ -787,24 +835,33 @@ impl Viewer {
         else {
             return (0., 0.);
         };
+        let (allow_x, allow_y) = self.carry_scroll_axes(carry, place);
         let f = |x: Pixels| f64::from(f32::from(x));
         let (x, y) = (f64::from(self.origin.0), f64::from(self.origin.1));
         let right = x + self.viewport.0;
         let bottom = y + self.viewport.1;
-        let dx = carry_edge_delta(
-            f(position.x),
-            x,
-            right,
-            f(place.bounds.origin.x),
-            f(place.bounds.bottom_right().x),
-        );
-        let mut dy = carry_edge_delta(
-            f(position.y),
-            y,
-            bottom,
-            f(place.bounds.origin.y),
-            f(place.bounds.bottom_right().y),
-        );
+        let dx = if allow_x {
+            carry_edge_delta(
+                f(position.x),
+                x,
+                right,
+                f(place.bounds.origin.x),
+                f(place.bounds.bottom_right().x),
+            )
+        } else {
+            0.
+        };
+        let mut dy = if allow_y {
+            carry_edge_delta(
+                f(position.y),
+                y,
+                bottom,
+                f(place.bounds.origin.y),
+                f(place.bounds.bottom_right().y),
+            )
+        } else {
+            0.
+        };
         // The ordinary scroll path turns paged rows at their ends. A carry
         // may reveal only its own page, so don't submit a row-turn packet.
         if !self.continuous {

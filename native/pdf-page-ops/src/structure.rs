@@ -459,11 +459,13 @@ fn execute_mutating<S: ByteSource>(
     }
     ensure_eager_len(inputs[0].1)?;
 
-    let bytes = read_eager(&inputs[0].0, inputs[0].1)?;
+    let mut bytes = read_eager(&inputs[0].0, inputs[0].1)?;
     let mut warnings = Vec::new();
     let mut pages_missing = false;
     let (mut doc, pages) = match operation {
-        Operation::ConformanceRepair => load_for_repair(&bytes, &mut warnings, &mut pages_missing)?,
+        Operation::ConformanceRepair => {
+            load_for_repair(&mut bytes, &mut warnings, &mut pages_missing)?
+        }
         _ => load(&bytes, &mut warnings)?,
     };
     let page_count = u32::try_from(pages.len())?;
@@ -560,17 +562,18 @@ fn load(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Document, Vec<Objec
 /// agree has them all. One that was rebuilt or mended may lack some unless all
 /// of it is accounted for.
 fn load_for_repair(
-    bytes: &[u8],
+    bytes: &mut Vec<u8>,
     warnings: &mut Vec<String>,
     pages_missing: &mut bool,
 ) -> Result<(Document, Vec<ObjectId>)> {
+    *pages_missing |= recovery::restore_header(bytes)?;
     let mut found = Vec::new();
     let (doc, pages) = match load(bytes, &mut found) {
         Ok(loaded) => loaded,
         Err(error) if is_page_tree_error(error.as_ref()) => {
             found.clear();
             let mut doc = load_document(bytes, &mut found, recovery::load_with_any_page_tree)?;
-            *pages_missing = recovery::mend_page_tree(&mut doc)?;
+            *pages_missing |= recovery::mend_page_tree(&mut doc)?;
             found.push("PDF page tree is damaged, kept the pages that are in the file".into());
             let pages = page_ids(&doc)?;
             (doc, pages)
