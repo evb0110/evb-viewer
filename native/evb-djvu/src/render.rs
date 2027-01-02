@@ -98,6 +98,7 @@ fn rgb(pixmap: Pixmap) -> Result<RgbImage> {
         data.copy_within(i * 4..i * 4 + 3, i * 3);
     }
     data.truncate(n * 3);
+    data.shrink_to_fit();
     image(pixmap.width as usize, pixmap.height as usize, data)
 }
 pub(crate) fn mask_bytes(page: &DjVuPage) -> Option<usize> {
