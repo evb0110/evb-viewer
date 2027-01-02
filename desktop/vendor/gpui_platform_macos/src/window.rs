@@ -2803,6 +2803,105 @@ pub fn present_window(window: &gpui::Window) -> bool {
     true
 }
 
+/// EVB Viewer patch: the system's number of the window of another app directly above `window`, 0
+/// without one. `None` while `window` is not on the screen.
+pub fn window_above(window: &gpui::Window) -> Option<u32> {
+    let Ok(handle) = rwh::HasWindowHandle::window_handle(window) else {
+        return None;
+    };
+    let rwh::RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: `window` is a live `MacWindow`, whose `AppKitWindowHandle` holds its
+    // `GPUIView` (`NSView`) with the `WINDOW_STATE_IVAR` pointer.
+    let state = unsafe { get_window_state(&*handle.ns_view.as_ptr().cast::<AnyObject>()) };
+    let number = i64::try_from(state.lock().native_window().windowNumber()).ok()?;
+    let mut above = 0;
+    for (id, normal, own) in windows_on_screen() {
+        if id == number {
+            return Some(above);
+        }
+        if normal && !own {
+            above = u32::try_from(id).ok()?;
+        }
+    }
+    None
+}
+
+/// The windows of all apps from front to back: number, whether it is an ordinary one, whether it
+/// is ours. None of this needs a permission.
+fn windows_on_screen() -> Vec<(i64, bool, bool)> {
+    use core_foundation::base::{CFType, TCFType as _};
+    use core_foundation::{dictionary::CFDictionary, number::CFNumber, string::CFString};
+    use core_graphics::window as list;
+    let shown = list::kCGWindowListOptionOnScreenOnly | list::kCGWindowListExcludeDesktopElements;
+    let Some(windows) = list::copy_window_info(shown, list::kCGNullWindowID) else {
+        return Vec::new();
+    };
+    let own = i64::from(std::process::id());
+    windows
+        .iter()
+        .filter_map(|window| {
+            // SAFETY: the list holds one dictionary with string keys for each window.
+            let window =
+                unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule((*window).cast()) };
+            let number = |key| {
+                // SAFETY: the keys are constants of Core Graphics.
+                let key = unsafe { CFString::wrap_under_get_rule(key) };
+                window.find(&key)?.downcast::<CFNumber>()?.to_i64()
+            };
+            // SAFETY: as above.
+            let (id, layer, owner) = unsafe {
+                (
+                    list::kCGWindowNumber,
+                    list::kCGWindowLayer,
+                    list::kCGWindowOwnerPID,
+                )
+            };
+            Some((
+                number(id)?,
+                number(layer) == Some(0),
+                number(owner) == Some(own),
+            ))
+        })
+        .collect()
+}
+
+/// EVB Viewer patch: puts `window` directly below the window with the number `below`. Without
+/// that one it goes above the others, but never above those of the app in front.
+pub fn place_window(window: &gpui::Window, below: u32) {
+    let Ok(handle) = rwh::HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let rwh::RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: as in `window_above`.
+    let state = unsafe { get_window_state(&*handle.ns_view.as_ptr().cast::<AnyObject>()) };
+    let lock = state.lock();
+    let native_window = lock.native_window;
+    let closed = lock.closed.clone();
+    let executor = lock.foreground_executor.clone();
+    drop(lock);
+    executor
+        .spawn(async move {
+            if closed.load(Ordering::Acquire) {
+                return;
+            }
+            // SAFETY: `closed` is false and we are on the AppKit main thread.
+            let window = unsafe { &*native_window.cast::<NSWindow>() };
+            if windows_on_screen()
+                .iter()
+                .any(|(id, ..)| *id == i64::from(below))
+            {
+                window.orderWindow_relativeTo(NSWindowOrderingMode::Below, below as isize);
+            } else {
+                window.orderFront(None);
+            }
+        })
+        .detach();
+}
+
 impl rwh::HasWindowHandle for MacWindow {
     fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
         // SAFETY: The AppKitWindowHandle is a wrapper around a pointer to an NSView

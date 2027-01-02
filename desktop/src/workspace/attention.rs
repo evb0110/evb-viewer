@@ -466,6 +466,35 @@ pub(super) fn is_front_window(window: &Window, cx: &App) -> bool {
     }
 }
 
+/// After an update restart on macOS the windows lie among those of other apps as before it. Which
+/// app is in front was decided when this one was started, and by the reader since then. Windows
+/// shows an app that starts behind another one directly below it, and on Linux the desktop decides.
+pub(super) fn put_back(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        // They were opened in the order of their last use. The messages of the system about which
+        // one is active may still be under way, so the live order is not reliable yet.
+        let mut windows = Vec::new();
+        for handle in super::session::workspaces(cx) {
+            let below = handle.update(cx, |workspace, _, _| workspace.below.take());
+            windows.extend(below.ok().flatten().map(|below| (below, handle)));
+        }
+        // The reader came here during the restart: nothing may go behind another app again.
+        if windows.last().is_some_and(|(below, _)| *below != 0)
+            && !gpui_platform_macos::restore_in_background()
+        {
+            return;
+        }
+        for (below, handle) in windows {
+            let _ = handle.update(cx, |_, window, _| {
+                gpui_platform_macos::place_window(window, below)
+            });
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+}
+
 #[cfg(not(test))]
 fn present_native_window(window: &mut Window, cx: &mut App) {
     #[cfg(target_os = "macos")]

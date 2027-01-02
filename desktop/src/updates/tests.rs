@@ -335,7 +335,7 @@ impl Installer for Probe {
     }
     fn start(&self, _: &Path, _: &ReleaseTag) -> Release {
         let releases = self.releases.clone();
-        Box::new(move || {
+        Box::new(move |_| {
             releases.fetch_add(1, Ordering::SeqCst);
             Ok(())
         })
@@ -398,7 +398,7 @@ impl Installer for Probe {
             }
         }
         let cleanup = Cleanup(self.cleanup.lock().unwrap().take());
-        Ok(Box::new(move || {
+        Ok(Box::new(move |_| {
             let _cleanup = cleanup;
             let marker = store.legacy_marker().unwrap();
             assert_eq!(marker.pending_version, stage.tag().version());
@@ -451,7 +451,7 @@ impl Installer for Image {
     ) -> Result<Release, Blocked> {
         assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
         let opened = self.opened.clone();
-        Ok(Box::new(move || {
+        Ok(Box::new(move |_| {
             opened.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }))
@@ -1319,7 +1319,7 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
     let job = preserved(&mut app, fresh);
     let (decision, worker) = waiting(job);
     probe.uncharged();
-    app.authorize(decision);
+    app.authorize(decision, false);
     let completion = worker.join().unwrap();
     assert_eq!(app.finish(completion), Event::Exit);
     assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
@@ -1371,7 +1371,7 @@ fn cancelled_workers_and_late_ready_never_charge_or_release() {
     let (decision, worker) = waiting(preserved(&mut app, ticket));
     assert!(app.cancel_install());
     assert!(app.stopping() && app.check().is_none());
-    app.authorize(decision);
+    app.authorize(decision, false);
     let prepared = worker.join().unwrap();
     let new_check = app.check().unwrap();
     assert_eq!(app.finish(prepared), Event::Stale);
@@ -1417,7 +1417,7 @@ fn marker_failure_and_spawn_refusal_keep_the_app_usable() {
         if !spawn {
             fs::create_dir(probe.store().legacy_marker_path()).unwrap();
         }
-        app.authorize(decision);
+        app.authorize(decision, false);
         let event = app.finish(worker.join().unwrap());
         assert!(
             matches!(event, Event::InstallFailed(_)),
@@ -1655,7 +1655,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     assert_eq!(manifest.channel, HandoffChannel::Nightly);
     assert_eq!(manifest.cohort.as_deref(), Some(COHORT));
     assert!(app.cancel_install());
-    app.authorize(decision);
+    app.authorize(decision, false);
     assert_eq!(app.finish(worker.join().unwrap()), Event::Stale);
     assert!(!path.exists() && !probe.dir.join(LAUNCHER_EXECUTABLE).exists());
     assert!(
@@ -3039,7 +3039,7 @@ fn a_mac_result_is_told_once_and_not_to_a_version_that_is_there() {
 impl Job {
     /// Synchronous tests that have no intervening owner action grant the request immediately.
     fn run(self) -> Completion {
-        self.run_with(Decision::approve)
+        self.run_with(|decision| decision.approve(false))
     }
 }
 
@@ -3077,7 +3077,7 @@ fn late_cancel_and_marker_failure_keep_cleanup_on_the_worker() {
         } else {
             fs::create_dir(probe.store().legacy_marker_path()).unwrap();
         }
-        app.authorize(decision);
+        app.authorize(decision, false);
         assert_eq!(
             cleanup.recv_timeout(Duration::from_secs(10)).unwrap(),
             worker.thread().id()

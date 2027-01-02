@@ -161,7 +161,7 @@ echo '{{"state":"installed"}}'
     assert_eq!(request.cohort.as_deref(), Some(COHORT));
     assert!(!root.join("answers").exists());
 
-    app.authorize(decision);
+    app.authorize(decision, false);
     assert_eq!(app.finish(worker.join().unwrap()), Event::Exit);
     assert_eq!(
         probe.store().legacy_marker().unwrap().pending_version,
@@ -224,7 +224,7 @@ head -c 7 >> "$1/commit"
     let ticket = app.begin_install().unwrap();
     let (decision, worker) = waiting(preserved(&mut app, ticket));
     assert!(app.cancel_install());
-    app.authorize(decision);
+    app.authorize(decision, false);
     assert_eq!(app.finish(worker.join().unwrap()), Event::Stale);
     let root = probe.root.path();
     ended(&probe);
@@ -288,7 +288,7 @@ wait
                 !lock_held(&probe.dir.join("handoff.lock"))
             });
         }
-        app.authorize(decision);
+        app.authorize(decision, false);
         let event = app.finish(worker.join().unwrap());
         assert!(
             matches!(&event, Event::InstallFailed(said) if said == reason),
@@ -829,7 +829,7 @@ echo '{{"state":"installed"}}'
     let mut app = start(&probe, &server, &script);
     let ticket = app.begin_install().unwrap();
     let (decision, worker) = waiting(preserved(&mut app, ticket));
-    app.authorize(decision);
+    app.authorize(decision, false);
     let root = probe.root.path();
     eventually("no commit", || {
         fs::read(root.join("commit")).is_ok_and(|s| s == b"commit\n")
@@ -864,7 +864,7 @@ echo '{{"state":"installed"}}'
         let mut app = start(&probe, &server, &script);
         let ticket = app.begin_install().unwrap();
         let (decision, worker) = waiting(preserved(&mut app, ticket));
-        app.authorize(decision);
+        app.authorize(decision, false);
         eventually("no commit", || {
             fs::read(root.join("commit")).is_ok_and(|s| s == b"commit\n")
         });
