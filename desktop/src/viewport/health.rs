@@ -1318,35 +1318,162 @@ mod tests {
             assert_eq!(frame.zoom, 2.);
             assert!(!frame.images.is_empty());
             use crate::{
-                engine::Reply, shell::catalog::NoticeText, viewport::reader::RequestKind::Tile,
+                engine::{Reply, Tile as EngineTile},
+                shell::catalog::NoticeText,
+                tiles::TileKey,
+                viewport::{FAIL_PAGE_PICTURE, HoldKind, reader::RequestKind::Tile},
+            };
+            let fail_tile = |v: &mut Viewer, gen_id, key: &TileKey, oob, cx: &mut Context<_>| {
+                let id = v.document.as_ref().unwrap().id;
+                if oob {
+                    let error = Error::new("out-of-budget", "tile budget");
+                    let reply = Ok(Reply::Failed {
+                        generation: Some(gen_id),
+                        error,
+                    });
+                    v.reply(id, Tile, None, reply, None, cx);
+                } else {
+                    let (width, height) = (key.rect[2], key.rect[3]);
+                    let tile = EngineTile {
+                        generation: gen_id,
+                        width,
+                        height,
+                        reused: false,
+                        fonts: None,
+                        pixels: vec![0; width as usize * height as usize * 4],
+                    };
+                    FAIL_PAGE_PICTURE.with(|cell| cell.set(true));
+                    v.reply(id, Tile, None, Ok(Reply::Tile(tile)), None, cx);
+                }
             };
             let keys2: Vec<_> = frame.images.iter().filter_map(|i| i.2.clone()).collect();
             let _ = viewer.retire_painted_tiles(&keys2, cx);
-            let id = viewer.document.as_ref().unwrap().id;
             viewer.zoom_to(Zoom::Manual(3.0), viewer.centre());
             let _ = viewer.prepare(bounds, 2.0, false, cx);
-            let mem = Error::new("memory", "cannot prepare page picture");
-            viewer.reply(id, Tile, None, Err(mem), None, cx);
+            assert!(viewer.page_turn_hold.is_some());
+            let visible = viewer.planned.clone();
+            let thumb_mem = TileKey {
+                page: 2,
+                scale: 0.25_f64.to_bits(),
+                raster: (64, 64),
+                rect: [0, 0, 64, 64],
+                ..visible[0].clone()
+            };
+            let thumb_oob = TileKey {
+                page: 3,
+                ..thumb_mem.clone()
+            };
+            // Thumbnails failing 3x via upload memory or out-of-budget stay off the zoom hold.
+            for (thumb, oob) in [(&thumb_mem, false), (&thumb_oob, true)] {
+                for _ in 0..3 {
+                    let doc = viewer.document.as_mut().unwrap();
+                    doc.tiles.plan_with_rail(
+                        visible.clone(),
+                        vec![thumb.clone()],
+                        vec![],
+                        vec![],
+                        &mut viewer.ledger,
+                    );
+                    generation += 1;
+                    assert_eq!(
+                        doc.tiles.next_rail_request(generation, &viewer.ledger),
+                        Some(thumb.clone())
+                    );
+                    fail_tile(viewer, generation, thumb, oob, cx);
+                    assert_eq!(viewer.zoom, Zoom::Manual(3.0));
+                    assert!(viewer.page_turn_hold.is_some());
+                    assert!(viewer.editor.feedback_state().is_none());
+                    assert!(viewer.health.tile_error.is_none() && !viewer.retry_delayed());
+                }
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.plan_with_rail(
+                    visible.clone(),
+                    vec![thumb.clone()],
+                    vec![],
+                    vec![],
+                    &mut viewer.ledger,
+                );
+                assert!(doc.tiles.thumbnail_failed(thumb) && doc.tiles.missing() == 0);
+                generation += 1;
+                assert_eq!(
+                    doc.tiles.next_rail_request(generation, &viewer.ledger),
+                    None
+                );
+            }
+            // A visible tile failing real upload memory allocation rolls back zoom.
+            generation += 1;
+            let vis_key = viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .next_visible_request(generation, &viewer.ledger)
+                .unwrap();
+            fail_tile(viewer, generation, &vis_key, false, cx);
             assert_eq!(viewer.zoom, Zoom::Manual(2.0));
+            assert!(viewer.page_turn_hold.is_none() && viewer.health.start_refused.is_none());
             assert_eq!(
                 viewer.editor.feedback_state().map(|n| n.key()),
                 Some("zoom.memoryLimited")
             );
-            assert!(viewer.health.start_refused.is_none());
+            // Read-ahead failures during a page-turn hold leave the hold intact.
             viewer.healthy();
-            viewer.renew_tiles();
+            viewer.continuous = false;
+            viewer.zoom = Zoom::Manual(1.0);
             let _ = viewer.prepare(bounds, 2.0, false, cx);
-            let doc = viewer.document.as_mut().unwrap();
-            assert!(
-                doc.tiles
-                    .next_visible_request(generation, &viewer.ledger)
-                    .is_some()
-            );
-            let failed = Reply::Failed {
-                generation: Some(generation),
-                error: Error::new("out-of-budget", "tile budget"),
+            deliver_tiles(viewer, &mut generation);
+            let p1 = viewer.prepare(bounds, 2.0, false, cx);
+            let p1_keys: Vec<_> = p1.images.iter().filter_map(|i| i.2.clone()).collect();
+            let _ = viewer.retire_painted_tiles(&p1_keys, cx);
+            viewer.jump(2);
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(matches!(
+                viewer.page_turn_hold.as_ref().map(|h| &h.kind),
+                Some(HoldKind::Turn(_))
+            ));
+            let p2_visible = viewer.planned.clone();
+            let ahead = TileKey {
+                page: 3,
+                scale: 1.0_f64.to_bits(),
+                raster: (64, 64),
+                rect: [0, 0, 64, 64],
+                ..p2_visible[0].clone()
             };
-            viewer.reply(id, Tile, None, Ok(failed), None, cx);
+            for oob in [false, true] {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.plan_with_rail(
+                    p2_visible.clone(),
+                    vec![],
+                    vec![],
+                    vec![ahead.clone()],
+                    &mut viewer.ledger,
+                );
+                generation += 1;
+                assert_eq!(
+                    doc.tiles.next_ahead_request(generation, &viewer.ledger),
+                    Some(ahead.clone())
+                );
+                fail_tile(viewer, generation, &ahead, oob, cx);
+                assert!(viewer.page_turn_hold.is_some());
+                assert!(viewer.health.tile_error.is_none() && !viewer.retry_delayed());
+                generation += 1;
+                let doc = viewer.document.as_mut().unwrap();
+                assert_eq!(
+                    doc.tiles.next_ahead_request(generation, &viewer.ledger),
+                    None
+                );
+            }
+            // Visible out-of-budget failure clears the hold and reports renderMemoryTiles.
+            generation += 1;
+            let vis2 = viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .next_visible_request(generation, &viewer.ledger)
+                .unwrap();
+            fail_tile(viewer, generation, &vis2, true, cx);
+            assert!(viewer.page_turn_hold.is_none());
             for _ in 0..2 {
                 viewer.health.unrested_since =
                     Some(Instant::now() - ENGINE_AFTER - Duration::from_secs(1));
