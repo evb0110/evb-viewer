@@ -5339,8 +5339,8 @@ impl Viewer {
                 started_text = true;
             }
         }
-        // After a turn, read the coming sharp view before drawing the
-        // optional underlay. During scrolling the underlay still comes first.
+        // Read the coming sharp view before drawing the optional underlay,
+        // which can decode the whole page once more.
         if failed.is_none()
             && asks.speculative
             && !started_text
@@ -5349,7 +5349,6 @@ impl Viewer {
             // tile if there is room. Queue the next landing behind that tail.
             && ((turning && document.tiles.visible_in_flight_len() != 0)
                 || (document.tiles.wanted_in_flight() == 0 && document.tiles.visible_work_done()))
-            && (turning || !document.tiles.base_pending())
         {
             while document.tiles.in_flight_len() < max_in_flight {
                 let next_id = self.tile_request_id.wrapping_add(1);
@@ -14212,6 +14211,52 @@ mod tests {
                 Delivery::Ready(target)
             );
         });
+    }
+
+    #[gpui::test]
+    fn after_opening_the_next_page_is_asked_for_before_the_whole_first_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for continuous in [false, true] {
+            tab::tests::with_reader(cx, |viewer, _, cx| {
+                close_tiles(viewer);
+                set_pages(viewer, vec![sheet(400., 480.); 3]);
+                viewer.ledger = Pool::for_memory(Some(36 << 30)).join();
+                viewer.continuous = continuous;
+                viewer.view_mode = layout::ViewMode::Single;
+                viewer.zoom = Zoom::Manual(2.);
+                let area = Bounds::new(point(px(0.), px(0.)), size(px(440.), px(450.)));
+                viewer.prepare(area, 1., false, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+                doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+                doc.session = doc.reader.subscribe().0;
+                doc.text = crate::selection::layer::Layer::default();
+                // Each answer arrives before the next request, until the whole page is asked for.
+                let mut asked = Vec::new();
+                loop {
+                    viewer.send_requests(cx);
+                    let sent = tiles_of(viewer).in_flight_entries();
+                    assert!(!sent.is_empty(), "the whole first page was never asked for");
+                    if sent.iter().any(|(key, _)| tiles_of(viewer).is_base(key)) {
+                        break;
+                    }
+                    let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                    for (key, id) in sent {
+                        tiles.delivered(id, true, &mut viewer.ledger);
+                        let image = page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                        tiles.uploaded(&key, image, &mut viewer.ledger);
+                        asked.push(key);
+                    }
+                }
+                let coming = ahead_on(viewer, 2);
+                assert!(!coming.is_empty());
+                assert!(
+                    coming.iter().all(|key| asked.contains(key)),
+                    "continuous {continuous}: page 2 waited for the whole first page"
+                );
+            });
+        }
     }
 
     #[gpui::test]
