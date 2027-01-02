@@ -10,10 +10,7 @@ import { browserDocumentStore } from '@app/platform/browser/browserDocumentRepos
 import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { destinationFileName, handleKeyOf } from '@app/platform/browser/browserPublication';
-import {
-    readPersistedBrowserProtectedSignedOriginal,
-    restoreBrowserProtectedSignedOriginal,
-} from '@app/platform/browser/browserSignedOriginalProtection';
+import { readPersistedBrowserProtectedOriginal, restoreBrowserProtectedOriginal } from '@app/platform/browser/browserProtectedOriginal';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { createTabId } from '@contracts/windowTabs';
 import {
@@ -83,7 +80,7 @@ export async function buildOrphanBrowserRecoveryTab(
     const writableExternal = getExternalDocuments()?.isWritableDestination?.(destination) === true;
     const key = handleKeyOf(destination);
     const stored = key === null ? undefined : await fileHandleStore.get(key).catch(() => undefined);
-    const protectedOriginal = await readPersistedBrowserProtectedSignedOriginal(id, durable.port);
+    const protectedOriginal = await readPersistedBrowserProtectedOriginal(id, durable.port);
     const fileName =
         stored?.name ??
         destinationFileName(destination) ??
@@ -112,10 +109,10 @@ export async function restoreUnsavedBrowserRecoveryTab(
     if (!doc) {
         return { ...tab, workingCopyLost: true };
     }
-    const protectedSignedOriginal = await restoreBrowserProtectedSignedOriginal(ref, doc.id, tab, durable?.port ?? null);
+    const protectedOriginal = await restoreBrowserProtectedOriginal(ref, doc.id, tab, durable?.port ?? null);
     return {
         ...tab,
-        ...(protectedSignedOriginal ? { requiresSaveAsOnFirstSave: true } : {}),
+        ...(protectedOriginal ? { requiresSaveAsOnFirstSave: true } : {}),
         isDirty: true,
         ...decodeWorkspaceTabDrafts(doc.state().drafts, (issue) =>
             BrowserLogger.warn(LOG_SECTION, 'Ignored malformed drafts', { directory: doc.id, ref, issue }),

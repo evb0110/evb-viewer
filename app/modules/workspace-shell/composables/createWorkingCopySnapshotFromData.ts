@@ -21,7 +21,7 @@ export async function createWorkingCopySnapshotFromData(input: {
     // baseline, not re-read a source another tab may already have changed.
     const managed = input.originalPath && getManagedDocuments()?.manages(input.originalPath);
     if (!managed && input.data.byteLength <= IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES) {
-        return input.workingCopies.createWorkingCopyFromData(input.fileName, input.data, input.originalPath);
+        return input.workingCopies.createWorkingCopyFromData(input.fileName, input.data, input.originalPath, undefined, input.sourcePath);
     }
 
     if (typeof input.files.savePdfData !== 'function') {

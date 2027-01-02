@@ -3,11 +3,12 @@ import { getErrorMessage } from '@app/utils/error';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import type { IPdfConformanceAnalysisOptions, IPdfConformanceProfile, IPdfValidationResult } from '@contracts/pdfConformance';
+import type { TProtectedOriginalReason } from '@contracts/documentsPlatformFeatureSchemas';
 import type { IPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
 import { isAbortError } from '@contracts/isAbortError';
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS } from '@contracts/browserPageOpsWorker';
-import { getBrowserProtectedSignedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
+import { getBrowserProtectedOriginal, protectBrowserOriginal } from '@app/platform/browser/browserProtectedOriginal';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { createPdfConformanceProfile } from '@pdf-core/pdfConformanceHelpers';
 import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
@@ -52,7 +53,20 @@ export async function analyzeBrowserPdfConformance(
     const revision = await openBrowserPdfRevision(path);
     const facts = await revision.withBlob((source) => readPdfStructuralFacts(source));
     await revision.assertCurrent();
-    return createPdfConformanceProfile(getBrowserProtectedSignedOriginal(path) !== null ? { ...facts, isSigned: true } : facts);
+    return createPdfConformanceProfile(facts);
+}
+
+/** Single owner of "must plain Save write a copy instead of the original?". */
+export async function resolveBrowserOriginalProtection(path: string): Promise<TProtectedOriginalReason | null> {
+    const existing = getBrowserProtectedOriginal(path);
+    if (existing !== null) {
+        return existing.reason;
+    }
+    if (!(await analyzeBrowserPdfConformance(path, { purpose: 'save-restrictions' })).isSigned) {
+        return null;
+    }
+    await protectBrowserOriginal(path, 'signed-original');
+    return 'signed-original';
 }
 
 function validationResult(isValid: boolean, errors: string[] = [], warnings: string[] = []): IPdfValidationResult {

@@ -1,4 +1,5 @@
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { TProtectedOriginalReason } from '@contracts/documentsPlatformFeatureSchemas';
 import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import { isRecord } from '@contracts/runtimeGuards';
@@ -47,6 +48,20 @@ const documentMutationErrorEnvelopeSchema = v.pipe(
 );
 
 export type IDocumentMutationErrorPayload = v.InferOutput<typeof documentMutationErrorEnvelopeSchema>;
+
+export class ProtectedOriginalOverwriteError extends Error {
+    readonly reason: TProtectedOriginalReason;
+
+    constructor(reason: TProtectedOriginalReason) {
+        super(
+            reason === 'signed-original'
+                ? 'Cannot overwrite the signed original PDF; choose a different file location.'
+                : 'Cannot overwrite the original PDF with a copy; choose a different file location.',
+        );
+        this.name = 'ProtectedOriginalOverwriteError';
+        this.reason = reason;
+    }
+}
 
 export class DocumentMutationError extends Error {
     readonly code: TDocumentMutationErrorCode;

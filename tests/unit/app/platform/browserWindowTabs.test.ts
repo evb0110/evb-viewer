@@ -1689,11 +1689,8 @@ describe('browser recovery diagnostics', () => {
 
     it('persists requiresSaveAsOnFirstSave and re-arms browser signed-original overwrite guard across orphan recovery', async () => {
         const { repo, api, store } = await recovery();
-        const {
-            getBrowserProtectedSignedOriginal,
-            registerBrowserProtectedSignedOriginal,
-            resetInMemoryBrowserProtectedSignedOriginalsForTests,
-        } = await import('@app/platform/browser/browserSignedOriginalProtection');
+        const { getBrowserProtectedOriginal, protectBrowserOriginal, resetInMemoryBrowserProtectedOriginalsForTests } =
+            await import('@app/platform/browser/browserProtectedOriginal');
         const { savePdfAsFromWorkingCopy, saveWorkingBytesToSource } = await import('@app/platform/browser-api/browserSaveTargets');
 
         const originalBytes = new TextEncoder().encode('%PDF-1.7 signed-original\n%%EOF\n');
@@ -1731,16 +1728,16 @@ describe('browser recovery diagnostics', () => {
         const workingEntry = await repo.requireEntry(workingRef);
         const token = repo.tokenOf(workingEntry);
         await repo.write(workingRef, editedBytes, { expectedDocumentRevisionToken: token });
-        await registerBrowserProtectedSignedOriginal(workingRef);
-        expect(getBrowserProtectedSignedOriginal(workingRef)).not.toBeNull();
+        await protectBrowserOriginal(workingRef, 'signed-original');
+        expect(getBrowserProtectedOriginal(workingRef)?.reason).toBe('signed-original');
 
         // Simulate tab restart with NO layout checkpoint mentioning this tab (orphan recovery) and empty in-memory guard map.
         await Promise.all(repo.openEntries().map((entry) => entry.doc?.close()));
         for (const entry of [...repo.openEntries()]) {
             repo.unload(entry.ref);
         }
-        resetInMemoryBrowserProtectedSignedOriginalsForTests();
-        expect(getBrowserProtectedSignedOriginal(workingRef)).toBeNull();
+        resetInMemoryBrowserProtectedOriginalsForTests();
+        expect(getBrowserProtectedOriginal(workingRef)).toBeNull();
 
         // Remove any workspace checkpoint so recovery goes strictly through the orphan-tab path.
         for (const id of await store.port.list('workspaces')) {
@@ -1754,7 +1751,7 @@ describe('browser recovery diagnostics', () => {
         expect(recoveredTab.requiresSaveAsOnFirstSave).toBe(true);
         expect(recoveredTab.wasEncrypted).toBeUndefined();
         expect(recoveredTab.workingCopyRef).not.toBeNull();
-        expect(getBrowserProtectedSignedOriginal(recoveredTab.workingCopyRef!)).not.toBeNull();
+        expect(getBrowserProtectedOriginal(recoveredTab.workingCopyRef!)?.reason).toBe('signed-original');
 
         const recoveredRev = await repo.getDocumentRevision(recoveredTab.workingCopyRef!);
         // Direct Save to the original handle must be rejected.
@@ -1778,12 +1775,11 @@ describe('browser recovery diagnostics', () => {
     it('persists unsigned incomplete-original protection across reload and treats legacy records without signed as signed', async () => {
         const { repo, api, store } = await recovery();
         const {
-            isBrowserProtectedIncompleteOriginal,
-            isBrowserProtectedSignedOriginal,
-            readPersistedBrowserProtectedSignedOriginal,
-            registerBrowserProtectedSignedOriginal,
-            resetInMemoryBrowserProtectedSignedOriginalsForTests,
-        } = await import('@app/platform/browser/browserSignedOriginalProtection');
+            getBrowserProtectedOriginal,
+            protectBrowserOriginal,
+            readPersistedBrowserProtectedOriginal,
+            resetInMemoryBrowserProtectedOriginalsForTests,
+        } = await import('@app/platform/browser/browserProtectedOriginal');
         const { savePdfAsFromWorkingCopy, saveWorkingBytesToSource } = await import('@app/platform/browser-api/browserSaveTargets');
 
         const originalBytes = new TextEncoder().encode('%PDF-1.4 incomplete-original\n%%EOF\n');
@@ -1809,16 +1805,15 @@ describe('browser recovery diagnostics', () => {
         const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
         const workingEntry = await repo.requireEntry(workingRef);
         await repo.write(workingRef, editedBytes, { expectedDocumentRevisionToken: repo.tokenOf(workingEntry) });
-        await registerBrowserProtectedSignedOriginal(workingRef, { signed: false, incomplete: true });
-        expect(isBrowserProtectedIncompleteOriginal(workingRef)).toBe(true);
-        expect(isBrowserProtectedSignedOriginal(workingRef)).toBe(false);
+        await protectBrowserOriginal(workingRef, 'incomplete-original');
+        expect(getBrowserProtectedOriginal(workingRef)?.reason).toBe('incomplete-original');
 
         // Simulate reload with empty in-memory map.
         await Promise.all(repo.openEntries().map((entry) => entry.doc?.close()));
         for (const entry of [...repo.openEntries()]) {
             repo.unload(entry.ref);
         }
-        resetInMemoryBrowserProtectedSignedOriginalsForTests();
+        resetInMemoryBrowserProtectedOriginalsForTests();
         for (const id of await store.port.list('workspaces')) {
             await store.port.remove(`workspaces/${id}`).catch(() => undefined);
         }
@@ -1826,8 +1821,7 @@ describe('browser recovery diagnostics', () => {
         const recovered = await api.claimBrowserWorkspaceCheckpoint('window-restarted-incomplete');
         const recoveredWorking = recovered!.tabs[0]!.workingCopyRef!;
         expect(recovered!.tabs[0]!.requiresSaveAsOnFirstSave).toBe(true);
-        expect(isBrowserProtectedIncompleteOriginal(recoveredWorking)).toBe(true);
-        expect(isBrowserProtectedSignedOriginal(recoveredWorking)).toBe(false);
+        expect(getBrowserProtectedOriginal(recoveredWorking)?.reason).toBe('incomplete-original');
 
         const recoveredRev = await repo.getDocumentRevision(recoveredWorking);
         await expect(saveWorkingBytesToSource(recoveredWorking, { expectedDocumentRevisionToken: recoveredRev.token })).rejects.toThrow(
@@ -1851,17 +1845,26 @@ describe('browser recovery diagnostics', () => {
             vi.unstubAllGlobals();
         }
 
-        // Legacy persisted record without `signed` or `incomplete` fields must decode as signed=true, incomplete=false.
+        // Legacy persisted records without `reason` decode as signed-original, and prior incomplete records as incomplete-original.
         await store.port.writeAtomic(
             'signed-originals/legacy-doc-id.json',
             new TextEncoder().encode(JSON.stringify({ version: 1, sourceRef, handleKey: null })),
         );
-        await expect(readPersistedBrowserProtectedSignedOriginal('legacy-doc-id', store.port)).resolves.toEqual({
+        await expect(readPersistedBrowserProtectedOriginal('legacy-doc-id', store.port)).resolves.toEqual({
             version: 1,
+            reason: 'signed-original',
             sourceRef,
             handleKey: null,
-            signed: true,
-            incomplete: false,
+        });
+        await store.port.writeAtomic(
+            'signed-originals/incomplete-legacy-id.json',
+            new TextEncoder().encode(JSON.stringify({ version: 1, sourceRef, handleKey: null, signed: false, incomplete: true })),
+        );
+        await expect(readPersistedBrowserProtectedOriginal('incomplete-legacy-id', store.port)).resolves.toEqual({
+            version: 1,
+            reason: 'incomplete-original',
+            sourceRef,
+            handleKey: null,
         });
     });
 });

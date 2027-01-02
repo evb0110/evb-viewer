@@ -29,7 +29,6 @@ type TWorkspaceFailureDomain = 'save' | 'annotation';
 
 // Another program holds the file, or its folder cannot be written: Save As can still keep the changes elsewhere.
 const HELD_OR_DENIED_MESSAGE = /EACCES|EPERM|EBUSY|permission denied|access (?:is )?denied|os error (?:5|13)/iu;
-const SIGNED_ORIGINAL_OVERWRITE_MESSAGE = /Cannot overwrite the signed original PDF/u;
 
 export type TWorkspaceSaveFailureReason =
     | 'validation-rejected'
@@ -84,13 +83,13 @@ export const useWorkspaceFailureSurface = () => {
                 ? t('errors.file.originalSavedOtherKept', { path: persistence.keptFilePath })
                 : t('errors.save.originalChanged');
         }
+        if (persistence?.reason === 'signed-original' || persistence?.reason === 'incomplete-original') {
+            return t(persistence.reason === 'signed-original' ? 'errors.save.signedOriginal' : 'errors.save.incompleteOriginal');
+        }
         if (persistence?.reason === 'source-unavailable') {
             return t('errors.save.openedVersionUnavailable');
         }
         const message = persistence?.message ?? '';
-        if (SIGNED_ORIGINAL_OVERWRITE_MESSAGE.test(message)) {
-            return t('errors.save.signedOriginal');
-        }
         if (HELD_OR_DENIED_MESSAGE.test(message)) {
             return t(
                 /EBUSY/iu.test(message)
@@ -145,10 +144,10 @@ export const useWorkspaceFailureSurface = () => {
             return false;
         }
         const priorPresentation = isFailurePresentation(existingReceipt) ? existingReceipt : undefined;
-        const signedOriginalOverwrite = SIGNED_ORIGINAL_OVERWRITE_MESSAGE.test(diagnostics?.message ?? '');
+        const protectedOriginalOverwrite = diagnostics?.reason === 'signed-original' || diagnostics?.reason === 'incomplete-original';
         // These say what happened better than any raw detail.
         const toldByReason =
-            signedOriginalOverwrite || (diagnostics?.cause !== undefined && describeBrowserEngineLimit(diagnostics.cause, t) !== null);
+            protectedOriginalOverwrite || (diagnostics?.cause !== undefined && describeBrowserEngineLimit(diagnostics.cause, t) !== null);
         const description = toldByReason
             ? describeSaveFailure(reason, diagnostics)
             : (detail ?? priorPresentation?.description ?? describeSaveFailure(reason, diagnostics));
@@ -174,7 +173,7 @@ export const useWorkspaceFailureSurface = () => {
             description,
             ...(saveAs &&
             (diagnostics?.reason === 'original-changed' ||
-                signedOriginalOverwrite ||
+                protectedOriginalOverwrite ||
                 HELD_OR_DENIED_MESSAGE.test(diagnostics?.message ?? ''))
                 ? {
                       actions: [

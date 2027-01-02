@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     restoreRevision: vi.fn(),
     retainRevisions: vi.fn(),
     analyzeConformance: vi.fn(),
+    getOriginalProtection: vi.fn(),
     getRevision: vi.fn(),
     repair: vi.fn(),
     optimize: vi.fn(),
@@ -45,6 +46,7 @@ const platformApi = createPlatformApiFixture({
             applyPdfNativeMutationsToWorkingCopy: mocks.nativeApply,
             commitStagedPdfNativeMutations: mocks.nativeCommit,
             analyzePdfConformance: mocks.analyzeConformance,
+            getOriginalProtection: mocks.getOriginalProtection,
             getDocumentRevision: mocks.getRevision,
             optimizePdfAsCopy: mocks.optimizeAsCopy,
             optimizePdfForInteraction: mocks.optimize,
@@ -62,7 +64,10 @@ const platformApi = createPlatformApiFixture({
             openDocumentDirectBatch: mocks.batch,
         },
         documentPicker: { openDocumentDialog: mocks.picker },
-        documentPdf: { analyzePdfConformance: mocks.analyzeConformance },
+        documentPdf: {
+            analyzePdfConformance: mocks.analyzeConformance,
+            getOriginalProtection: mocks.getOriginalProtection,
+        },
         documentWorkingCopy: {
             cleanupFile: mocks.cleanup,
             createWorkingCopyFromPath: mocks.cloneWorkingCopy,
@@ -206,6 +211,7 @@ describe('usePdfFile façade', () => {
             canIncrementalSave: true,
             saveRestrictions: [],
         });
+        mocks.getOriginalProtection.mockResolvedValue(null);
     });
 
     afterEach(() => {
@@ -285,7 +291,7 @@ describe('usePdfFile façade', () => {
         const file = createFacade();
         await file.openFile(pdfResult('changed-on-disk'));
         file.isDirty.value = true;
-        mocks.analyzeConformance.mockRejectedValue(
+        mocks.getOriginalProtection.mockRejectedValue(
             new Error(
                 "Error invoking remote method 'pdf:analyzeConformance': WorkingCopyMaterializationError: The original document changed after it was opened",
             ),

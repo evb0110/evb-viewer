@@ -6,15 +6,21 @@ import {
 import { createDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
 import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken, type IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { TProtectedOriginalReason } from '@contracts/documentsPlatformFeatureSchemas';
 import { requireEpochMs } from '@contracts/timestamps';
-import type { TPdfSaveMode } from '@contracts/pdfConformance';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
-const { mockReadPdfConformanceProfile } = vi.hoisted(() => ({ mockReadPdfConformanceProfile: vi.fn() }));
+const { mockReadPdfConformanceProfile, mockGetOriginalProtection } = vi.hoisted(() => ({
+    mockReadPdfConformanceProfile: vi.fn(),
+    mockGetOriginalProtection: vi.fn(),
+}));
 
 vi.mock('@app/utils/platformDocuments', () => ({
-    getDocumentPdfCapability: () => ({ analyzePdfConformance: mockReadPdfConformanceProfile }),
+    getDocumentPdfCapability: () => ({
+        analyzePdfConformance: mockReadPdfConformanceProfile,
+        getOriginalProtection: mockGetOriginalProtection,
+    }),
 }));
 
 const unsignedProfile = {
@@ -26,13 +32,6 @@ const unsignedProfile = {
     hasXfa: false,
     canIncrementalSave: true,
     saveRestrictions: [] as string[],
-};
-
-const signedProfile = {
-    ...unsignedProfile,
-    isSigned: true,
-    canIncrementalSave: false,
-    saveRestrictions: ['signed'],
 };
 
 function deferred<T>() {
@@ -92,46 +91,46 @@ describe('createDocumentConformance', () => {
     beforeEach(() => {
         mockReadPdfConformanceProfile.mockReset();
         mockReadPdfConformanceProfile.mockResolvedValue(unsignedProfile);
+        mockGetOriginalProtection.mockReset();
+        mockGetOriginalProtection.mockResolvedValue(null);
     });
 
-    it.each<[string, TPdfSaveMode, boolean, typeof unsignedProfile | null]>([
-        ['signed', 'rewrite', true, signedProfile],
-        ['inconclusive', 'incremental', true, null],
-    ])('requires Save As for %s analysis in %s mode = %s', async (_analysis, mode, forceSaveAs, profile) => {
+    it.each<[string, TProtectedOriginalReason | null | 'error', boolean]>([
+        ['signed', 'signed-original', true],
+        ['incomplete', 'incomplete-original', true],
+        ['unprotected', null, false],
+        ['inconclusive', 'error', true],
+    ])('requires Save As for %s protection = %s', async (_label, outcome, forceSaveAs) => {
         const { conformance, path } = createHarness();
-        if (profile) {
-            mockReadPdfConformanceProfile.mockResolvedValue(profile);
+        if (outcome === 'error') {
+            mockGetOriginalProtection.mockRejectedValue(new Error('analysis inconclusive'));
         } else {
-            mockReadPdfConformanceProfile.mockRejectedValue(new Error('analysis inconclusive'));
+            mockGetOriginalProtection.mockResolvedValue(outcome);
         }
 
-        await expect(conformance.shouldForceSaveAsForWorkingCopy(mode, path)).resolves.toBe(forceSaveAs);
+        await expect(conformance.shouldForceSaveAsForWorkingCopy(path)).resolves.toBe(forceSaveAs);
     });
 
     it('refuses a stale same-path result and separately checks the new revision', async () => {
         const { conformance, path, state } = createHarness();
-        const oldRead = deferred<typeof unsignedProfile>();
-        const currentRead = deferred<typeof unsignedProfile>();
-        mockReadPdfConformanceProfile.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(currentRead.promise);
+        const oldRead = deferred<TProtectedOriginalReason | null>();
+        const currentRead = deferred<TProtectedOriginalReason | null>();
+        mockGetOriginalProtection.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(currentRead.promise);
         state.documentRevisionInfo.value = revisionOf(path, 'drt1:7:1:old');
-        const oldSave = conformance.shouldForceSaveAsForWorkingCopy('rewrite', path);
+        const oldSave = conformance.shouldForceSaveAsForWorkingCopy(path);
         const oldRefused = expect(oldSave).rejects.toMatchObject({ code: 'STALE_REVISION' });
         state.documentRevisionInfo.value = revisionOf(path, 'drt1:7:2:new');
-        const currentSave = conformance.shouldForceSaveAsForWorkingCopy('rewrite', path);
-        oldRead.resolve(unsignedProfile);
+        const currentSave = conformance.shouldForceSaveAsForWorkingCopy(path);
+        oldRead.resolve(null);
         await oldRefused;
-        currentRead.resolve({
-            ...unsignedProfile,
-            isSigned: true,
-            saveRestrictions: ['signed'],
-        });
+        currentRead.resolve('signed-original');
         await expect(currentSave).resolves.toBe(true);
     });
 
-    it('saves a copy when the current save restrictions cannot be read, even with an older unsigned profile', async () => {
+    it('saves a copy when original protection cannot be read, even with an older unsigned profile', async () => {
         const { conformance, path, state } = createHarness();
         state.pdfConformanceProfile.value = unsignedProfile;
-        mockReadPdfConformanceProfile.mockRejectedValue(new Error('current bytes could not be read'));
-        await expect(conformance.shouldForceSaveAsForWorkingCopy('rewrite', path)).resolves.toBe(true);
+        mockGetOriginalProtection.mockRejectedValue(new Error('current bytes could not be read'));
+        await expect(conformance.shouldForceSaveAsForWorkingCopy(path)).resolves.toBe(true);
     });
 });

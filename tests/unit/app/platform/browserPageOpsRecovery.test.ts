@@ -7,9 +7,9 @@ import type * as TBrowserDocumentStore from '@app/platform/browserDocumentStore'
 import { BrowserDocumentStore } from '@app/platform/browserDocumentStore';
 import { browserPublication } from '@app/platform/browser/browserPublication';
 import {
-    getBrowserProtectedSignedOriginal,
-    resetInMemoryBrowserProtectedSignedOriginalsForTests,
-} from '@app/platform/browser/browserSignedOriginalProtection';
+    getBrowserProtectedOriginal,
+    resetInMemoryBrowserProtectedOriginalsForTests,
+} from '@app/platform/browser/browserProtectedOriginal';
 import { openDocument } from '@document-store/documentDirectory';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { createBrowserPageOpsCapability } from '@app/platform/browser-api/createBrowserPageOpsCapability';
@@ -33,7 +33,7 @@ vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
 }));
 
 afterEach(() => {
-    resetInMemoryBrowserProtectedSignedOriginalsForTests();
+    resetInMemoryBrowserProtectedOriginalsForTests();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
 });
@@ -305,9 +305,9 @@ it('registers protected signed original only when input 0 loses a signature, not
     await api.insertFile(unsignedWork, 1, 1, [signedInsertSrc], undefined, {
         expectedDocumentRevisionToken: (await store.getDocumentRevision(unsignedWork)).token,
     });
-    expect(getBrowserProtectedSignedOriginal(unsignedWork)).toBeNull();
+    expect(getBrowserProtectedOriginal(unsignedWork)).toBeNull();
 
-    let protectedBeforeCommit: ReturnType<typeof getBrowserProtectedSignedOriginal> = null;
+    let protectedBeforeCommit: ReturnType<typeof getBrowserProtectedOriginal> = null;
     const originalRewrite = store.rewrite.bind(store);
     vi.spyOn(store, 'rewrite').mockImplementation(async (ref, token, write, opts) =>
         originalRewrite(
@@ -316,7 +316,7 @@ it('registers protected signed original only when input 0 loses a signature, not
             async (source, output) => {
                 const bytes = await write(source, output);
                 if (ref === signedWork) {
-                    protectedBeforeCommit = getBrowserProtectedSignedOriginal(signedWork);
+                    protectedBeforeCommit = getBrowserProtectedOriginal(signedWork);
                 }
                 return bytes;
             },
@@ -327,6 +327,8 @@ it('registers protected signed original only when input 0 loses a signature, not
     await api.delete(signedWork, [1], 2, {
         expectedDocumentRevisionToken: (await store.getDocumentRevision(signedWork)).token,
     });
+    expect(protectedBeforeCommit?.reason).toBe('signed-original');
     expect(protectedBeforeCommit?.handle).toBe(signedHandle);
-    expect(getBrowserProtectedSignedOriginal(signedWork)?.handle).toBe(signedHandle);
+    expect(getBrowserProtectedOriginal(signedWork)?.reason).toBe('signed-original');
+    expect(getBrowserProtectedOriginal(signedWork)?.handle).toBe(signedHandle);
 });

@@ -1,7 +1,6 @@
 import type { FileOperation } from '@contracts/engine.generated';
 import {
-    didPageEditRemovePrimarySignature,
-    readDocumentLossKeys,
+    readDocumentLosses,
     type IPageIdentityDelta,
     type IPageOpsMutationOptions,
     type TPageIdentityDeltaPage,
@@ -34,7 +33,7 @@ import {
 } from '@app/platform/browser-api/browserPdfOperation';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
-import { registerBrowserProtectedSignedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
+import { protectBrowserOriginal } from '@app/platform/browser/browserProtectedOriginal';
 import type { IPickedBrowserFile } from '@app/platform/browser-api/browserFilePickerAdapter';
 import { buildPdfSaveTypes } from '@app/platform/browser-api/browserFileAccepts';
 import type { IFilePickerAcceptType } from '@app/platform/browser-api/browserFileAccepts';
@@ -211,7 +210,13 @@ function beginPageOperationCommit(operation: IActivePageOperation) {
  * Runs a page-structure edit through `evb-engine`, writing the full new PDF directly to
  * `output` (when OPFS-backed) or returning its bytes when `output` is null.
  */
-async function runPageStructure(edit: TPageStructureEdit, sources: Blob[], output: string | null, signal?: AbortSignal) {
+async function runPageStructure(
+    edit: TPageStructureEdit,
+    sources: Blob[],
+    output: string | null,
+    signal?: AbortSignal,
+    workingPath?: string,
+) {
     const result = await runBrowserPdfOperation(
         {
             operation: PAGE_STRUCTURE_OP[edit.kind],
@@ -219,19 +224,15 @@ async function runPageStructure(edit: TPageStructureEdit, sources: Blob[], outpu
             ...('pages' in edit ? { pages: edit.pages } : {}),
         },
         sources,
-        {
-            ...(signal ? { signal } : {}),
-            ...(output !== null ? { outputPath: output } : {}),
-        },
+        { ...(signal ? { signal } : {}), ...(output !== null ? { outputPath: output } : {}) },
     );
     const data = output === null && result.output ? await blobToUint8Array(result.output) : undefined;
-    const losses = readDocumentLossKeys(result.report.data, { newFile: edit.kind === 'extract' });
-    return {
-        pageCount: result.report.pageCount,
-        removedPrimarySignature: didPageEditRemovePrimarySignature(result.report.data),
-        ...(data ? { data } : {}),
-        ...(losses ? { losses } : {}),
-    };
+    const { losses, primarySignatureRemoved } = readDocumentLosses(result.report.data, { newFile: edit.kind === 'extract' });
+    if (workingPath && primarySignatureRemoved) {
+        signal?.throwIfAborted();
+        await protectBrowserOriginal(workingPath, 'signed-original');
+    }
+    return { pageCount: result.report.pageCount, ...(data ? { data } : {}), ...(losses ? { losses } : {}) };
 }
 
 /**
@@ -411,10 +412,8 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
             operation.workingCopyPath,
             mutationOptions?.expectedDocumentRevisionToken,
             async (source, output) => {
-                const result = await runPageStructure(edit, [source, ...extraSources], output, operation.controller.signal);
-                if (result.removedPrimarySignature) {
-                    await registerBrowserProtectedSignedOriginal(operation.workingCopyPath);
-                }
+                const { workingCopyPath, controller } = operation;
+                const result = await runPageStructure(edit, [source, ...extraSources], output, controller.signal, workingCopyPath);
                 beginPageOperationCommit(operation);
                 written = { pageCount: result.pageCount, ...(result.losses ? { losses: result.losses } : {}) };
                 return result.data;

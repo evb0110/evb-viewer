@@ -39,6 +39,7 @@ import type {
     IPdfPrintLayoutReport as TPlatformPdfPrintLayoutReport,
     IPdfPrintLayoutReportEvent as TPlatformPdfPrintLayoutReportEvent,
     TDocumentSaveResult as TPlatformDocumentSaveResult,
+    TProtectedOriginalReason as TPlatformProtectedOriginalReason,
 } from '@contracts/documentsPlatformFeatureSchemas';
 import type {
     IPdfNativePageGeometry as TPlatformPdfNativePageGeometry,
@@ -78,6 +79,7 @@ export type {
     TDocumentSaveResult,
     TPdfPrintAnnotationOmissionReason,
     TPdfPrintLayoutWarning,
+    TProtectedOriginalReason,
 } from '@contracts/documentsPlatformFeatureSchemas';
 export type {
     IPdfNativePageGeometry,
@@ -638,6 +640,7 @@ export interface IDocumentsFileCapability {
     getPdfViewerData: (path: TDocumentRef, options: TPlatformPdfViewerDataOptions) => Promise<TPdfViewerData>;
     getDocumentRevision: (path: TDocumentRef) => Promise<IDocumentRevisionInfo>;
     analyzePdfConformance: (path: TDocumentRef, options?: IPdfConformanceAnalysisOptions) => Promise<IPdfConformanceProfile>;
+    getOriginalProtection: (path: TDocumentRef) => Promise<TPlatformProtectedOriginalReason | null>;
     printPdfData: (
         data: Uint8Array,
         fileName?: string,
@@ -672,6 +675,7 @@ export interface IDocumentsFileCapability {
         data: Uint8Array,
         originalPath?: TDocumentRef,
         password?: string,
+        sourceWorkingPath?: TDocumentRef,
     ) => Promise<TDocumentRef>;
     createWorkingCopyFromPath: (sourcePath: TDocumentRef, originalPath?: TDocumentRef, password?: string) => Promise<TDocumentRef>;
     saveFileStructured: (path: TDocumentRef, options?: IDocumentMutationRevisionOptions) => Promise<TPlatformDocumentSaveResult>;
@@ -873,7 +877,10 @@ export interface IDocumentsReadCapability extends Pick<
     | 'onDocumentBaselineCheckWaitChanged'
 > {}
 
-export interface IDocumentsPdfValidationCapability extends Pick<IDocumentsFileCapability, 'analyzePdfConformance' | 'validatePdfPath'> {}
+export interface IDocumentsPdfValidationCapability extends Pick<
+    IDocumentsFileCapability,
+    'analyzePdfConformance' | 'getOriginalProtection' | 'validatePdfPath'
+> {}
 /**
  * A renderer-local Optimize bound to the target its preparation picked: the
  * four `optimizePdfAsCopy` arguments and the request's cancel signal. Never

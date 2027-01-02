@@ -2,7 +2,7 @@ import { emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions } from '@a
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { isNativeLegacyDocumentRef } from '@contracts/documentRef';
-import { readDocumentLossKeys, type TPageOpsLossKey } from '@contracts/electronApiPageOps';
+import { readDocumentLosses, type TPageOpsLossKey } from '@contracts/electronApiPageOps';
 import type { IEngineHold } from '@contracts/engine';
 import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
 import { PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS } from '@contracts/pdfCombineOutputPolicy';
@@ -73,7 +73,7 @@ export async function createCombinedPdfFromPaths(
                     },
                 );
                 hold = result.hold;
-                losses = readDocumentLossKeys(result.report, { newFile: true });
+                losses = readDocumentLosses(result.report, { newFile: true }).losses;
                 if (!stage && result.output) {
                     return new Uint8Array(await result.output.arrayBuffer());
                 }

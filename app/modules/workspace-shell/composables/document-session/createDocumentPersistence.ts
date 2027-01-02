@@ -18,7 +18,7 @@ import type {
     IPdfSerializedSaveOptions,
     TPreparedPdfOptimizeCopy,
 } from '@contracts/electronApiDocuments';
-import { isStaleRevisionError } from '@contracts/documentMutationErrors';
+import { isStaleRevisionError, ProtectedOriginalOverwriteError } from '@contracts/documentMutationErrors';
 import type { IDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
 import type { IPdfLoadedState } from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
 import { createDocumentPersistResults } from '@app/modules/workspace-shell/composables/document-session/createDocumentPersistResults';
@@ -55,7 +55,7 @@ interface ICreateDocumentPersistenceDeps {
     deferPdfConformanceProfile: (path: TDocumentRef) => void;
     captureHistoryCleanState: () => () => Promise<void>;
     readPdfStateFromPath: (path: TDocumentRef) => Promise<IPdfLoadedState>;
-    shouldForceSaveAsForWorkingCopy: (saveMode: TPdfSaveMode, workingPath: TDocumentRef) => Promise<boolean>;
+    shouldForceSaveAsForWorkingCopy: (workingPath: TDocumentRef) => Promise<boolean>;
     t: TTranslateFn;
     toPdfBlob: (snapshot: Uint8Array) => Blob;
 }
@@ -232,7 +232,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             return createFailedPersistResult(
                 saveMode,
                 didSaveAs,
-                refusedPersistFailure('persist', 'write', 'write-failed', {
+                refusedPersistFailure('persist', 'write', e instanceof ProtectedOriginalOverwriteError ? e.reason : 'write-failed', {
                     message: getErrorMessage(e),
                     cause: e,
                 }),
@@ -256,7 +256,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
     ): Promise<IPdfPersistResult> {
         let mustSaveCopy: boolean;
         try {
-            mustSaveCopy = await deps.shouldForceSaveAsForWorkingCopy(saveMode, workingPath);
+            mustSaveCopy = await deps.shouldForceSaveAsForWorkingCopy(workingPath);
         } catch (error) {
             const reason = readOriginalFailureReason(error);
             if (!reason) {
@@ -888,10 +888,15 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                     ...createFailedPersistResult(
                         opts.saveMode,
                         false,
-                        refusedPersistFailure('native', 'mutation', 'write-failed', {
-                            message: getErrorMessage(saveError),
-                            cause: saveError,
-                        }),
+                        refusedPersistFailure(
+                            'native',
+                            'mutation',
+                            saveError instanceof ProtectedOriginalOverwriteError ? saveError.reason : 'write-failed',
+                            {
+                                message: getErrorMessage(saveError),
+                                cause: saveError,
+                            },
+                        ),
                     ),
                     ...stagedIdentities(),
                 };

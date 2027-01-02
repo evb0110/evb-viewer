@@ -405,8 +405,10 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
     } satisfies IDocumentsOpenCapability;
 
     const documentWorkingCopy = {
-        createWorkingCopyFromData: (fileName, data, originalPath, password) =>
-            withFileCapability((capability) => capability.createWorkingCopyFromData(fileName, data, originalPath, password)),
+        createWorkingCopyFromData: (fileName, data, originalPath, password, sourceWorkingPath) =>
+            withFileCapability((capability) =>
+                capability.createWorkingCopyFromData(fileName, data, originalPath, password, sourceWorkingPath),
+            ),
         createWorkingCopyFromPath: (sourcePath, originalPath, password) =>
             withFileCapability((capability) => capability.createWorkingCopyFromPath(sourcePath, originalPath, password)),
         parsePdfAnnotations: (path, parseOptions) => withFileCapability((capability) => capability.parsePdfAnnotations(path, parseOptions)),
@@ -472,6 +474,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
     const documentPdf = {
         analyzePdfConformance: (path, conformanceOptions) =>
             withFileCapability((capability) => capability.analyzePdfConformance(path, conformanceOptions)),
+        getOriginalProtection: (path) => withFileCapability((capability) => capability.getOriginalProtection(path)),
         validatePdfPath: (path, validationOptions) =>
             withFileCapability((capability) => capability.validatePdfPath(path, validationOptions)),
         printPdfData: (...args) =>

@@ -1,5 +1,4 @@
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
-import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS } from '@contracts/browserPageOpsWorker';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { isAbortError } from '@contracts/isAbortError';
 import { PDF_APPEND_ADMISSION_SCHEMA } from '@contracts/pdfAppendAdmission';
@@ -7,6 +6,7 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { isBrowserEngineUnavailableError } from '@app/utils/browserOpenErrors';
 import { getBrowserEngineErrorCode, runBrowserPdfOperation } from './browserPdfOperation';
+import { analyzeBrowserPdfConformanceData } from './browserPdfValidation';
 import { runBrowserEngine } from './runBrowserEngine';
 import * as v from 'valibot';
 
@@ -102,16 +102,6 @@ function isNonRecoverableConformanceError(error: unknown) {
     return code === 'too-large' || code === 'native-unavailable' || code === 'io' || code === 'timeout';
 }
 
-async function readBrowserPdfStructuralSignature(source: Blob, options: { signal?: AbortSignal }) {
-    const { report } = await runBrowserPdfOperation(
-        { operation: 'conformance', afterPage: 0 },
-        [source],
-        options.signal ? { signal: options.signal } : undefined,
-    );
-    const facts = v.parse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.conformance, report.data, { abortEarly: true });
-    return facts.isSigned;
-}
-
 /**
  * Structural pre-rewrite signature probe matching desktop's
  * `analyzePdfConformancePath(..., {markerEvidence: 'structural-only'})`:
@@ -129,7 +119,7 @@ export async function probeBrowserPdfSignedOrInconclusive(
         return true;
     }
     try {
-        return await readBrowserPdfStructuralSignature(source, options);
+        return (await analyzeBrowserPdfConformanceData(source, options)).isSigned;
     } catch (error) {
         if (options.signal?.aborted || isAbortError(error)) {
             throw error;
@@ -146,7 +136,7 @@ export async function probeBrowserPdfSignedOrInconclusive(
         if (repairedOutput === null || repairedOutput.size === 0) {
             return true;
         }
-        return await readBrowserPdfStructuralSignature(repairedOutput, options);
+        return (await analyzeBrowserPdfConformanceData(repairedOutput, options)).isSigned;
     } catch (error) {
         if (options.signal?.aborted || isAbortError(error)) {
             throw error;

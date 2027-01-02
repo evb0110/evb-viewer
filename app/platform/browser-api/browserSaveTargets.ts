@@ -42,14 +42,12 @@ import {
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { runBrowserFingerprint } from '@app/platform/browser-api/browserPdfOperation';
 import { repairBrowserPdfBytes } from '@app/platform/browser-api/browserWorkingCopyService';
-import {
-    getBrowserProtectedSignedOriginal,
-    isBrowserProtectedIncompleteOriginal,
-    type IBrowserProtectedSignedOriginal,
-} from '@app/platform/browser/browserSignedOriginalProtection';
+import { ProtectedOriginalOverwriteError } from '@contracts/documentMutationErrors';
+import { getBrowserProtectedOriginal } from '@app/platform/browser/browserProtectedOriginal';
 import { isStaleFileBlobError } from '@app/platform/browser-api/browserPdfRevision';
 import {
     analyzeBrowserPdfConformanceData,
+    resolveBrowserOriginalProtection,
     validateBrowserPdfFile,
     validateBrowserPdfLoadability,
 } from '@app/platform/browser-api/browserPdfValidation';
@@ -58,13 +56,6 @@ import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 import { copyScanCleanupDocumentPreferences } from '@app/utils/browserScanCleanupPreferences';
-
-const BROWSER_SIGNED_ORIGINAL_OVERWRITE_ERROR = 'Cannot overwrite the signed original PDF; choose a different file location.';
-const BROWSER_COPY_ORIGINAL_OVERWRITE_ERROR = 'Cannot overwrite the original PDF with a copy; choose a different file location.';
-
-function protectedOriginalOverwriteError(protectedOriginal: IBrowserProtectedSignedOriginal | null) {
-    return protectedOriginal?.signed ? BROWSER_SIGNED_ORIGINAL_OVERWRITE_ERROR : BROWSER_COPY_ORIGINAL_OVERWRITE_ERROR;
-}
 
 async function isSameBrowserFileHandle(left: FileSystemFileHandle, right: FileSystemFileHandle): Promise<boolean> {
     if (left === right) {
@@ -88,7 +79,7 @@ async function isSameBrowserFileHandle(left: FileSystemFileHandle, right: FileSy
 }
 
 async function collectBrowserProtectedOriginalHandles(workingCopyPath: TDocumentRef): Promise<FileSystemFileHandle[]> {
-    const protectedOriginal = getBrowserProtectedSignedOriginal(workingCopyPath);
+    const protectedOriginal = getBrowserProtectedOriginal(workingCopyPath);
     const entry = await browserDocumentStore.ensureEntry(workingCopyPath).catch(() => null);
     const handles: FileSystemFileHandle[] = [];
     const pushHandle = (candidate: FileSystemFileHandle | null | undefined) => {
@@ -117,19 +108,26 @@ async function collectBrowserProtectedOriginalHandles(workingCopyPath: TDocument
     return handles;
 }
 
-async function assertBrowserSaveTargetNotProtectedSignedOriginal(
+async function assertBrowserSaveTargetNotProtectedOriginal(
     workingCopyPath: TDocumentRef,
     targetHandle: FileSystemFileHandle | null | undefined,
     forbidOverwriteOriginal: boolean,
 ): Promise<void> {
-    const protectedOriginal = getBrowserProtectedSignedOriginal(workingCopyPath);
-    if (!targetHandle || (!protectedOriginal && !forbidOverwriteOriginal)) {
+    if (!targetHandle) {
         return;
     }
-    const originalHandles = await collectBrowserProtectedOriginalHandles(workingCopyPath);
-    for (const candidate of originalHandles) {
+    for (const candidate of await collectBrowserProtectedOriginalHandles(workingCopyPath)) {
         if (await isSameBrowserFileHandle(targetHandle, candidate)) {
-            throw new Error(protectedOriginalOverwriteError(protectedOriginal));
+            const reason =
+                getBrowserProtectedOriginal(workingCopyPath)?.reason ??
+                (forbidOverwriteOriginal ? null : await resolveBrowserOriginalProtection(workingCopyPath));
+            if (reason !== null) {
+                throw new ProtectedOriginalOverwriteError(reason);
+            }
+            if (forbidOverwriteOriginal) {
+                throw new Error('Cannot overwrite the original PDF with a copy; choose a different file location.');
+            }
+            return;
         }
     }
 }
@@ -159,9 +157,9 @@ async function saveWorkingBytesToSourceWithOutcome(
     revisionOptions?: IDocumentMutationRevisionOptions,
     commitLease?: string,
 ): Promise<TBrowserSourceSaveOutcome> {
-    const protectedOriginal = getBrowserProtectedSignedOriginal(workingCopyPath);
+    const protectedOriginal = getBrowserProtectedOriginal(workingCopyPath);
     if (protectedOriginal !== null) {
-        throw new Error(protectedOriginalOverwriteError(protectedOriginal));
+        throw new ProtectedOriginalOverwriteError(protectedOriginal.reason);
     }
     const entry = await browserDocumentStore.requireEntry(workingCopyPath);
     const destination = entry.doc?.state().destination ?? null;
@@ -343,9 +341,11 @@ export async function saveWorkingBytesToSourceStructured(
             reason:
                 error instanceof BrowserDocumentSourceChangedError
                     ? 'original-changed'
-                    : externalWriteCommitted === true
-                      ? 'refresh-failed'
-                      : 'write-failed',
+                    : error instanceof ProtectedOriginalOverwriteError
+                      ? error.reason
+                      : externalWriteCommitted === true
+                        ? 'refresh-failed'
+                        : 'write-failed',
             externalWriteCommitted,
         };
     }
@@ -460,7 +460,7 @@ export async function savePdfAsFromWorkingCopy(
     const saveTarget = await browserDocumentStore.getSaveTarget(workingCopyPath);
     const previousSourceRef = publication?.sourceRef ?? (await browserDocumentStore.getSourceRef(workingCopyPath));
     browserDocumentStore.primeDeferredBaseline(workingCopyPath);
-    const isIncompleteOriginal = isBrowserProtectedIncompleteOriginal(workingCopyPath);
+    const isIncompleteOriginal = getBrowserProtectedOriginal(workingCopyPath)?.reason === 'incomplete-original';
     const saveResult =
         publication?.target ??
         (await pickSaveTarget({
@@ -471,7 +471,7 @@ export async function savePdfAsFromWorkingCopy(
         return null;
     }
     if (saveResult.handle) {
-        await assertBrowserSaveTargetNotProtectedSignedOriginal(
+        await assertBrowserSaveTargetNotProtectedOriginal(
             workingCopyPath,
             saveResult.handle,
             saveOptions?.forbidOverwriteOriginal === true,

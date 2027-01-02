@@ -1,10 +1,5 @@
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
-import {
-    getBrowserProtectedSignedOriginal,
-    isBrowserProtectedIncompleteOriginal,
-    isBrowserProtectedSignedOriginal,
-    registerBrowserProtectedSignedOriginal,
-} from '@app/platform/browser/browserSignedOriginalProtection';
+import { protectBrowserOriginal } from '@app/platform/browser/browserProtectedOriginal';
 import { containsPdfEncryptMarker } from '@pdf-core';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { isAbortError } from '@contracts/isAbortError';
@@ -22,8 +17,6 @@ import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLim
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import * as v from 'valibot';
-
-export { getBrowserProtectedSignedOriginal, isBrowserProtectedIncompleteOriginal, isBrowserProtectedSignedOriginal };
 
 const ENCRYPT_MARKER_SCAN_CHUNK_BYTES = 256 * 1024;
 const ENCRYPT_MARKER_SCAN_OVERLAP_BYTES = 16;
@@ -216,27 +209,26 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
         conformanceRepaired = initialNormalized.conformanceRepaired;
     }
     const bytes = normalized ?? unlocked;
-    const isSigned =
-        open?.fileName !== undefined && bytes !== null
-            ? await probeBrowserPdfSignedOrInconclusive(
-                  unlocked ?? initialBlob,
-                  conformanceRepaired ? { repairedFallback: conformanceRepaired } : undefined,
-              )
-            : false;
-    const requiresSaveAsOnFirstSave = isSigned || pagesMissing;
+    const protectionReason = pagesMissing
+        ? 'incomplete-original'
+        : open?.fileName !== undefined &&
+            bytes !== null &&
+            (await probeBrowserPdfSignedOrInconclusive(
+                unlocked ?? initialBlob,
+                conformanceRepaired ? { repairedFallback: conformanceRepaired } : undefined,
+            ))
+          ? 'signed-original'
+          : null;
     if (bytes) {
         await browserDocumentStore.write(workingPath, bytes, { expectedDocumentRevisionToken: token, opened: open !== undefined });
     }
-    if (requiresSaveAsOnFirstSave) {
-        await registerBrowserProtectedSignedOriginal(workingPath, {
-            signed: isSigned,
-            incomplete: pagesMissing,
-        });
+    if (protectionReason !== null) {
+        await protectBrowserOriginal(workingPath, protectionReason);
     }
     return {
         outcome: res.wasEncrypted ? 'decrypted' : 'plain',
         wasEncrypted: res.wasEncrypted,
-        ...(requiresSaveAsOnFirstSave ? { requiresSaveAsOnFirstSave: true as const } : {}),
+        ...(protectionReason !== null ? { requiresSaveAsOnFirstSave: true as const } : {}),
         ...(pagesMissing ? { pagesMissing: true as const } : {}),
     } as const;
 }

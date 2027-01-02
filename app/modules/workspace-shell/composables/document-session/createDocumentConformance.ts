@@ -1,4 +1,4 @@
-import type { IPdfConformanceProfile, TPdfSaveMode } from '@contracts/pdfConformance';
+import type { IPdfConformanceProfile } from '@contracts/pdfConformance';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import { createStaleRevisionError } from '@contracts/documentMutationErrors';
@@ -20,7 +20,7 @@ interface IPendingConformanceProfileRequest {
 
 interface IPdfSaveRestrictionRequest {
     path: TDocumentRef;
-    promise: Promise<IPdfConformanceProfile | null>;
+    promise: Promise<boolean>;
     revision: TDocumentRevisionToken | null;
 }
 
@@ -93,23 +93,24 @@ export function createDocumentConformance(
         state.pdfConformanceProfile.value = null;
     }
 
-    /** The structural profile of `path` at `revision`, or null when the analysis was inconclusive. */
-    function startPdfSaveRestrictionAnalysis(path: TDocumentRef, revision: TDocumentRevisionToken | null) {
+    /** Whether `path` at `revision` must be saved as a copy; inconclusive fails closed. */
+    function startOriginalProtectionCheck(path: TDocumentRef, revision: TDocumentRevisionToken | null) {
         if (saveRestrictionInFlight?.path === path && saveRestrictionInFlight.revision === revision) {
             return saveRestrictionInFlight.promise;
         }
 
         const promise = getDocumentPdfCapability()
-            .analyzePdfConformance(path, { purpose: 'save-restrictions' })
+            .getOriginalProtection(path)
+            .then((reason) => reason !== null)
             .catch((error: unknown) => {
                 if (readOriginalFailureReason(error)) {
                     throw error;
                 }
-                BrowserLogger.warn('pdf-file', 'PDF save restriction analysis failed', {
+                BrowserLogger.warn('pdf-file', 'Original protection check failed', {
                     path,
                     error,
                 });
-                return null;
+                return true;
             })
             .finally(() => {
                 if (saveRestrictionInFlight?.promise === promise) {
@@ -252,12 +253,12 @@ export function createDocumentConformance(
      * that failed answers "copy". A document whose revision or working copy
      * moved meanwhile has nothing to save: that is a stale revision.
      */
-    async function shouldForceSaveAsForWorkingCopy(mode: TPdfSaveMode, workingPath: TDocumentRef) {
+    async function shouldForceSaveAsForWorkingCopy(workingPath: TDocumentRef) {
         if (state.requiresSaveAsOnFirstSave.value) {
             return true;
         }
         const revision = state.documentRevisionToken.value;
-        const profile = await startPdfSaveRestrictionAnalysis(workingPath, revision);
+        const protectedOriginal = await startOriginalProtectionCheck(workingPath, revision);
         if (state.documentRevisionToken.value !== revision || state.workingCopyPath.value !== workingPath) {
             throw createStaleRevisionError({
                 expectedRevision: revision,
@@ -265,10 +266,7 @@ export function createDocumentConformance(
                 message: 'Document changed during PDF save restriction analysis',
             });
         }
-        if (!profile || state.requiresSaveAsOnFirstSave.value) {
-            return true;
-        }
-        return profile.isSigned && (mode === 'rewrite' || mode === 'save_as_rewrite');
+        return protectedOriginal || state.requiresSaveAsOnFirstSave.value;
     }
 
     return {

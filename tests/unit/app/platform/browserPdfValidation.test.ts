@@ -311,18 +311,28 @@ describe('browserPdfValidation', () => {
         expect(engineRun.mock.calls[3]![1][0]).toBe(freshBlob);
     });
 
-    it('keeps isSigned true when the working copy has a registered protected signed original', async () => {
-        const { registerBrowserProtectedSignedOriginal, resetInMemoryBrowserProtectedSignedOriginalsForTests } =
-            await import('@app/platform/browser/browserSignedOriginalProtection');
-        onTestFinished(() => resetInMemoryBrowserProtectedSignedOriginalsForTests());
+    it('keeps conformance purely structural while resolveBrowserOriginalProtection owns protection state', async () => {
+        const { getBrowserProtectedOriginal, protectBrowserOriginal, resetInMemoryBrowserProtectedOriginalsForTests } =
+            await import('@app/platform/browser/browserProtectedOriginal');
+        onTestFinished(() => resetInMemoryBrowserProtectedOriginalsForTests());
         storeDocument(await createPdfConformanceFixture('plain'));
         engineRun.mockResolvedValue(conformanceResult({ isSigned: false }));
-        await registerBrowserProtectedSignedOriginal('browser://documents/input');
+        await protectBrowserOriginal('browser://documents/input', 'signed-original');
 
-        const { analyzeBrowserPdfConformance } = await import('@app/platform/browser-api/browserPdfValidation');
+        const { analyzeBrowserPdfConformance, resolveBrowserOriginalProtection } =
+            await import('@app/platform/browser-api/browserPdfValidation');
         await expect(analyzeBrowserPdfConformance('browser://documents/input')).resolves.toMatchObject({
-            isSigned: true,
+            isSigned: false,
             isEncrypted: false,
         });
+        await expect(resolveBrowserOriginalProtection('browser://documents/input')).resolves.toBe('signed-original');
+
+        await protectBrowserOriginal('browser://documents/input', 'incomplete-original');
+        await expect(resolveBrowserOriginalProtection('browser://documents/input')).resolves.toBe('incomplete-original');
+
+        resetInMemoryBrowserProtectedOriginalsForTests();
+        engineRun.mockResolvedValue(conformanceResult({ isSigned: true }));
+        await expect(resolveBrowserOriginalProtection('browser://documents/input')).resolves.toBe('signed-original');
+        expect(getBrowserProtectedOriginal('browser://documents/input')?.reason).toBe('signed-original');
     });
 });

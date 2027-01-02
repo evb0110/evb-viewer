@@ -945,8 +945,8 @@ describe('browser working-copy decryption', () => {
         vi.stubGlobal('window', { showSaveFilePicker: pickerMock });
 
         try {
-            const { getBrowserProtectedSignedOriginal } = await import('@app/platform/browser-api/browserWorkingCopyDecrypt');
-            expect(getBrowserProtectedSignedOriginal(workingPath)).not.toBeNull();
+            const { getBrowserProtectedOriginal } = await import('@app/platform/browser/browserProtectedOriginal');
+            expect(getBrowserProtectedOriginal(workingPath)?.reason).toBe('signed-original');
             const revision = await browserDocumentStore.getDocumentRevision(workingPath);
 
             // Picking a handle with isSameEntry(originalHandle) === true must be rejected without writing to the original handle.
@@ -964,8 +964,8 @@ describe('browser working-copy decryption', () => {
             expect(storedOriginalBytes).toEqual(originalBytes);
             expect(savedCopyBytes).toEqual(rewrittenBytes);
             // The old working copy keeps its protection until retired so a crash before adoption cannot unmask the signed original.
-            expect(getBrowserProtectedSignedOriginal(workingPath)).not.toBeNull();
-            expect(getBrowserProtectedSignedOriginal(savedRef!)).toBeNull();
+            expect(getBrowserProtectedOriginal(workingPath)?.reason).toBe('signed-original');
+            expect(getBrowserProtectedOriginal(savedRef!)).toBeNull();
         } finally {
             vi.unstubAllGlobals();
         }
@@ -1194,8 +1194,8 @@ describe('browser working-copy decryption', () => {
         const { browserDocumentStore, openDocumentPaths } = await loadService();
         const { savePdfAsFromWorkingCopy, saveWorkingBytesToSource, saveWorkingBytesToSourceStructured } =
             await import('@app/platform/browser-api/browserSaveTargets');
-        const { inheritBrowserProtectedOriginal, isBrowserProtectedIncompleteOriginal, isBrowserProtectedSignedOriginal } =
-            await import('@app/platform/browser/browserSignedOriginalProtection');
+        const { getBrowserProtectedOriginal, inheritBrowserProtectedOriginal } =
+            await import('@app/platform/browser/browserProtectedOriginal');
         const { getRepairedPdfName } = await import('@app/platform/browser-api/browserFileName');
 
         expect(getRepairedPdfName('report.pdf')).toBe('report-repaired.pdf');
@@ -1272,8 +1272,7 @@ describe('browser working-copy decryption', () => {
             pagesMissing: true,
         });
         const damagedWorking = (openedDamaged as { workingPath: import('@contracts/documentRef').TDocumentRef }).workingPath;
-        expect(isBrowserProtectedIncompleteOriginal(damagedWorking)).toBe(true);
-        expect(isBrowserProtectedSignedOriginal(damagedWorking)).toBe(false);
+        expect(getBrowserProtectedOriginal(damagedWorking)?.reason).toBe('incomplete-original');
 
         const rev = await browserDocumentStore.getDocumentRevision(damagedWorking);
         await browserDocumentStore.write(damagedWorking, editedBytes, { expectedDocumentRevisionToken: rev.token });
@@ -1286,6 +1285,7 @@ describe('browser working-copy decryption', () => {
         const structured = await saveWorkingBytesToSourceStructured(damagedWorking, { expectedDocumentRevisionToken: editedRev.token });
         expect(structured).toMatchObject({
             ok: false,
+            reason: 'incomplete-original',
             externalWriteCommitted: false,
             message: 'Cannot overwrite the original PDF with a copy; choose a different file location.',
         });
@@ -1321,7 +1321,7 @@ describe('browser working-copy decryption', () => {
             expect(savedRef).toBeTruthy();
             expect(storedOriginal).toEqual(originalBytes);
             expect(savedCopyBytes).toEqual(editedBytes);
-            expect(isBrowserProtectedIncompleteOriginal(savedRef!)).toBe(false);
+            expect(getBrowserProtectedOriginal(savedRef!)).toBeNull();
         } finally {
             vi.stubGlobal('window', previousWindow);
         }
@@ -1341,9 +1341,8 @@ describe('browser working-copy decryption', () => {
         );
         // Forking inherits the same incomplete, unsigned protection record.
         const forkedWorking = await browserDocumentStore.cloneAsWorkingCopy(opfsWorking);
-        await inheritBrowserProtectedOriginal(forkedWorking, opfsWorking, opfsSource);
-        expect(isBrowserProtectedIncompleteOriginal(forkedWorking)).toBe(true);
-        expect(isBrowserProtectedSignedOriginal(forkedWorking)).toBe(false);
+        await inheritBrowserProtectedOriginal(forkedWorking, opfsWorking);
+        expect(getBrowserProtectedOriginal(forkedWorking)?.reason).toBe('incomplete-original');
 
         // 3. Healthy file: no pagesMissing, no requiresSaveAsOnFirstSave, plain Save writes to handle in place.
         let healthyStored = originalBytes.slice();
@@ -1379,7 +1378,7 @@ describe('browser working-copy decryption', () => {
         expect(openedHealthy).not.toHaveProperty('requiresSaveAsOnFirstSave');
         expect(openedHealthy).not.toHaveProperty('pagesMissing');
         const healthyWorking = (openedHealthy as { workingPath: import('@contracts/documentRef').TDocumentRef }).workingPath;
-        expect(isBrowserProtectedIncompleteOriginal(healthyWorking)).toBe(false);
+        expect(getBrowserProtectedOriginal(healthyWorking)).toBeNull();
         const healthyRev = await browserDocumentStore.getDocumentRevision(healthyWorking);
         await browserDocumentStore.write(healthyWorking, editedBytes, { expectedDocumentRevisionToken: healthyRev.token });
         const healthyEditedRev = await browserDocumentStore.getDocumentRevision(healthyWorking);

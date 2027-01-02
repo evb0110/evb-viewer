@@ -124,11 +124,14 @@ export interface IApplicationMenuDocumentState {
     canTransferActiveTab?: boolean;
 }
 
+export type TProtectedOriginalReason = 'signed-original' | 'incomplete-original';
+
 export type TDocumentSaveFailureReason =
     | 'user-canceled'
     | 'validation-failed'
     | 'working-copy-missing'
     | 'original-changed'
+    | TProtectedOriginalReason
     // The document as it was opened, which a write such as restoring original text-box appearances reads, is gone.
     | 'source-unavailable'
     | 'write-failed'
@@ -250,7 +253,7 @@ export interface IPdfNativeNoteTextSaveResult {
     applied: boolean;
     documentRevision?: IDocumentRevisionInfo;
     validation: IPdfValidationResult | null;
-    reason?: 'original-changed' | 'source-unavailable';
+    reason?: 'original-changed' | 'source-unavailable' | TProtectedOriginalReason;
     keptFilePath?: string;
     // As in a structured save result: whether the file was written.
     externalWriteCommitted?: boolean | null;

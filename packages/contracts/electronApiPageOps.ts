@@ -104,24 +104,26 @@ const DOCUMENT_LOSSES_SCHEMA = v.object({
 });
 const FORM_ACTION_KEY_MAP = new Map<string, TPageOpsLossKey>(Object.entries(PAGE_OPS_FORM_ACTION_KEYS));
 
-export function didPageEditRemovePrimarySignature(report: unknown): boolean {
-    const parsed = v.safeParse(DOCUMENT_LOSSES_SCHEMA, report);
-    return parsed.success && (parsed.output.disabledActions ?? []).some((item) => item.input === 0 && item.action === 'signature');
-}
-
-export function readDocumentLossKeys(report: unknown, options?: { newFile?: boolean }): readonly TPageOpsLossKey[] | undefined {
+export function readDocumentLosses(
+    report: unknown,
+    options?: { newFile?: boolean },
+): { readonly losses?: readonly TPageOpsLossKey[]; readonly primarySignatureRemoved: boolean } {
     const parsed = v.safeParse(DOCUMENT_LOSSES_SCHEMA, report);
     if (!parsed.success) {
-        return undefined;
+        return { primarySignatureRemoved: false };
     }
     const keys = new Set<TPageOpsLossKey>(parsed.output.damagedAttachments?.length ? ['pageOps.attachmentsDamaged'] : []);
-    for (const { action } of parsed.output.disabledActions ?? []) {
+    let primarySignatureRemoved = false;
+    for (const { input, action } of parsed.output.disabledActions ?? []) {
+        if (input === 0 && action === 'signature') {
+            primarySignatureRemoved = true;
+        }
         const key = options?.newFile && action === 'signature' ? 'pageOps.rewrittenSignatures' : FORM_ACTION_KEY_MAP.get(action);
         if (key) {
             keys.add(key);
         }
     }
-    return keys.size > 0 ? [...keys] : undefined;
+    return { ...(keys.size > 0 ? { losses: [...keys] } : {}), primarySignatureRemoved };
 }
 
 /** A page operation either commits a revision of the working copy or is canceled. */

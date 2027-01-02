@@ -277,26 +277,28 @@ describe('useWorkspaceFailureSurface', () => {
         expect(toastAddMock.mock.calls[0]?.[0].actions.map((action: { label: string }) => action.label)).toEqual(['errors.runtime.copy']);
     });
 
-    it('explains a refused overwrite of a signed original with a Save As action', () => {
+    it.each([
+        ['signed-original', 'errors.save.signedOriginal'],
+        ['incomplete-original', 'errors.save.incompleteOriginal'],
+    ] as const)('explains a refused overwrite (%s) by typed reason with a Save As action', (reason, expectedDescription) => {
         const surface = useWorkspaceFailureSurface();
         let savedAs = false;
         surface.reportSaveFailure(
-            'signed-original-overwrite',
+            `protected-original-${reason}`,
             'persist-rejected',
-            undefined,
+            'unmatched raw detail',
             undefined,
             {
                 channel: 'file:saveStructured',
                 operation: 'saveFileStructured',
                 phase: 'publish-original',
-                reason: 'write-failed',
-                message: 'Cannot overwrite the signed original PDF; choose a different file location.',
+                reason,
             },
             () => {
                 savedAs = true;
             },
         );
-        expect(surface.saveFailurePresentation.value?.description).toBe('errors.save.signedOriginal');
+        expect(surface.saveFailurePresentation.value?.description).toBe(expectedDescription);
         const toast = toastAddMock.mock.calls[0]?.[0];
         expect(toast.actions.map((action: { label: string }) => action.label)).toEqual(['toolbar.saveAs', 'errors.runtime.copy']);
         toast.actions[0].onClick();

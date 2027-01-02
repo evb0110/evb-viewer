@@ -26,6 +26,8 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
     },
     // The contract's shapes, so a consumer reading them gets a list and a boolean.
     'documentFiles.readPdfOpeningPage': null,
+    'documentFiles.getOriginalProtection': null,
+    'documentPdf.getOriginalProtection': null,
     'documentFiles.beginDocxFileStream': { sessionId: 'docx-stream-fixture' },
     'documentFiles.writeDocxFileStreamChunk': true,
     'documentFiles.commitDocxFileStream': true,

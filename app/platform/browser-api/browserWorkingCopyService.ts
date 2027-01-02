@@ -3,7 +3,7 @@ import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentDirectOpenRequest, TOpenFileResult } from '@contracts/electronApiDocuments';
 import { normalizeNonEmptyStringPaths } from '@contracts/shared';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
-import { inheritBrowserProtectedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
+import { inheritBrowserProtectedOriginal } from '@app/platform/browser/browserProtectedOriginal';
 import {
     ensurePdfExtension,
     isDjvuFileName,
@@ -69,6 +69,7 @@ export async function createBrowserWorkingCopyFromBytes(options: {
     data: Uint8Array | Blob;
     mimeType?: string;
     sourceRef?: TDocumentRef;
+    sourceWorkingPath?: TDocumentRef;
     password?: string;
 }) {
     // The state of a document whose source is a picked file keeps saving to that file.
@@ -83,7 +84,7 @@ export async function createBrowserWorkingCopyFromBytes(options: {
           });
     try {
         assertBrowserWorkingCopyDecrypted(await decryptBrowserWorkingCopy(workingPath, options.password));
-        await inheritBrowserProtectedOriginal(workingPath, null, options.sourceRef ?? null);
+        await inheritBrowserProtectedOriginal(workingPath, options.sourceWorkingPath);
         return workingPath;
     } catch (error) {
         await browserDocumentStore.remove(workingPath).catch(() => undefined);

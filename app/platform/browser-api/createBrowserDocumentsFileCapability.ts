@@ -8,11 +8,13 @@ import type { IDocxExportFileCapability } from '@contracts/docxExport';
 import { browserDocumentStore, getBrowserDocumentFileName, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
 import { syncBrowserWindowTitle } from '@app/platform/browserWindowTabs';
 import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
-import { inheritBrowserProtectedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
+import { inheritBrowserProtectedOriginal } from '@app/platform/browser/browserProtectedOriginal';
+import { ProtectedOriginalOverwriteError } from '@contracts/documentMutationErrors';
 import { ensureDocxExtension, isDjvuFileName } from '@app/platform/browser-api/browserFileName';
 import { browserOptimizeMethods } from '@app/platform/browser-api/browserOptimizeMethods';
 import {
     analyzeBrowserPdfConformance,
+    resolveBrowserOriginalProtection,
     validateBrowserPdfData,
     validateBrowserPdfPath,
 } from '@app/platform/browser-api/browserPdfValidation';
@@ -357,6 +359,7 @@ export function createBrowserDocumentsFileCapability(
                 return await createBrowserWorkingCopyFromBytes({
                     fileName: getBrowserDocumentFileName(stagedOutput.path),
                     data: await browserDocumentStore.appendedContent(stagedOutput.path, stagedOutput.leaseId),
+                    sourceWorkingPath: stagedOutput.path,
                     ...(originalPath ? { sourceRef: originalPath } : {}),
                 });
             } finally {
@@ -391,19 +394,21 @@ export function createBrowserDocumentsFileCapability(
             try {
                 committed = await saveWorkingBytesToSource(path, options, requireNativeMutationLease(path, stagedOutput));
             } catch (error) {
-                // The file changed since it was opened: a save result that offers Save As.
-                if (!(error instanceof BrowserDocumentSourceChangedError)) {
+                const reason =
+                    error instanceof BrowserDocumentSourceChangedError
+                        ? 'original-changed'
+                        : error instanceof ProtectedOriginalOverwriteError
+                          ? error.reason
+                          : null;
+                if (reason === null) {
                     throw error;
                 }
                 return {
                     applied: false,
                     validation: null,
-                    reason: 'original-changed',
+                    reason,
                     externalWriteCommitted: false,
-                    error: {
-                        code: 'io',
-                        message: error.message,
-                    },
+                    error: { code: 'io', message: error.message },
                 } satisfies IPdfNativeSaveResult;
             } finally {
                 await releaseNativeMutationLease(stagedOutput.leaseId);
@@ -542,6 +547,7 @@ export function createBrowserDocumentsFileCapability(
             return browserDocumentStore.onDocumentRevisionChanged(callback);
         },
         analyzePdfConformance: (path, options) => analyzeBrowserPdfConformance(path, options),
+        getOriginalProtection: (path) => resolveBrowserOriginalProtection(path),
         validatePdfPath: (path, options) => validateBrowserPdfPath(path, options),
         printPdfData() {
             return Promise.resolve({
@@ -625,13 +631,14 @@ export function createBrowserDocumentsFileCapability(
             docxStreams.delete(sessionId);
             return sink ? sink.abort() : false;
         },
-        async createWorkingCopyFromData(fileName, data, originalPath, password) {
+        async createWorkingCopyFromData(fileName, data, originalPath, password, sourceWorkingPath) {
             return createBrowserWorkingCopyFromBytes({
                 fileName,
                 data,
                 mimeType: 'application/pdf',
                 ...(password === undefined ? {} : { password }),
                 ...(originalPath && isBrowserDocumentRef(originalPath) ? { sourceRef: originalPath } : {}),
+                ...(sourceWorkingPath && isBrowserDocumentRef(sourceWorkingPath) ? { sourceWorkingPath } : {}),
             });
         },
         async createWorkingCopyFromPath(sourcePath, originalPath, password) {
@@ -650,7 +657,7 @@ export function createBrowserDocumentsFileCapability(
                         const opened = sourceEntry.kind !== 'working';
                         assertBrowserWorkingCopyDecrypted(await decryptBrowserWorkingCopy(workingPath, password, opened ? {} : undefined));
                         if (!opened) {
-                            await inheritBrowserProtectedOriginal(workingPath, sourcePath, sourceRef);
+                            await inheritBrowserProtectedOriginal(workingPath, sourcePath);
                         }
                         if (opened) {
                             browserDocumentStore.unload(sourcePath);

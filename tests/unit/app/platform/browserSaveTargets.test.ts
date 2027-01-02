@@ -575,9 +575,32 @@ describe('browser save target publication facts', () => {
         const removeSpy = vi.spyOn(browserDocumentStore, 'remove').mockResolvedValue(undefined);
         vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
         engineRun.mockReset();
-        engineRun.mockResolvedValue({
-            report: { pageCount: 1, warnings: [] },
-            output: null,
+        engineRun.mockImplementation(async (job: { kind?: string; options?: { operation?: string } }) => {
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'conformance') {
+                return {
+                    output: null,
+                    report: {
+                        pageCount: 1,
+                        bytes: 0,
+                        appended: false,
+                        data: {
+                            isSigned: false,
+                            isEncrypted: false,
+                            isTagged: false,
+                            hasAcroForm: false,
+                            hasXfa: false,
+                            hasAcroFormFields: false,
+                            needsRendering: false,
+                            pdfaLevel: null,
+                            pdfaMetadataReason: 'absent',
+                        },
+                    },
+                };
+            }
+            return {
+                report: { pageCount: 1, warnings: [] },
+                output: null,
+            };
         });
 
         const { savePdfAsFromWorkingCopy } = await import('@app/platform/browser-api/browserSaveTargets');
