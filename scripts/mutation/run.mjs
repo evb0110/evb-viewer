@@ -736,7 +736,7 @@ export function renderUnitCoreVitestConfig(testFile) {
         "        pool: 'threads',",
         '        testTimeout: 30_000,',
         '        hookTimeout: 60_000,',
-        "        setupFiles: ['tests/setup.ts', 'tests/setupDesktopWasmPins.ts'],",
+        "        setupFiles: ['tests/setup.ts'],",
         '    },',
         '});',
         '',

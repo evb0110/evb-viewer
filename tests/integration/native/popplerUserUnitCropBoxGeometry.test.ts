@@ -4,7 +4,7 @@ import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import * as v from 'valibot';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { encodeOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
-import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
+import { resolvePdfRasterDimensions } from '@tests/helpers/pdfRasterTestGeometry';
 import { runEngine } from '@scripts/lib/runEngine';
 import { buildCroppedFixturePdf, EXACT_PAGE_GEOMETRY_TABLE_SCHEMA } from '@tests/helpers/croppedPdfFixture';
 import { extractPdfDocumentText } from '@tests/helpers/enginePdf';

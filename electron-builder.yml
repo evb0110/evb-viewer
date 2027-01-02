@@ -13,8 +13,6 @@ asarUnpack:
   - nuxt-output/public/wasm/evb-pdf-tile.wasm
   - nuxt-output/public/wasm/evb-pdf-search.wasm
   - nuxt-output/public/wasm/evb-djvu.wasm
-  # External Pi CLI loads EVB's MCP bridge extension directly from the filesystem.
-  - scripts/evb-pi-mcp-extension.mjs
 npmRebuild: false
 afterPack: ./scripts/afterPack.cjs
 afterSign: ./scripts/afterSign.cjs
@@ -28,8 +26,6 @@ files:
   - dist-electron/
   - nuxt-output/public/
   - package.json
-  - scripts/evb-mcp-proxy.mjs
-  - scripts/evb-pi-mcp-extension.mjs
   # Runtime dependencies are bundled or web-only.
   - "!node_modules/**"
   - "!nuxt-output/**/*.map"

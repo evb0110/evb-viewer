@@ -9,7 +9,7 @@ import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from '
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodePdfPageTile } from '@app/modules/pdf-viewer/engine/pdf-document-source/renderPdfPageTiles';
 import { decodePageGeometry } from '@contracts/decodePageGeometry';
-import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
+import { resolvePdfRasterDimensions } from '@tests/helpers/pdfRasterTestGeometry';
 import { runEngine } from '@scripts/lib/runEngine';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 

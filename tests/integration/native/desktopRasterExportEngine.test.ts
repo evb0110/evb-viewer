@@ -7,7 +7,6 @@ import { PDFDocument, rgb } from 'pdf-lib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runEngine } from '@scripts/lib/runEngine';
 import { resolveImageExportFormat } from '@pdf-core/imageExportFileName';
-import { readTiffResolutionDpi } from '@pdf-core/tiffEncoding';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 const PAGE_DPI = { x: 300, y: 300 } as const;
@@ -135,7 +134,6 @@ describe('desktop evb-engine raster export contract', () => {
             expect(frames[0]!.extraSamples).toEqual([2]);
             expect(frames.map(readTiffDpi)).toEqual([PAGE_DPI]);
             expect(frames[0]!.rgba.byteLength).toBeGreaterThan(0);
-            expect(readTiffResolutionDpi(bytes)).toEqual({ xDpi: 300, yDpi: 300 });
         }
     });
 
@@ -360,7 +358,7 @@ describe('desktop evb-engine raster export contract', () => {
         expect(ifds.map((ifd) => ifd.predictor)).toEqual([2, 2]);
         expect(ifds.map((ifd) => ifd.samplesPerPixel)).toEqual([4, 3]);
         expect(ifds.map((ifd) => ifd.extraSamples)).toEqual([[2], []]);
-        expect(readTiffResolutionDpi(multiBytes)).toEqual({ xDpi: 300, yDpi: 300 });
+        expect(ifds.map(readTiffDpi)).toEqual([PAGE_DPI, PAGE_DPI]);
         expect(Array.from(ifds[0]!.rgba.slice(0, 4))).toEqual([255, 0, 128, 128]);
         expect(Array.from(ifds[1]!.rgba.slice(0, 4))).toEqual([20, 180, 90, 255]);
 

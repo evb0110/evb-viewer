@@ -146,27 +146,6 @@ export type {
     IPdfNativeValidationOptions,
     TPdfNativeMutationSetNativeToolPayload,
 } from '@contracts/nativePdfMutations';
-export {
-    buildTiffImageIfd,
-    measureClassicIfdBytes,
-    readTiffResolutionDpi,
-    rewriteTiffResolutionDpi,
-    writeClassicUncompressedIfds,
-} from '@pdf-core/tiffEncoding';
-export type { ITiffImageDescriptor, TClassicTiffIfd } from '@pdf-core/tiffEncoding';
-export { addJpegJfifDensity, readJpegJfifDensity } from '@pdf-core/addJpegJfifDensity';
-export {
-    normalizePdfPageRotation,
-    normalizePdfUserUnit,
-    resolvePdfPhysicalPageSize,
-    resolvePdfRasterDimensions,
-    scalePdfDpiForPoppler,
-    scalePdfSourceDpiForUserUnit,
-} from '@pdf-core/popplerPageGeometry';
-export type {
-    IPdfPageBoxGeometry,
-    IPdfPhysicalPageSize,
-    IPdfRasterDimensions,
-    TPdfPageQuarterRotation,
-} from '@pdf-core/popplerPageGeometry';
+export { normalizePdfPageRotation } from '@pdf-core/pdfPageRotation';
+export type { TPdfPageQuarterRotation } from '@pdf-core/pdfPageRotation';
 export { normalizePrintPageNumbers, shouldPrintPageMetricsDirectly } from '@pdf-core/printPageSelection';

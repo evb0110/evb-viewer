@@ -144,8 +144,6 @@ const PRODUCT_PATTERNS = Object.freeze([
     'tests/fixtures/**',
     'tests/helpers/**',
     'tests/setup*.ts',
-    'scripts/evb-mcp-proxy.mjs',
-    'scripts/evb-pi-mcp-extension.mjs',
 ]);
 
 export const SCAN_CLEANUP_BROWSER_SPECS = Object.freeze([
@@ -256,8 +254,6 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/lib/python.mjs',
     'scripts/lib/release-version.*',
 ]);
-
-const DESKTOP_WASM_MANIFEST = 'scripts/desktopWasmManifest.mjs';
 
 // Release scripts that validate or configure packaged app contents.
 // Editing them triggers strict_build + native_pdf_integration,
@@ -1293,11 +1289,6 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
-        if (file === DESKTOP_WASM_MANIFEST) {
-            addJobs(selected, ['strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
-            matched = true;
-        }
-
         if (matchesAny(file, NATIVE_PATTERNS)) {
             if (mergeGateOnly && file.startsWith('native/')) {
                 addJobs(selected, nativeMergeJobs);
@@ -1427,12 +1418,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
     const needsDesktopBuild = jobs.has('strict_build');
     const normalizedFiles = files?.map(normalizePath).filter((file) => Boolean(file) && !isDocsPath(file)) ?? [];
     const needsWindowsPackaging = normalizedFiles.some((file) =>
-        matchesAny(file, [
-            DESKTOP_WASM_MANIFEST,
-            ...BUILD_AND_PACKAGING_PATTERNS,
-            ...RELEASE_PACKAGING_VALIDATOR_PATTERNS,
-            'native/windows-job-launcher/**',
-        ]),
+        matchesAny(file, [...BUILD_AND_PACKAGING_PATTERNS, ...RELEASE_PACKAGING_VALIDATOR_PATTERNS, 'native/windows-job-launcher/**']),
     );
 
     /** @type {Set<string>} */

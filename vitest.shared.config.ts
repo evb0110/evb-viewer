@@ -256,8 +256,7 @@ export default class BrowserIntegrationProgressReporter implements Reporter {
 
 const vitestResolveConfig = { alias: vitestResolveAlias };
 
-const desktopWasmPinsSetup = 'tests/setupDesktopWasmPins.ts';
-const unitTestSetupFiles = ['tests/setup.ts', desktopWasmPinsSetup];
+const unitTestSetupFiles = ['tests/setup.ts'];
 const appUnitTestSetupFiles = [...unitTestSetupFiles, 'tests/setupApp.ts'];
 export const unitSlowTestThresholdMs = 300;
 export const electronE2ETeardownTimeoutMs = 30_000;
