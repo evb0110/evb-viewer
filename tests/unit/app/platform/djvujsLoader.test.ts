@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { requireDocumentRef } from '@contracts/documentRef';
+import { SEARCH_WIRE_CODEC } from '@contracts/search';
 import { createRequestId } from '@contracts/shared';
 import { createDjvuEngine } from '@djvu-core/djvuEngine';
 import { matchPdfSearchPageWindow } from '@tests/helpers/pdfSearchWasm';
@@ -684,6 +685,79 @@ describe('DjVu document components (DjVu WASM worker source)', () => {
         expect(offPageResponse.results).toHaveLength(1);
         expect(offPageResponse.results[0]?.words).toBeUndefined();
         expect(offPageInfo).not.toHaveBeenCalled();
+    });
+
+    it('skips an unreadable DjVu page, keeps later matches, marks incompleteText coverage, and still propagates aborts', async () => {
+        const progressEvents: number[] = [];
+        const partialWorker = {
+            getPageText: vi.fn(async (pageNumber: number) => {
+                if (pageNumber === 2) {
+                    throw new Error('corrupt TXTz chunk');
+                }
+                return {
+                    text: `page ${pageNumber} MARKER`,
+                    pageWidth: 200,
+                    pageHeight: 200,
+                    zones: [],
+                };
+            }),
+            getPageInfo: vi.fn(),
+            terminate: vi.fn(),
+        } as unknown as IDjvuWorker;
+        setDjvuWorkerPageSizes(partialWorker, [
+            { width: 200, height: 200, dpi: 150 },
+            { width: 200, height: 200, dpi: 150 },
+            { width: 200, height: 200, dpi: 150 },
+        ]);
+
+        const response = await searchDjvuWorkerText(partialWorker, {
+            query: 'MARKER',
+            matchOptions: { matchCase: false, wholeWord: false, useRegex: false },
+            pageCount: 3,
+            requestId: createRequestId('browser-djvu-skip-bad-page'),
+            signal: new AbortController().signal,
+            onProgress(progress) {
+                progressEvents.push(progress.processed);
+            },
+        });
+
+        expect(response.results.map((result) => result.pageNumber)).toEqual([1, 3]);
+        expect(response.truncated).toBe(false);
+        expect(response.coverage).toEqual({
+            pageCount: 3,
+            pagesScanned: 3,
+            pagesWritten: 2,
+            truncated: false,
+            incompleteText: true,
+            missingTextPageSample: [2],
+        });
+        expect(SEARCH_WIRE_CODEC.decodeResponse(response, 3)).toEqual(response);
+        expect(progressEvents).toEqual([1, 2, 3]);
+
+        const abortController = new AbortController();
+        const abortFallbackWorker = {
+            getPageText: vi.fn(async (_pageNumber: number, opts?: { includeZones?: boolean }) => {
+                if (opts?.includeZones) {
+                    throw new Error('zones decode failed');
+                }
+                abortController.abort();
+                const abortError = new Error('aborted');
+                abortError.name = 'AbortError';
+                throw abortError;
+            }),
+            getPageInfo: vi.fn(),
+            terminate: vi.fn(),
+        } as unknown as IDjvuWorker;
+        setDjvuWorkerPageSizes(abortFallbackWorker, [{ width: 200, height: 200, dpi: 150 }]);
+        await expect(
+            searchDjvuWorkerText(abortFallbackWorker, {
+                query: 'MARKER',
+                matchOptions: { matchCase: false, wholeWord: false, useRegex: false },
+                pageCount: 1,
+                requestId: createRequestId('browser-djvu-abort-fallback'),
+                signal: abortController.signal,
+            }),
+        ).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('persists DIRM-referenced siblings in IndexedDB, excludes unrelated files, resolves duplicates/dictionaries, and hydrates lazily after release', async () => {

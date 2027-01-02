@@ -371,10 +371,14 @@ export async function searchDjvuWorkerText(worker: TBrowserDjvuWorker, options: 
     let progressResultsStartIndex = 0;
     const resultOffset = options.resultOffset ?? 0;
     let matchIndex = 0;
+    let pagesScanned = 0;
+    let pagesWritten = 0;
+    let incompleteText = false;
+    const missingTextPageSample: number[] = [];
 
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
         options.signal.throwIfAborted();
-        let pageText;
+        let pageText: IDjvuPageTextRaw | null = null;
         try {
             pageText = await worker.getPageText(pageNumber, { includeZones: true });
         } catch (error) {
@@ -382,10 +386,38 @@ export async function searchDjvuWorkerText(worker: TBrowserDjvuWorker, options: 
             if (isAbortError(error)) {
                 throw error;
             }
-            pageText = await worker.getPageText(pageNumber, { includeZones: false });
+            try {
+                pageText = await worker.getPageText(pageNumber, { includeZones: false });
+            } catch (fallbackError) {
+                options.signal.throwIfAborted();
+                if (isAbortError(fallbackError)) {
+                    throw fallbackError;
+                }
+                incompleteText = true;
+                if (missingTextPageSample.length < 80) {
+                    missingTextPageSample.push(pageNumber);
+                }
+            }
         }
         options.signal.throwIfAborted();
+        pagesScanned = pageNumber;
+        if (pageText === null) {
+            options.onProgress?.({
+                requestId: options.requestId,
+                processed: pageNumber,
+                total: pageCount,
+                results: [],
+                resultsStartIndex: progressResultsStartIndex,
+                truncated,
+                status: 'running',
+            });
+            await yieldToBrowser();
+            continue;
+        }
         const searchable = buildBrowserDjvuSearchPage(pageText);
+        if (searchable.text.length > 0) {
+            pagesWritten += 1;
+        }
         // Each page has its own regex budget, as the page-by-page scan did before
         // matching moved to the worker.
         const pageWindow = await matchBrowserSearchPageWindow(
@@ -492,6 +524,18 @@ export async function searchDjvuWorkerText(worker: TBrowserDjvuWorker, options: 
     return {
         results,
         truncated,
+        ...(incompleteText
+            ? {
+                  coverage: {
+                      pageCount,
+                      pagesScanned,
+                      pagesWritten,
+                      truncated: false,
+                      incompleteText: true as const,
+                      missingTextPageSample,
+                  },
+              }
+            : {}),
     };
 }
 
