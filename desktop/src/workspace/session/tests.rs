@@ -618,7 +618,8 @@ fn a_start_page_without_its_window_is_no_usable_start(cx: &mut gpui::TestAppCont
         let app = cx.new_app();
         let options = app.update(|cx| {
             let options = test_session(cx);
-            window::show_if_slow(None, None, Duration::ZERO, Default::default(), cx);
+            let size = cx.global::<Session>().size;
+            window::show_if_slow(None, size, Duration::ZERO, Default::default(), cx);
             options
         });
         app.executor().advance_clock(Duration::from_millis(1));
