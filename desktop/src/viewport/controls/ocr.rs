@@ -68,12 +68,12 @@ enum Act {
     Acknowledge,
     ExportDocx,
     CopyLogs,
-    /// A page whose text may be wrong.
+    /// A page with missing or uncertain text.
     GoTo(u32),
 }
 
-/// A longer list is a wrong language, not pages to look at one by one.
-const DOUBTFUL_SHOWN: usize = 12;
+/// Page links per group before the ellipsis.
+const LINKS_SHOWN: usize = 12;
 
 /// The rows that pick one of several values.
 const CHOICES: [Act; 5] = [
@@ -563,6 +563,12 @@ impl Viewer {
         };
         let total = self.pages().len() as u32;
         let mut targets = Vec::new();
+        let links = |outcome: &Outcome| {
+            session
+                .pages_to_review(outcome)
+                .into_iter()
+                .flat_map(|pages| pages.into_iter().take(LINKS_SHOWN).map(Act::GoTo))
+        };
         match (&session.status, dialog.page) {
             (Status::Running(_), _) => {
                 // The first one is what Enter does in a window that was only opened to look.
@@ -583,8 +589,7 @@ impl Viewer {
                     targets.push(Act::CopyLogs);
                 }
                 targets.push(Act::Acknowledge);
-                let doubtful = outcome.doubtful_pages().into_iter();
-                targets.extend(doubtful.take(DOUBTFUL_SHOWN).map(Act::GoTo));
+                targets.extend(links(outcome));
                 if !self.exporting() {
                     targets.push(Act::ExportDocx);
                 }
@@ -594,6 +599,7 @@ impl Viewer {
                     let (_, warn, _) = session::outcome(outcome, strings, false);
                     if warn {
                         targets.push(Act::CopyLogs);
+                        targets.extend(links(outcome));
                     }
                 }
                 targets.push(Act::PageRange);
@@ -1375,6 +1381,45 @@ impl Viewer {
             .then(|| targets.get(ocr.target(&targets)).copied())
             .flatten();
 
+        let links = |outcome: &Outcome| {
+            let [missing, doubtful] = session.pages_to_review(outcome);
+            let label =
+                (!doubtful.is_empty()).then(|| Outcome::doubtful_label(doubtful.len(), &strings));
+            [(missing, None), (doubtful, label)]
+                .into_iter()
+                .filter(|(pages, _)| !pages.is_empty())
+                .map(|(pages, label)| {
+                    let more = pages.len() > LINKS_SHOWN;
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(pad(tokens::SPACE_XS))
+                        .items_center()
+                        .justify_center()
+                        .w_full()
+                        .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                        .text_color(theme.text)
+                        .children(label)
+                        .children(pages.into_iter().take(LINKS_SHOWN).map(|page| {
+                            let act = Act::GoTo(page);
+                            let number = strings.format_uint(u64::from(page));
+                            ui::Button::outline(act.id(), number.clone(), theme, scale)
+                                .small()
+                                .navigates()
+                                .hosted(active_target == Some(act))
+                                .aria_label(session::fill(
+                                    strings.text("documentSourceSidebar.goToPage"),
+                                    &[("page", number)],
+                                ))
+                                .on_click(cx.listener(move |viewer, _, window, cx| {
+                                    viewer.ocr_activate(act, window, cx)
+                                }))
+                        }))
+                        .when(more, |line| line.child("…"))
+                })
+                .collect::<Vec<_>>()
+        };
+
         let title = match (&session.status, ocr.page) {
             (Status::Running(_) | Status::Applying, _)
             | (Status::Finished(Outcome::Applied { .. } | Outcome::NothingToDo { .. }), _)
@@ -1480,9 +1525,8 @@ impl Viewer {
                 _,
             ) => {
                 show_document_subtitle = true;
-                let (headline, warn, mut lines) =
-                    session::outcome(outcome, &strings, document.unsaved());
-                lines.extend(outcome.empty_detail(&strings));
+                let (headline, warn, lines) =
+                    session.outcome(outcome, &strings, document.unsaved());
                 let voice = match (ocr.announce_result, warn) {
                     (false, _) => Voice::Quiet,
                     (true, false) => Voice::Status,
@@ -1574,40 +1618,7 @@ impl Viewer {
                             .child(lines.join("\n")),
                     );
                 }
-                let doubtful = outcome.doubtful_pages();
-                if !doubtful.is_empty() {
-                    let more = doubtful.len() > DOUBTFUL_SHOWN;
-                    panel = panel.child(
-                        div()
-                            .id("ocr-doubtful-pages")
-                            .flex()
-                            .flex_wrap()
-                            .gap(pad(tokens::SPACE_XS))
-                            .items_center()
-                            .justify_center()
-                            .w_full()
-                            .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                            .text_color(theme.text)
-                            .child(outcome.doubtful_label(&strings))
-                            .children(doubtful.into_iter().take(DOUBTFUL_SHOWN).map(|page| {
-                                let act = Act::GoTo(page);
-                                let number = strings.format_uint(u64::from(page));
-                                ui::Button::outline(act.id(), number.clone(), theme, scale)
-                                    .small()
-                                    .navigates()
-                                    .hosted(active_target == Some(act))
-                                    .aria_label(session::fill(
-                                        strings.text("documentSourceSidebar.goToPage"),
-                                        &[("page", number)],
-                                    ))
-                                    .on_click(cx.listener(move |viewer, _, window, cx| {
-                                        viewer.ocr_activate(act, window, cx)
-                                    }))
-                            }))
-                            .when(more, |line| line.child("…")),
-                    );
-                }
-                body = body.child(panel);
+                body = body.child(panel.children(links(outcome)));
                 footer_buttons.push(FooterAction::new(
                     Act::Acknowledge,
                     ButtonLook::Quiet,
@@ -1629,7 +1640,7 @@ impl Viewer {
                 let error_block: Option<(String, bool, bool)> = match &session.status {
                     Status::Finished(outcome) => {
                         let (headline, warn, lines) =
-                            session::outcome(outcome, &strings, document.unsaved());
+                            session.outcome(outcome, &strings, document.unsaved());
                         if warn {
                             let body_text = if lines.is_empty() {
                                 headline
@@ -1700,6 +1711,9 @@ impl Viewer {
                     );
                 }
 
+                if let Status::Finished(outcome) = &session.status {
+                    body = body.children(links(outcome));
+                }
                 body = body.child(self.ocr_setting_row(
                     ocr,
                     Act::PageRange,
@@ -2404,11 +2418,28 @@ impl Viewer {
                     && !doc.saving
                     && (*outcome != Outcome::Cancelled || session.saved) =>
             {
-                let (mut title, warn, mut lines) =
-                    session::outcome(outcome, strings, doc.unsaved() && !session.saved);
-                if session.saved {
+                let unsaved = doc.unsaved();
+                let (mut title, warn, mut lines) = session.outcome(outcome, strings, unsaved);
+                let [missing, doubtful] = session.pages_to_review(outcome);
+                let has_links = !missing.is_empty() || !doubtful.is_empty();
+                let doubtful: Vec<_> = doubtful.into_iter().collect();
+                if !doubtful.is_empty() && !warn {
+                    let (pages, _) = crate::page_range::listed(&doubtful, LINKS_SHOWN, strings);
+                    lines.insert(
+                        0,
+                        format!(
+                            "{} {pages}",
+                            Outcome::doubtful_label(doubtful.len(), strings)
+                        ),
+                    );
+                }
+                if session.saved && !unsaved {
                     if matches!(outcome, Outcome::Applied { .. }) {
-                        lines.insert(0, title);
+                        if let Some(first) = lines.first_mut() {
+                            first.push_str(&format!(" · {title}"));
+                        } else {
+                            lines.push(title);
+                        }
                     }
                     title = match outcome {
                         Outcome::Applied { .. } | Outcome::NothingToDo { .. } => {
@@ -2417,12 +2448,6 @@ impl Viewer {
                         }
                         _ => text(cx, "ocr.savedWithoutText"),
                     };
-                }
-                let has_empty = !outcome.empty_pages().is_empty();
-                let doubtful: Vec<_> = outcome.doubtful_pages().into_iter().collect();
-                if !doubtful.is_empty() && !warn {
-                    let (pages, _) = crate::page_range::listed(&doubtful, DOUBTFUL_SHOWN, strings);
-                    lines.insert(0, format!("{} {pages}", outcome.doubtful_label(strings)));
                 }
                 let first_line = lines
                     .iter()
@@ -2450,18 +2475,18 @@ impl Viewer {
                         item
                     }
                 };
-                if doc.unsaved() {
+                if unsaved {
                     toast = toast.action(ToastAction::new(
                         "ocr-save",
                         text(cx, "toolbar.save"),
                         move |w, cx| save(true, w, cx),
                     ));
                 }
-                if !doubtful.is_empty() {
+                if has_links {
                     // It is the way to these pages until the reader closes it.
                     toast = toast.lifetime(ToastLifetime::Persistent);
                 }
-                if warn || has_empty || !doubtful.is_empty() {
+                if warn || has_links {
                     toast = toast.action(details);
                 }
                 let generation = session.generation;
@@ -2857,13 +2882,20 @@ mod tests {
                 )
                 .unwrap()
         });
+        assert_eq!(notice.lifetime, ui::ToastLifetime::Persistent);
+        assert_eq!(
+            notice.description.as_deref(),
+            Some("Empty pages: \u{2068}2\u{2069}")
+        );
         assert_eq!(notice.actions[0].label.as_ref(), "Details");
         cx.update(|window, cx| (notice.actions[0].on_click)(window, cx));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(!start(cx));
-        assert!(cx.debug_bounds("ocr-results-panel").is_some());
-        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx)));
+        let page = cx.debug_bounds("ocr-page-2").expect("empty page link");
+        cx.simulate_click(page.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(view.read(cx).page, 2));
 
         // A run that also reported a failure still shows its outcome once, then clears.
         finish_empty(vec!["Page 3 failed".into()], cx);

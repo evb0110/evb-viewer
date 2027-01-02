@@ -1216,7 +1216,12 @@ impl SharedDocument {
         self.ocr.revised();
         self.scan.expire_queued_run(self.generation);
         if let Some(edits) = &self.edits {
-            self.ocr.moved(edits.file_revision(), map);
+            let order = match map {
+                Some(map) => crate::ocr::session::PageOrder::Moved(map),
+                None if edits.same_page_order() => crate::ocr::session::PageOrder::Same,
+                None => crate::ocr::session::PageOrder::Unknown,
+            };
+            self.ocr.moved(edits.file_revision(), order);
             if let Some(offer) = &mut self.scan.ocr_offer {
                 offer.revised(edits.file_revision(), map);
             }

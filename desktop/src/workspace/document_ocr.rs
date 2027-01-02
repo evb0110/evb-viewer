@@ -1118,7 +1118,9 @@ mod tests {
             })
         };
         assert!(recognize(1, cx), "page 2 is left");
+        assert!(cx.update(|cx| document.read(cx).ocr.unseen));
         assert!(step(Direction::Undo, cx));
+        assert!(!cx.update(|cx| document.read(cx).ocr.unseen));
         assert!(recognize(2, cx), "the Undo took the text of page 1 away");
         assert!(!recognize(1, cx), "both pages have text");
         assert!(step(Direction::Undo, cx), "page 1 has none again");
@@ -1226,6 +1228,113 @@ mod tests {
             ),
             "covering the remaining page closes the offer"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn correction_keeps_ocr_outcome_links_until_delete_and_undo_restores_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{history::ledger::Direction, shell::catalog::Strings};
+        let (root, document) = cleaned("correction-keeps-ocr-links", cx);
+        let candidate = root.join("candidate.pdf");
+        let strings = Strings::default();
+        let adopt = |doc: &SharedDocument, tag: &str| {
+            std::fs::write(&candidate, format!("%PDF-1.7 {tag}\n%%EOF\n")).unwrap();
+            let edits = doc.edits.clone().unwrap();
+            let basis = edits.ocr_basis().unwrap();
+            edits
+                .adopt_ocr(
+                    &basis,
+                    &doc.revision,
+                    &candidate,
+                    &Default::default(),
+                    &|| false,
+                )
+                .unwrap()
+        };
+        let diag = |code: &str, page: u32| run::Diagnostic {
+            code: code.into(),
+            info: true,
+            page: Some(page),
+        };
+        let outline = run::Outline {
+            with_text: 2,
+            total: 4,
+            diagnostics: vec![
+                diag("OCR_LOW_CONFIDENCE", 2),
+                diag("OCR_NO_TEXT_RECOGNIZED", 4),
+            ],
+            ..Default::default()
+        };
+        let check = |doc: &SharedDocument, empty: &[u32], doubtful: &[u32], lines: &[&str]| {
+            let Status::Finished(outcome) = &doc.ocr.status else {
+                panic!("expected finished OCR outcome");
+            };
+            assert_eq!(
+                doc.ocr.pages_to_review(outcome),
+                [
+                    empty.iter().copied().collect(),
+                    doubtful.iter().copied().collect(),
+                ]
+            );
+            assert_eq!(doc.ocr.outcome(outcome, &strings, false).2, lines);
+        };
+        let step =
+            |doc: &mut SharedDocument, direction: Direction, cx: &mut Context<SharedDocument>| {
+                let mut edits = doc.edits.clone().unwrap();
+                assert!(edits.step(direction, false).unwrap());
+                doc.set_edits("tab-1", edits, cx);
+            };
+
+        document.update(cx, |doc, cx| {
+            let run = doc.admit_ocr_for_test(Pages::All { count: 4 });
+            let adopted = adopt(doc, "ocr");
+            doc.ocr_committed(&run, adopted, outline, cx);
+            check(doc, &[4], &[2], &["Empty pages: \u{2068}4\u{2069}"]);
+
+            // Text Review Apply commits new bytes in the same page order.
+            let corrected = adopt(doc, "corrected");
+            doc.bytes_committed(corrected, cx);
+            check(doc, &[4], &[2], &["Empty pages: \u{2068}4\u{2069}"]);
+
+            // Deleting page 1 shifts the remaining empty and doubtful pages down by one.
+            let deleted = adopt(doc, "deleted");
+            let mut edits = doc.edits.clone().unwrap();
+            edits.apply_pages_for_test(PageMap::delete(4, &[0]).unwrap(), Vec::new());
+            assert_eq!(edits.file_revision(), deleted.after);
+            doc.set_edits("tab-1", edits, cx);
+            check(doc, &[3], &[1], &["Empty pages: \u{2068}3\u{2069}"]);
+
+            // Undo twice: first back past the deletion, then past the correction to the OCR run.
+            step(doc, Direction::Undo, cx);
+            check(doc, &[4], &[2], &["Empty pages: \u{2068}4\u{2069}"]);
+            step(doc, Direction::Undo, cx);
+            check(doc, &[4], &[2], &["Empty pages: \u{2068}4\u{2069}"]);
+
+            // Redo twice returns through the correction and the deletion.
+            step(doc, Direction::Redo, cx);
+            check(doc, &[4], &[2], &["Empty pages: \u{2068}4\u{2069}"]);
+            step(doc, Direction::Redo, cx);
+            check(doc, &[3], &[1], &["Empty pages: \u{2068}3\u{2069}"]);
+
+            // A new recognition run still starts fresh at the new revision.
+            let fresh_run = doc.admit_ocr_for_test(Pages::All { count: 3 });
+            let fresh = adopt(doc, "ocr-again");
+            doc.ocr_committed(
+                &fresh_run,
+                fresh,
+                run::Outline {
+                    with_text: 2,
+                    total: 3,
+                    diagnostics: vec![diag("OCR_NO_TEXT_RECOGNIZED", 2)],
+                    ..Default::default()
+                },
+                cx,
+            );
+            check(doc, &[2], &[], &["Empty pages: \u{2068}2\u{2069}"]);
+        });
+
         let _ = std::fs::remove_dir_all(root);
     }
 }
