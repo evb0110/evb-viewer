@@ -23,9 +23,9 @@ const USAGE: &str = "usage: evb-viewer-next --print FILE [--printer NAME] [--sav
 struct Request {
     #[cfg(not(windows))]
     layout: bool,
-    /// One inch of the page is one inch of paper. The portal has no such setting.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    actual_size: bool,
+    /// Scale chosen in the Print dialog (`Some(true)` for Actual Size, `Some(false)` for Fit,
+    /// `None` when the reader was not asked and Linux `lp` should leave scaling to the queue).
+    actual_size: Option<bool>,
     file: PathBuf,
     printer: Option<String>,
     save_to: Option<PathBuf>,
@@ -91,7 +91,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
     let mut request = Request {
         #[cfg(not(windows))]
         layout: false,
-        actual_size: false,
+        actual_size: None,
         file: args.next()?.into(),
         printer: None,
         save_to: None,
@@ -160,7 +160,7 @@ pub(crate) fn deliver_prepared(
     printer: Option<String>,
     sheets: u32,
     layout: bool,
-    actual_size: bool,
+    actual_size: Option<bool>,
     #[cfg(any(target_os = "linux", windows))] stop: crate::jobs::Stop,
     #[cfg(any(target_os = "linux", windows))] parent: DialogParent,
     finishing: futures::channel::oneshot::Sender<()>,
@@ -291,7 +291,7 @@ mod platform {
                 path,
                 title,
                 request.layout,
-                request.actual_size,
+                request.actual_size == Some(true),
                 output,
             ))
             .status()?;
@@ -379,6 +379,15 @@ mod platform {
         let stop = &request.stop;
         if request.layout {
             lp.args(["-o", "number-up=1", "-o", "page-set=all"]);
+        }
+        match request.actual_size {
+            Some(true) => {
+                lp.args(["-o", "print-scaling=none", "-o", "nofit-to-page"]);
+            }
+            Some(false) => {
+                lp.args(["-o", "print-scaling=fit", "-o", "fit-to-page"]);
+            }
+            None => {}
         }
         if let Some(queue) = &request.printer {
             return cups(lp, path, title, Some(queue), stop, LP_LIMIT);
@@ -964,6 +973,7 @@ mod platform {
         if unsafe { StartDocW(printer.0, &info) } <= 0 {
             return Err(Error::new("printer", std::io::Error::last_os_error()));
         }
+        let actual_size = request.actual_size == Some(true);
         let reduction = raster::draw(
             sheets,
             raster::resolution(
@@ -972,14 +982,14 @@ mod platform {
                     width_pts: page.width_points * page.user_unit,
                     height_pts: page.height_points * page.user_unit,
                 }),
-                request.actual_size,
+                actual_size,
             ),
             engine::run_budget(1),
             &request.stop,
             |scratch, job, stopped| {
                 engine::run_cancellable(&[path], scratch, job, stopped, |_, _| {})
             },
-            |png, size, dpi| printer.page(png, size, dpi, request.actual_size),
+            |png, size, dpi| printer.page(png, size, dpi, actual_size),
         )
         .and_then(|reduction| {
             super::finish_print(
@@ -1182,6 +1192,7 @@ mod tests {
         let source = root.path().join("original.pdf");
         fs::write(&source, &original).unwrap();
         let request = parse([source.clone().into_os_string()].into_iter()).unwrap();
+        assert_eq!(request.actual_size, None);
         let receipt = super::print_using(
             &request,
             |inputs, _, _| {
@@ -1212,6 +1223,7 @@ mod tests {
         let source = root.path().join("original.pdf");
         fs::write(&source, &original).unwrap();
         let request = parse([source.clone().into_os_string()].into_iter()).unwrap();
+        assert_eq!(request.actual_size, None);
         let receipt = super::print_using(
             &request,
             |inputs, scratch, _| {

@@ -326,6 +326,8 @@ pub(super) struct Controls {
     pub(super) form_notice: Option<u64>,
     #[cfg(test)]
     pub(super) submitted_print_queue: Option<Option<String>>,
+    #[cfg(test)]
+    pub(super) started_print_scale: Option<Option<bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -413,6 +415,8 @@ impl Controls {
             form_notice: None,
             #[cfg(test)]
             submitted_print_queue: None,
+            #[cfg(test)]
+            started_print_scale: None,
         }
     }
 
@@ -3119,7 +3123,14 @@ impl Viewer {
             | ConvertDjvu => self.open_output_on(action, targets, named, window, cx),
             Reader(PrintCurrentPage) => {
                 let pages = targets.pages.into_iter().map(|page| page + 1).collect();
-                self.start_print(Default::default(), pages, targets.generation, window, cx);
+                self.start_print(
+                    Default::default(),
+                    pages,
+                    targets.generation,
+                    super::export::PrintQueues::Probe,
+                    window,
+                    cx,
+                );
             }
             CombineFiles => cx.emit(super::TabEvent::Workspace(Action::CombineFiles)),
             TaskManager => {
