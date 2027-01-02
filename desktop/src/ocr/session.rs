@@ -133,6 +133,8 @@ pub struct Session {
     pub unseen: bool,
     /// Returning to the bytes before OCR retires its completion notice.
     before_ocr: Option<u64>,
+    /// Where the last run's pages are at each file revision (`None` when unmoved); absent means unknown.
+    places: BTreeMap<u64, Option<PageMap>>,
     pub saved: bool,
     /// Bumped when a run ends, so dialogs read model states again.
     pub generation: u64,
@@ -157,6 +159,8 @@ impl Session {
         } else if !self.choices.is_empty() {
             self.choose(after, own.clone(), own);
         }
+        self.revision = after;
+        self.places = BTreeMap::from([(after, None)]);
     }
 
     /// `revision` is current now. Its pages went where `map` says.
@@ -164,7 +168,14 @@ impl Session {
         if self.before_ocr == Some(revision) {
             self.unseen = false;
         }
+        if !self.places.contains_key(&revision)
+            && let (Some(step), Some(at)) = (map, self.places.get(&self.revision))
+        {
+            let next = at.as_ref().map_or_else(|| step.clone(), |m| m.then(step));
+            self.places.insert(revision, Some(next));
+        }
         if self.choices.is_empty() {
+            self.revision = revision;
             return;
         }
         let (mut shown, mut own) = self.choice();
@@ -339,6 +350,7 @@ impl Session {
             Origin::Manual
         };
         self.before_ocr = None;
+        self.places.clear();
         self.run = Some(run);
         self.stopping = false;
         self.unseen = false;
@@ -360,6 +372,28 @@ impl Session {
         self.status = Status::Finished(outcome);
         self.stopping = false;
         self.generation += 1;
+    }
+
+    /// Translates one-based pages of the last outcome to where they are now.
+    fn follow(&self, pages: BTreeSet<u32>) -> BTreeSet<u32> {
+        match self.places.get(&self.revision) {
+            Some(Some(map)) => map.follow(&pages),
+            None if !self.places.is_empty() => BTreeSet::new(),
+            _ => pages,
+        }
+    }
+
+    pub fn pages_to_review(&self, outcome: &Outcome) -> [BTreeSet<u32>; 2] {
+        outcome.pages_to_review().map(|pages| self.follow(pages))
+    }
+
+    pub fn outcome(
+        &self,
+        outcome: &Outcome,
+        strings: &Strings,
+        unsaved: bool,
+    ) -> (String, bool, Vec<String>) {
+        outcome_for(Some(self), outcome, strings, unsaved)
     }
 
     /// Models whose download failed in the last run, for the picker's error state.
@@ -492,7 +526,7 @@ fn no_text_line(pages: &[u32], total: usize, strings: &Strings) -> Option<String
 }
 
 impl Outcome {
-    pub fn pages_to_review(&self) -> [BTreeSet<u32>; 2] {
+    fn pages_to_review(&self) -> [BTreeSet<u32>; 2] {
         let missing = match self {
             Self::Applied { outline } | Self::Failed { outline, .. } => outline.no_text_page_set(),
             _ => BTreeSet::new(),
@@ -501,7 +535,7 @@ impl Outcome {
     }
 
     /// Pages that were read, but not with certainty.
-    pub fn doubtful_pages(&self) -> BTreeSet<u32> {
+    fn doubtful_pages(&self) -> BTreeSet<u32> {
         self.pages_told("OCR_LOW_CONFIDENCE")
     }
 
@@ -525,6 +559,16 @@ impl Outcome {
 
 /// The outcome as the reader reads it: a title, whether it warns, and its detail lines.
 pub fn outcome(outcome: &Outcome, strings: &Strings, unsaved: bool) -> (String, bool, Vec<String>) {
+    outcome_for(None, outcome, strings, unsaved)
+}
+
+fn outcome_for(
+    session: Option<&Session>,
+    outcome: &Outcome,
+    strings: &Strings,
+    unsaved: bool,
+) -> (String, bool, Vec<String>) {
+    let follow = |pages| session.map_or(pages, |session| session.follow(pages));
     let diagnostic = |d: &super::run::Diagnostic| {
         d.key().map(|key| {
             fill(
@@ -553,9 +597,10 @@ pub fn outcome(outcome: &Outcome, strings: &Strings, unsaved: bool) -> (String, 
             Vec::new(),
         ),
         Outcome::Applied { outline } => {
+            let raw = outline.no_text_page_set();
             let empty = outcome.pages_told("OCR_NO_TEXT_RECOGNIZED");
-            let mut no_text = outline.no_text_pages();
-            no_text.retain(|page| !empty.contains(page));
+            let no_text: Vec<u32> = follow(&raw - &empty).into_iter().collect();
+            let empty = follow(empty);
             let mut lines: Vec<String> = outline
                 .errors
                 .iter()
@@ -577,9 +622,8 @@ pub fn outcome(outcome: &Outcome, strings: &Strings, unsaved: bool) -> (String, 
                 ));
             }
             let warn = !lines.is_empty();
-            if let Some(line) =
-                no_text_line(&no_text, outline.no_text_total() - empty.len(), strings)
-            {
+            let omitted = outline.no_text_total().saturating_sub(raw.len());
+            if let Some(line) = no_text_line(&no_text, no_text.len() + omitted, strings) {
                 lines.push(line);
             }
             if !empty.is_empty() {
@@ -962,5 +1006,132 @@ mod tests {
             assert_eq!(lines, vec![loc.size_refusal(raw, "")]);
             assert!(!lines[0].contains("Embedded image resource"));
         }
+    }
+
+    #[test]
+    fn outcome_pages_follow_deletes_moves_insertions_splits_undo_and_redo() {
+        let strings = Strings::default();
+        let diag = |code: &str, info: bool, page: u32| super::super::run::Diagnostic {
+            code: code.into(),
+            info,
+            page: Some(page),
+        };
+        let out = Outcome::Applied {
+            outline: Outline {
+                diagnostics: vec![
+                    diag("OCR_NO_TEXT_RECOGNIZED", true, 1),
+                    diag("OCR_LOW_CONFIDENCE", true, 2),
+                    diag("OCR_NO_TEXT_RECOGNIZED", true, 4),
+                    diag("OCR_LOW_CONFIDENCE", true, 5),
+                    diag("OCR_NO_TEXT_RECOGNIZED", false, 6),
+                    diag("OCR_NO_TEXT_RECOGNIZED", true, 8),
+                ],
+                ..Default::default()
+            },
+        };
+        let mut session = Session::default();
+        session.read(1, 2, BTreeSet::new());
+        let check = |session: &Session, missing: &[u32], doubtful: &[u32], lines: &[&str]| {
+            assert_eq!(
+                session.pages_to_review(&out),
+                [
+                    missing.iter().copied().collect(),
+                    doubtful.iter().copied().collect(),
+                ]
+            );
+            assert_eq!(session.outcome(&out, &strings, false).2, lines);
+        };
+
+        check(
+            &session,
+            &[1, 4, 6, 8],
+            &[2, 5],
+            &[
+                "No text found on page 6.",
+                "Empty pages: \u{2068}1, 4, 8\u{2069}",
+            ],
+        );
+
+        let delete_first = PageMap::delete(8, &[0]).unwrap();
+        session.moved(3, Some(&delete_first));
+        check(
+            &session,
+            &[3, 5, 7],
+            &[1, 4],
+            &[
+                "No text found on page 5.",
+                "Empty pages: \u{2068}3, 7\u{2069}",
+            ],
+        );
+
+        // Undo restores the deleted page and earlier numbers; Redo drops and shifts them again.
+        session.moved(2, Some(&delete_first.invert()));
+        check(
+            &session,
+            &[1, 4, 6, 8],
+            &[2, 5],
+            &[
+                "No text found on page 6.",
+                "Empty pages: \u{2068}1, 4, 8\u{2069}",
+            ],
+        );
+        session.moved(3, Some(&delete_first));
+        check(
+            &session,
+            &[3, 5, 7],
+            &[1, 4],
+            &[
+                "No text found on page 5.",
+                "Empty pages: \u{2068}3, 7\u{2069}",
+            ],
+        );
+
+        // Move the last page (page 7, originally 8) to the front.
+        session.moved(4, Some(&PageMap::move_pages(7, &[6], 0).unwrap()));
+        check(
+            &session,
+            &[1, 4, 6],
+            &[2, 5],
+            &[
+                "No text found on page 6.",
+                "Empty pages: \u{2068}1, 4\u{2069}",
+            ],
+        );
+
+        // Insert a page at the front, then split page 2 (an empty page) into pages 2 and 3.
+        session.moved(5, Some(&PageMap::insert(7, 0, 1).unwrap()));
+        check(
+            &session,
+            &[2, 5, 7],
+            &[3, 6],
+            &[
+                "No text found on page 7.",
+                "Empty pages: \u{2068}2, 5\u{2069}",
+            ],
+        );
+        session.moved(6, Some(&PageMap::split(8, &[1]).unwrap()));
+        check(
+            &session,
+            &[2, 3, 6, 8],
+            &[4, 7],
+            &[
+                "No text found on page 8.",
+                "Empty pages: \u{2068}2\u{2013}3, 6\u{2069}",
+            ],
+        );
+
+        // An unknown revision drops all links; returning to a known revision brings them back.
+        session.moved(7, None);
+        check(&session, &[], &[], &[]);
+        session.moved(3, None);
+        check(
+            &session,
+            &[3, 5, 7],
+            &[1, 4],
+            &[
+                "No text found on page 5.",
+                "Empty pages: \u{2068}3, 7\u{2069}",
+            ],
+        );
     }
 }

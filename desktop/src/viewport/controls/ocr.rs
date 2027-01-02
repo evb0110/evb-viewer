@@ -564,8 +564,8 @@ impl Viewer {
         let total = self.pages().len() as u32;
         let mut targets = Vec::new();
         let links = |outcome: &Outcome| {
-            outcome
-                .pages_to_review()
+            session
+                .pages_to_review(outcome)
                 .into_iter()
                 .flat_map(|pages| pages.into_iter().take(LINKS_SHOWN).map(Act::GoTo))
         };
@@ -1382,7 +1382,7 @@ impl Viewer {
             .flatten();
 
         let links = |outcome: &Outcome| {
-            let [missing, doubtful] = outcome.pages_to_review();
+            let [missing, doubtful] = session.pages_to_review(outcome);
             let label =
                 (!doubtful.is_empty()).then(|| Outcome::doubtful_label(doubtful.len(), &strings));
             [(missing, None), (doubtful, label)]
@@ -1526,7 +1526,7 @@ impl Viewer {
             ) => {
                 show_document_subtitle = true;
                 let (headline, warn, lines) =
-                    session::outcome(outcome, &strings, document.unsaved());
+                    session.outcome(outcome, &strings, document.unsaved());
                 let voice = match (ocr.announce_result, warn) {
                     (false, _) => Voice::Quiet,
                     (true, false) => Voice::Status,
@@ -1640,7 +1640,7 @@ impl Viewer {
                 let error_block: Option<(String, bool, bool)> = match &session.status {
                     Status::Finished(outcome) => {
                         let (headline, warn, lines) =
-                            session::outcome(outcome, &strings, document.unsaved());
+                            session.outcome(outcome, &strings, document.unsaved());
                         if warn {
                             let body_text = if lines.is_empty() {
                                 headline
@@ -2419,8 +2419,8 @@ impl Viewer {
                     && (*outcome != Outcome::Cancelled || session.saved) =>
             {
                 let unsaved = doc.unsaved();
-                let (mut title, warn, mut lines) = session::outcome(outcome, strings, unsaved);
-                let [missing, doubtful] = outcome.pages_to_review();
+                let (mut title, warn, mut lines) = session.outcome(outcome, strings, unsaved);
+                let [missing, doubtful] = session.pages_to_review(outcome);
                 let has_links = !missing.is_empty() || !doubtful.is_empty();
                 let doubtful: Vec<_> = doubtful.into_iter().collect();
                 if !doubtful.is_empty() && !warn {
