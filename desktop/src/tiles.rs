@@ -1698,7 +1698,15 @@ impl<I> Tiles<I> {
     /// page on screen are needed one after another, each as early as it can be.
     pub fn coming_area(&self, key: &TileKey) -> Option<[i32; 4]> {
         let visible = &self.plan[..self.viewport_plan_len];
-        (!visible.iter().any(|other| other.same_raster(key)))
+        // Measuring build only: `all` names them for the page on screen too.
+        static ALL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var_os("EVB_TRIAL_COMING").is_some_and(|value| value == "all")
+        });
+        let waits = match *ALL {
+            true => visible.contains(key),
+            false => visible.iter().any(|other| other.same_raster(key)),
+        };
+        (!waits)
             .then(|| self.area_around(key, &self.ahead))
             .flatten()
     }
