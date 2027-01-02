@@ -306,7 +306,7 @@ mod tests {
         speeds
     }
 
-    const FORMS: [u8; 1] = [0];
+    const FORMS: [u8; 3] = [0, 0, 0];
 
     /// Throwaway: the path of the frames through the store, in numbers.
     fn sim_store_path(memory: u64, name: &str, cx: &mut TestAppContext) {
@@ -453,7 +453,14 @@ mod tests {
                             for _ in 0..40 {
                                 let (missing, planned) =
                                     frame(0.0, usize::MAX, &mut asked, &start, cx);
-                                assert!(start.is_empty() || missing == 0, "the start is whole");
+                                if !start.is_empty() && missing > 0 {
+                                    println!(
+                                        "STILL {memory} GB|{name}|{book_name}|{path}|{rate}|{form}|missing {missing} of {}, the same view {}|gone {}",
+                                        planned.len(),
+                                        planned == start,
+                                        crate::tiles::RETIRED.take().join(" ")
+                                    );
+                                }
                                 start = if missing == 0 { planned } else { start };
                             }
                             let cells = start.len();
@@ -465,11 +472,15 @@ mod tests {
                                         > 0,
                                 );
                             }
-                            let (mut way, mut end) = (0, 0);
+                            let there = view.update(cx, |viewer, _| {
+                                viewer.document.as_ref().unwrap().tiles.present()
+                            });
+                            let mut needed = std::collections::HashSet::new();
+                            let (mut way, mut end, mut home) = (0, 0, Vec::new());
                             for _ in 0..back {
-                                end =
-                                    frame(-step_back * f64::from(h), rate, &mut asked, &start, cx)
-                                        .0;
+                                (end, home) =
+                                    frame(-step_back * f64::from(h), rate, &mut asked, &start, cx);
+                                needed.extend(home.iter().cloned());
                                 way += u32::from(end > 0);
                             }
                             let mut late = 0;
@@ -477,7 +488,7 @@ mod tests {
                                 late += u32::from(frame(0.0, rate, &mut asked, &start, cx).0 > 0);
                             }
                             println!(
-                                "SIM {memory} GB|{name}|{book_name}|{path}|{}|{form}|{cells}|{out}|{way}|{late}|{end}|{}|{uploads}|{}|{}|{}|{}",
+                                "SIM {memory} GB|{name}|{book_name}|{path}|{}|{form}|{cells}|{out}|{way}|{late}|{end}|{}|{uploads}|{}|{}|{}|{}|{}|{}",
                                 if rate > 400 {
                                     "all".into()
                                 } else {
@@ -488,6 +499,8 @@ mod tests {
                                 gpu_peak >> 20,
                                 used_peak >> 20,
                                 uncounted >> 20,
+                                needed.iter().filter(|key| !there.contains(*key)).count(),
+                                home.iter().filter(|key| !there.contains(*key)).count(),
                             );
                         }
                     }

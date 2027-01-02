@@ -413,7 +413,7 @@ jobs:
       - name: Tests
         run: |
           EVB_TESTS="viewport::quiet::tests::sim_store_path" cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next -- --nocapture --test-threads 4 sim_store_path > run.log 2>&1 || true
-          grep -E "^SIM |^TRACE|^FRAME|^test result|panicked|^error" -A3 run.log | cut -c1-1500
+          grep -E "^SIM |^STILL|^TRACE|^FRAME|^test result|panicked|^error" -A3 run.log | cut -c1-1500
           grep -q "^test result: ok. 4 passed" run.log
 
   desktop_package:

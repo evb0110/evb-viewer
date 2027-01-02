@@ -532,6 +532,15 @@ impl<I> Tiles<I> {
     /// [`Self::clear_held`]: keep room for one more view of the current plan
     /// (combined CPU + GPU), capped at `4×` that view (at least 64 MiB) and
     /// never past `ledger.share()`.
+    #[cfg(test)]
+    pub fn present(&self) -> std::collections::HashSet<TileKey> {
+        self.entries
+            .keys()
+            .filter(|key| self.image(key).is_some())
+            .cloned()
+            .collect()
+    }
+
     /// Throwaway: the store by kind, in MiB, and the rows of pages 4 and 5 that are whole.
     #[cfg(test)]
     pub fn kinds(&self, view: &[TileKey], start: &[TileKey], ledger: &Ledger) -> String {
