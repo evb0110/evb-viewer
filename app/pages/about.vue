@@ -99,7 +99,7 @@ import { resolveRendererAppVersion } from '@app/utils/appVersion';
 const SENTRY_OPEN_SOURCE_URL = 'https://sentry.io/for/open-source/';
 const SENTRY_WORDMARK_PATH = '/sentry-wordmark.svg';
 const LICENSE_URL = 'https://github.com/evb0110/evb-viewer/blob/main/LICENSE';
-const THIRD_PARTY_NOTICES_URL = 'https://github.com/evb0110/evb-viewer/blob/main/THIRD_PARTY_NOTICES.md';
+const THIRD_PARTY_NOTICES_URL = '/licenses/THIRD-PARTY-NOTICES.txt';
 const appVersion = resolveRendererAppVersion();
 
 const { t } = useTypedI18n();
