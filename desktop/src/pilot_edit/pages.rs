@@ -175,8 +175,6 @@ pub struct PageTicket {
     revision: String,
     document: Arc<Slot>,
     history: Arc<super::DocumentHistory>,
-    /// The page count the view showed: a different document refuses the operation.
-    count: u32,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
     metadata: serde_json::Map<String, Value>,
@@ -324,7 +322,6 @@ impl PilotEdit {
             plan.expected.into_iter().partition(|entity| entity.deleted);
         Ok(PageTicket {
             review: Default::default(),
-            count: pages.len() as u32,
             op,
             source: self.source.clone(),
             revision: revision.to_owned(),
@@ -751,7 +748,6 @@ impl PageTicket {
             revision,
             document,
             history,
-            count,
             deletes,
             written,
             metadata,
@@ -799,12 +795,6 @@ impl PageTicket {
             Ok((edited.or(Some(scratch)), base))
         };
         let (_edited, base) = edit(&input.path).or_else(&mut repair)?;
-        if page_count(&base, stop)? != count {
-            return Err(Error::new(
-                "revision",
-                "The document changed. Nothing was changed.",
-            ));
-        }
         // Keep PDFs separate through the final insert. A temporary combined
         // form loses the source identity of a button disabled by the last rename.
         going()?;
@@ -919,7 +909,7 @@ impl PageTicket {
             let skipped = data["skippedPages"]
                 .as_u64()
                 .map(|v| v as u32)
-                .unwrap_or_else(|| count.saturating_sub(resized));
+                .unwrap_or_else(|| (pages.len() as u32).saturating_sub(resized));
             let skipped_pattern = data["skippedPatternPages"].as_u64().unwrap_or(0) as u32;
             EqualizeOutcome {
                 resized,
