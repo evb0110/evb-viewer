@@ -6999,13 +6999,16 @@ impl WorkspaceWindow {
     }
 }
 
-/// Keeps each scroll with what it began on.
+/// Keeps each scroll with what it began on, and notes in-app presses for quiet restarts.
 fn scroll_keeper() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |_, (), window, _| {
-            window.on_mouse_event(|_: &gpui::MouseDownEvent, _, _, _| {
-                evb_pointer::SCROLL_ENDED.set(true);
+            window.on_mouse_event(|_: &gpui::MouseDownEvent, phase, _, cx| {
+                if phase.capture() {
+                    evb_pointer::SCROLL_ENDED.set(true);
+                    session::record_input(cx);
+                }
             });
             window.on_mouse_event(|event: &gpui::ScrollEvent, phase, window, cx| {
                 if phase.capture() {
@@ -7546,6 +7549,7 @@ impl Render for WorkspaceWindow {
                 }
             }
         }))
+        .capture_pinch(|_, _, cx| session::record_input(cx))
         .child(scroll_keeper())
         .children(top_strip)
         .child(shared_toolbar)

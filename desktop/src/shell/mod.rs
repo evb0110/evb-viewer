@@ -115,6 +115,7 @@ pub fn install(cx: &mut App) {
         // GPUI reports a modifier tapped alone as a key of that name.
         if !["shift", "control", "alt", "platform", "function"].contains(&&*key.key) {
             evb_pointer::SCROLL_ENDED.set(true);
+            session::record_input(cx);
         }
         if key.key == "escape"
             && !key.modifiers.modified()

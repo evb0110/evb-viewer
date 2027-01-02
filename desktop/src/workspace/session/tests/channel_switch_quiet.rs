@@ -271,6 +271,8 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     cx.run_until_parked();
     let (handle, mut view) = first_window(cx);
     let viewer = first_viewer(handle, cx);
+    view.simulate_resize(size(px(1200.), px(900.)));
+    view.run_until_parked();
     view.update(|window, _| window.activate_window());
     // A finished chat comes back, so it holds nothing.
     cx.update(|cx| {
@@ -282,11 +284,18 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
         let answer = chat::Message::for_test(chat::Role::Assistant, "Answer", None, Some(1));
         chat.messages.push(answer);
     });
-    // The reader has just done something when the download ends.
+    let scroll = |view: &mut gpui::VisualTestContext| {
+        view.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(200.), px(200.)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)),
+            ..Default::default()
+        });
+        view.run_until_parked();
+    };
     let ready = |version: &str, origin, cx: &mut gpui::TestAppContext| {
         cx.update(|cx| {
             test_support::install_mock(StateSummary::Idle, cx);
-            test_support::idle(0., "0.2.5", cx);
+            test_support::unattended("0.2.5", cx);
             update::page_ready(cx);
             let state = StateSummary::Ready {
                 version: version.into(),
@@ -295,13 +304,12 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
         });
         cx.run_until_parked();
     };
-    // The next look at what the system reports as its time without input.
-    let quiet = |seconds: f64, cx: &mut gpui::TestAppContext| {
-        cx.update(|cx| test_support::idle(seconds, "0.2.5", cx));
-        cx.executor().advance_clock(Duration::from_secs(1));
+    let step = |duration: Duration, cx: &mut gpui::TestAppContext| {
+        cx.executor().advance_clock(duration);
         cx.run_until_parked();
         cx.read(test_support::performed)
     };
+    let tick = |cx: &mut gpui::TestAppContext| step(Duration::from_secs(1), cx);
     let notice = |cx: &mut gpui::TestAppContext| {
         cx.read(|cx| {
             let host = handle.read(cx).unwrap().toasts();
@@ -309,81 +317,129 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
             Some(item.description.clone().unwrap_or_default())
         })
     };
+    let status_says = |key: &'static str, cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| {
+            let strings = &cx.global::<Settings>().active.strings;
+            let expected = strings.text(key);
+            let status = update::status_presentation(cx).expect("status presentation");
+            assert_eq!(status.label, expected, "status label {key}");
+            assert_eq!(status.tooltip, expected, "status tooltip {key}");
+            assert_ne!(
+                status.label,
+                strings.text("updates.restartStatus"),
+                "status must name what it waits for ({key})"
+            );
+        });
+    };
     let says = |key: &'static str, cx: &mut gpui::TestAppContext| {
         let text = cx.read(|cx| cx.global::<Settings>().active.strings.text(key).to_owned());
         assert_eq!(notice(cx).as_deref(), Some(text.as_str()), "{key}");
+        status_says(key, cx);
     };
 
+    scroll(&mut view);
     ready("0.2.6", Origin::Auto, cx);
     says("updates.waitsForSave", cx);
-    assert!(quiet(900., cx).is_empty());
+    assert!(step(Duration::from_secs(900), cx).is_empty());
     // The steps of Undo merely stand there: they hold nothing.
     shared.update(cx, |doc, _| assert!(doc.edits.as_mut().unwrap().undo()));
     assert!(!cx.read(unsaved));
-    assert!(quiet(2.9, cx).is_empty(), "the reader is still at it");
-    assert_eq!(quiet(3., cx), [Command::Install]);
+    scroll(&mut view);
+    assert!(tick(cx).is_empty(), "the reader is still at it");
+    status_says("updates.waitsForPause", cx);
+    assert!(tick(cx).is_empty(), "the reader is still at it");
+    assert!(
+        step(Duration::from_millis(900), cx).is_empty(),
+        "the reader is still at it"
+    );
+    assert_eq!(step(Duration::from_millis(100), cx), [Command::Install]);
     shared.update(cx, |doc, _| doc.edits = None);
 
     // A search holds for a minute after its last letter, whatever else the reader does meanwhile.
     for front in [true, false] {
+        view.update(|window, _| window.activate_window());
+        scroll(&mut view);
         ready("0.2.6", Origin::Auto, cx);
         view.update(|window, cx| {
-            window.activate_window();
             viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
             window.draw(cx).clear(cx);
         });
         view.simulate_input("lease");
-        assert!(quiet(3., cx).is_empty());
+        for _ in 0..3 {
+            assert!(tick(cx).is_empty());
+        }
         says("updates.waitsForPause", cx);
         if front {
-            cx.executor().advance_clock(Duration::from_secs(50));
-            cx.run_until_parked();
-            assert!(quiet(0., cx).is_empty());
-            cx.executor().advance_clock(Duration::from_secs(10));
+            assert!(step(Duration::from_secs(50), cx).is_empty());
+            scroll(&mut view);
+            assert!(tick(cx).is_empty());
+            assert!(step(Duration::from_secs(5), cx).is_empty());
+            assert_eq!(tick(cx), [Command::Install], "in front: true");
         } else {
+            scroll(&mut view);
             view.deactivate_window();
+            assert_eq!(tick(cx), [Command::Install], "in front: false");
         }
-        assert_eq!(quiet(3., cx), [Command::Install], "in front: {front}");
     }
     // The last letter above is a minute ago now. Text that the app puts into the field is not typing.
     cx.executor().advance_clock(Duration::from_secs(60));
-    ready("0.2.6", Origin::Auto, cx);
     view.update(|window, cx| {
         window.activate_window();
         let field = viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
         field.update(cx, |f, cx| f.set_text("rent", window, cx));
     });
-    assert_eq!(quiet(3., cx), [Command::Install]);
+    scroll(&mut view);
+    ready("0.2.6", Origin::Auto, cx);
+    assert!(tick(cx).is_empty());
+    assert!(tick(cx).is_empty());
+    assert_eq!(tick(cx), [Command::Install]);
 
     // An open protected PDF would ask for its password again.
     shared.update(cx, |doc, _| doc.protected = true);
     for front in [true, false] {
         view.update(|window, _| window.activate_window());
+        scroll(&mut view);
         ready("0.2.6", Origin::Auto, cx);
-        assert!(quiet(59., cx).is_empty());
+        assert!(step(Duration::from_secs(59), cx).is_empty());
         says("updates.waitsForPause", cx);
         if !front {
+            scroll(&mut view);
             view.deactivate_window();
         }
-        let idle = if front { 60. } else { 3. };
-        assert_eq!(
-            quiet(idle, cx),
-            [Command::Install],
-            "protected, in front: {front}"
-        );
+        assert_eq!(tick(cx), [Command::Install], "protected, in front: {front}");
     }
     shared.update(cx, |doc, _| doc.protected = false);
 
     for origin in [Origin::Auto, Origin::Manual] {
         for background in [false, true] {
             view.update(|window, _| window.activate_window());
+            scroll(&mut view);
             if background {
                 view.deactivate_window();
             }
             ready("0.2.6", origin, cx);
-            assert!(quiet(2.9, cx).is_empty(), "the reader is still at it");
-            assert!(notice(cx).is_none());
-            assert_eq!(quiet(3., cx), [Command::Install], "{origin:?}");
+            if origin == Origin::Auto && !background {
+                assert!(cx.read(test_support::performed).is_empty());
+                assert!(tick(cx).is_empty(), "the reader is still at it");
+                assert!(tick(cx).is_empty(), "the reader is still at it");
+                assert!(
+                    step(Duration::from_millis(900), cx).is_empty(),
+                    "the reader is still at it"
+                );
+                assert!(notice(cx).is_none());
+                status_says("updates.waitsForPause", cx);
+                assert_eq!(
+                    step(Duration::from_millis(100), cx),
+                    [Command::Install],
+                    "{origin:?}"
+                );
+            } else {
+                assert_eq!(
+                    cx.read(test_support::performed),
+                    [Command::Install],
+                    "{origin:?} background={background} restarts at once"
+                );
+            }
             assert_eq!(cx.update(test_support::background), Some(background));
             view.update(|window, _| window.activate_window());
             cx.run_until_parked();
@@ -392,10 +448,28 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
         }
     }
     view.update(|window, _| window.activate_window());
+    cx.executor().advance_clock(Duration::from_secs(5));
     ready("0.2.5", Origin::Auto, cx);
-    assert!(quiet(3., cx).is_empty(), "this version was tried before");
+    assert!(
+        step(Duration::from_secs(5), cx).is_empty(),
+        "this version was tried before"
+    );
+    assert_eq!(
+        cx.read(|cx| update::status_presentation(cx).unwrap().label),
+        cx.read(|cx| {
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text("updates.restartStatus")
+                .to_owned()
+        })
+    );
     cx.update(|cx| update::perform(Command::Install, cx));
-    assert_eq!(quiet(3., cx), [Command::Install], "only by a click");
+    assert_eq!(
+        cx.read(test_support::performed),
+        [Command::Install],
+        "only by a click"
+    );
 
     // No answer at the last check before the restart: the same wait goes on. A version that failed
     // in any other way is not tried again by itself.
@@ -406,26 +480,23 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
             };
             test_support::simulate_event(event, state, Origin::Auto, false, true, false, cx);
         });
+        cx.run_until_parked();
     };
+    cx.executor().advance_clock(Duration::from_secs(5));
     ready("0.2.6", Origin::Auto, cx);
-    assert_eq!(quiet(3., cx), [Command::Install]);
+    assert_eq!(cx.read(test_support::performed), [Command::Install]);
     ended(Event::Refused(Refusal::Unavailable("offline".into())), cx);
-    for _ in 0..240 {
-        assert_eq!(quiet(3., cx).len(), 1, "not at once");
+    for _ in 0..299 {
+        assert_eq!(tick(cx).len(), 1, "not at once");
     }
-    for _ in 0..60 {
-        quiet(3., cx);
-    }
-    assert_eq!(quiet(3., cx), [Command::Install; 2]);
+    assert_eq!(tick(cx), [Command::Install; 2]);
     ended(Event::InstallFailed("no".into()), cx);
-    for _ in 0..400 {
-        quiet(3., cx);
-    }
-    assert_eq!(quiet(3., cx), [Command::Install; 2]);
+    assert_eq!(step(Duration::from_secs(400), cx), [Command::Install; 2]);
 
     // A restart that could not keep everything says why until it is tried again a minute later.
+    cx.executor().advance_clock(Duration::from_secs(5));
     ready("0.2.6", Origin::Auto, cx);
-    assert_eq!(quiet(3., cx), [Command::Install]);
+    assert_eq!(cx.read(test_support::performed), [Command::Install]);
     cx.update(|cx| {
         let version = "0.2.6".into();
         test_support::set_state(StateSummary::Ready { version }, cx);
@@ -433,10 +504,10 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     });
     cx.run_until_parked();
     for _ in 0..59 {
-        assert_eq!(quiet(3., cx).len(), 1, "not at once");
+        assert_eq!(tick(cx).len(), 1, "not at once");
         says("updates.waitsForSave", cx);
     }
-    assert_eq!(quiet(3., cx), [Command::Install; 2]);
+    assert_eq!(tick(cx), [Command::Install; 2]);
 
     let working = |on, cx: &mut gpui::TestAppContext| {
         shared.update(cx, |doc, _| {
@@ -450,15 +521,16 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     working(true, cx);
     ready("0.2.6", Origin::Manual, cx);
     says("updates.waitsForWork", cx);
-    assert!(quiet(900., cx).is_empty());
+    assert!(step(Duration::from_secs(900), cx).is_empty());
+    scroll(&mut view);
     working(false, cx);
-    assert_eq!(quiet(3., cx), [Command::Install]);
+    assert_eq!(tick(cx), [Command::Install]);
 
     // Full screen may be a presentation, which goes on behind another window or app.
     view.update(|window, _| window.toggle_fullscreen());
     ready("0.2.6", Origin::Auto, cx);
     says("updates.waitsForFullscreen", cx);
-    assert!(quiet(900., cx).is_empty());
+    assert!(step(Duration::from_secs(900), cx).is_empty());
     cx.update(|cx| {
         let options = cx.global::<Session>().options.clone();
         window::open(options, vec![Seed::blank()], None, cx);
@@ -473,25 +545,28 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
         .update(cx, |_, window, _| window.activate_window())
         .unwrap();
     cx.run_until_parked();
-    assert!(quiet(900., cx).is_empty());
+    assert!(step(Duration::from_secs(900), cx).is_empty());
     other
         .update(cx, |_, window, _| window.remove_window())
         .unwrap();
     view.deactivate_window();
     cx.run_until_parked();
-    assert!(quiet(900., cx).is_empty());
+    assert!(step(Duration::from_secs(900), cx).is_empty());
     view.update(|window, _| window.toggle_fullscreen());
-    assert_eq!(quiet(3., cx), [Command::Install]);
+    assert_eq!(tick(cx), [Command::Install]);
     view.update(|window, _| window.activate_window());
 
     // Later keeps the notice away, not the restart.
     shared.update(cx, |doc, _| doc.protected = true);
+    scroll(&mut view);
     ready("0.2.6", Origin::Auto, cx);
     says("updates.waitsForPause", cx);
     let later = view.debug_bounds("toast-action-update-later").unwrap();
     view.simulate_click(later.center(), Modifiers::default());
-    assert!(quiet(0., cx).is_empty());
+    view.run_until_parked();
+    assert!(tick(cx).is_empty());
     assert!(notice(cx).is_none());
+    status_says("updates.waitsForPause", cx);
     // A newer version says it again, at once.
     cx.update(|cx| {
         let state = StateSummary::Ready {
@@ -502,16 +577,297 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     cx.run_until_parked();
     says("updates.waitsForPause", cx);
     shared.update(cx, |doc, _| doc.protected = false);
-    assert_eq!(quiet(3., cx), [Command::Install]);
+    assert!(tick(cx).is_empty());
+    assert_eq!(tick(cx), [Command::Install]);
 
+    // A restart that somebody clicked: what comes after it is not the next quiet moment.
+    let perform = |command, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| update::perform(command, cx));
+        cx.run_until_parked();
+    };
+    let arrives = |version: &str, cx: &mut gpui::TestAppContext| {
+        let version = version.into();
+        cx.update(|cx| {
+            let state = StateSummary::Ready { version };
+            test_support::simulate_event(Event::Ready, state, Origin::Auto, true, false, false, cx);
+        });
+        cx.run_until_parked();
+    };
+    // Cancel is meant for this version, also if it is offered again. A newer one restarts.
+    scroll(&mut view);
+    ready("0.2.6", Origin::Auto, cx);
+    perform(Command::Install, cx);
+    perform(Command::Cancel, cx);
+    arrives("0.2.6", cx);
+    let cancelled = [Command::Install, Command::Cancel];
+    assert_eq!(step(Duration::from_secs(400), cx), cancelled);
+    assert!(cx.read(|cx| Command::Install.enabled(cx)), "a click works");
+    arrives("0.2.7", cx);
+    assert_eq!(cx.read(test_support::performed).len(), 3);
+    // A file that is opened meanwhile only puts it off.
+    scroll(&mut view);
+    ready("0.2.6", Origin::Auto, cx);
+    perform(Command::Install, cx);
+    cx.update(update::interrupt_install);
+    cx.run_until_parked();
+    for _ in 0..299 {
+        assert_eq!(tick(cx), cancelled, "not at once");
+    }
+    assert_eq!(tick(cx).len(), 3);
+    // It could not keep everything.
+    scroll(&mut view);
+    ready("0.2.6", Origin::Auto, cx);
+    perform(Command::Install, cx);
+    cx.update(|cx| {
+        let (version, key) = ("0.2.6".into(), "updates.restartHeldDescription");
+        test_support::set_state(StateSummary::Held { version, key }, cx);
+        test_support::hold(key, cx);
+    });
+    cx.run_until_parked();
+    for _ in 0..59 {
+        assert_eq!(tick(cx).len(), 1, "not at once");
+        status_says("updates.restartHeldDescription", cx);
+    }
+    assert_eq!(tick(cx), [Command::Install; 2]);
+    // The offer is withdrawn.
+    scroll(&mut view);
+    ready("0.2.6", Origin::Auto, cx);
+    assert!(cx.read(test_support::waits));
+    cx.update(|cx| {
+        let none = Event::UpToDate(ReleaseTag::parse_version(APP_VERSION));
+        test_support::simulate_event(
+            none,
+            StateSummary::Idle,
+            Origin::Auto,
+            false,
+            false,
+            false,
+            cx,
+        );
+    });
+    assert!(!cx.read(test_support::waits));
+
+    scroll(&mut view);
     ready("0.2.6", Origin::Auto, cx);
     view.update(|window, cx| {
         viewer.update(cx, |v, cx| {
             v.show_password_for_test(root.path().join("locked.pdf"), false, window, cx);
         })
     });
-    assert!(quiet(3., cx).is_empty());
+    assert!(step(Duration::from_secs(5), cx).is_empty());
     says("updates.waitsForDialog", cx);
+}
+
+#[gpui::test]
+fn pointer_movement_never_holds_update_restart_but_in_app_input_and_menus_do(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        crate::application::present_for_test(cx);
+        cx.global_mut::<Session>().settled = true;
+        let (_, seed) = seed_dirty_for_restart(root.path(), "note.pdf", false, cx);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let (handle, mut view) = first_window(cx);
+    let viewer = first_viewer(handle, cx);
+    let shared = view.read(|cx| viewer.read(cx).shared().cloned().unwrap());
+    shared.update(cx, |doc, _| doc.edits = None);
+    view.simulate_resize(size(px(1200.), px(900.)));
+    view.run_until_parked();
+    view.update(|window, _| window.activate_window());
+
+    let scroll = |target: &mut gpui::VisualTestContext| {
+        target.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(200.), px(200.)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)),
+            ..Default::default()
+        });
+        target.run_until_parked();
+    };
+    let ready = |version: &str, origin, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+            test_support::unattended("0.2.5", cx);
+            update::page_ready(cx);
+            let state = StateSummary::Ready {
+                version: version.into(),
+            };
+            test_support::simulate_event(Event::Ready, state, origin, true, false, false, cx);
+        });
+        cx.run_until_parked();
+    };
+    let step = |duration: Duration, cx: &mut gpui::TestAppContext| {
+        cx.executor().advance_clock(duration);
+        cx.run_until_parked();
+        cx.read(test_support::performed)
+    };
+    let tick = |cx: &mut gpui::TestAppContext| step(Duration::from_secs(1), cx);
+    let status_says = |key: &'static str, cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| {
+            let strings = &cx.global::<Settings>().active.strings;
+            let expected = strings.text(key);
+            let status = update::status_presentation(cx).expect("status presentation");
+            assert_eq!(status.label, expected, "status label {key}");
+            assert_eq!(status.tooltip, expected, "status tooltip {key}");
+            assert_ne!(status.label, strings.text("updates.restartStatus"));
+        });
+    };
+
+    // 1. Moving the pointer continuously never resets in-app input or delays restart.
+    scroll(&mut view);
+    ready("0.2.6", Origin::Auto, cx);
+    for i in 1u8..=5 {
+        let p = gpui::point(px(120. + f32::from(i) * 40.), px(160. + f32::from(i) * 25.));
+        view.simulate_mouse_move(p, None, Modifiers::none());
+        assert!(
+            step(Duration::from_millis(500), cx).is_empty(),
+            "waiting at step {i}"
+        );
+        status_says("updates.waitsForPause", cx);
+    }
+    assert_eq!(
+        cx.read(since_input),
+        Duration::from_millis(2500),
+        "pointer moves must never reset since_input"
+    );
+    view.simulate_mouse_move(gpui::point(px(480.), px(320.)), None, Modifiers::none());
+    assert!(step(Duration::from_millis(400), cx).is_empty());
+    view.simulate_mouse_move(gpui::point(px(520.), px(340.)), None, Modifiers::none());
+    assert_eq!(
+        step(Duration::from_millis(100), cx),
+        [Command::Install],
+        "continuous pointer motion must still restart at 3 s"
+    );
+
+    // 2. When no in-app input happened recently, moving the pointer restarts at once on Ready.
+    cx.executor().advance_clock(Duration::from_secs(10));
+    view.simulate_mouse_move(gpui::point(px(300.), px(220.)), None, Modifiers::none());
+    ready("0.2.6", Origin::Auto, cx);
+    assert_eq!(cx.read(test_support::performed), [Command::Install]);
+
+    // 3. Scrolling in the app waits 3 s after the LAST scroll.
+    scroll(&mut view);
+    ready("0.2.6", Origin::Auto, cx);
+    assert!(tick(cx).is_empty());
+    assert!(tick(cx).is_empty());
+    scroll(&mut view);
+    assert!(tick(cx).is_empty(), "1 s after second scroll");
+    assert!(tick(cx).is_empty(), "2 s after second scroll");
+    assert!(
+        step(Duration::from_millis(900), cx).is_empty(),
+        "2.9 s after second scroll"
+    );
+    status_says("updates.waitsForPause", cx);
+    assert_eq!(
+        step(Duration::from_millis(100), cx),
+        [Command::Install],
+        "restarts 3 s after the last scroll"
+    );
+
+    // 4. Pinching in the app also counts as in-app input.
+    view.simulate_event(gpui::PinchEvent {
+        position: gpui::point(px(300.), px(300.)),
+        delta: 0.1,
+        phase: gpui::TouchPhase::Moved,
+        ..Default::default()
+    });
+    view.run_until_parked();
+    ready("0.2.6", Origin::Auto, cx);
+    assert!(tick(cx).is_empty());
+    assert!(tick(cx).is_empty());
+    assert_eq!(tick(cx), [Command::Install]);
+
+    // 5. Across multiple windows, the newest in-app input in any window counts.
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let other = cx
+        .read(workspaces)
+        .into_iter()
+        .find(|w| *w != handle)
+        .unwrap();
+    let mut other_view = gpui::VisualTestContext::from_window(other.window(), cx);
+    other_view.simulate_resize(size(px(1200.), px(900.)));
+    other_view.run_until_parked();
+    view.update(|window, _| window.activate_window());
+    scroll(&mut view);
+    ready("0.2.6", Origin::Auto, cx);
+    assert!(tick(cx).is_empty());
+    assert!(tick(cx).is_empty());
+    scroll(&mut other_view);
+    view.simulate_mouse_move(gpui::point(px(260.), px(260.)), None, Modifiers::none());
+    assert!(tick(cx).is_empty(), "1 s after second-window scroll");
+    assert!(tick(cx).is_empty(), "2 s after second-window scroll");
+    assert_eq!(
+        tick(cx),
+        [Command::Install],
+        "restarts 3 s after second-window input"
+    );
+    other
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    // 6. An open menu holds restart and names it in both notice and status bar; closing lets it go.
+    view.update(|window, _| window.activate_window());
+    cx.executor().advance_clock(Duration::from_secs(5));
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.app_menu_from(gpui::Bounds::default(), window, cx)
+        });
+    });
+    settle_and_draw(&mut view);
+    assert!(
+        view.update(|window, cx| crate::ui::WindowOverlays::menu_open(window, cx)),
+        "menu must be open"
+    );
+    ready("0.2.6", Origin::Auto, cx);
+    assert!(step(Duration::from_secs(10), cx).is_empty());
+    status_says("updates.waitsForDialog", cx);
+    let expected = cx.read(|cx| {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .text("updates.waitsForDialog")
+            .to_owned()
+    });
+    let description = cx.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .toasts()
+            .read(cx)
+            .item_for_test("update-offer")
+            .and_then(|item| item.description.clone())
+    });
+    assert_eq!(description.as_deref(), Some(expected.as_str()));
+    view.simulate_keystrokes("escape");
+    settle_and_draw(&mut view);
+    assert!(
+        !view.update(|window, cx| crate::ui::WindowOverlays::menu_open(window, cx)),
+        "Escape must close menu"
+    );
+    assert!(tick(cx).is_empty(), "Escape counts as a keystroke (1 s)");
+    assert!(tick(cx).is_empty(), "Escape counts as a keystroke (2 s)");
+    assert_eq!(tick(cx), [Command::Install]);
+
+    // 7. App not in front restarts at once even right after in-app input.
+    view.update(|window, _| window.activate_window());
+    scroll(&mut view);
+    view.deactivate_window();
+    ready("0.2.6", Origin::Auto, cx);
+    assert_eq!(cx.read(test_support::performed), [Command::Install]);
+
+    // 8. A manual check restarts at once even right after in-app input.
+    view.update(|window, _| window.activate_window());
+    scroll(&mut view);
+    ready("0.2.6", Origin::Manual, cx);
+    assert_eq!(cx.read(test_support::performed), [Command::Install]);
 }
 
 #[gpui::test]
@@ -540,7 +896,7 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
     let ready = |version: &str, view: &mut gpui::VisualTestContext| {
         view.update(|_, cx| {
             test_support::install_mock(StateSummary::Idle, cx);
-            test_support::idle(0., "0.2.5", cx);
+            test_support::unattended("0.2.5", cx);
             update::page_ready(cx);
             let state = StateSummary::Ready {
                 version: version.into(),
@@ -549,12 +905,12 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
         });
         view.run_until_parked();
     };
-    let quiet = |seconds: f64, view: &mut gpui::VisualTestContext| {
-        view.update(|_, cx| test_support::idle(seconds, "0.2.5", cx));
-        view.executor().advance_clock(Duration::from_secs(1));
+    let step = |duration: Duration, view: &mut gpui::VisualTestContext| {
+        view.executor().advance_clock(duration);
         view.run_until_parked();
         view.read(test_support::performed)
     };
+    let tick = |view: &mut gpui::VisualTestContext| step(Duration::from_secs(1), view);
     let says = |key: &'static str, view: &mut gpui::VisualTestContext| {
         view.read(|cx| {
             let expected = cx.global::<Settings>().active.strings.text(key);
@@ -564,6 +920,9 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
                 .item_for_test("update-offer")
                 .expect("update-offer toast");
             assert_eq!(item.description.as_deref(), Some(expected), "{key}");
+            let status = update::status_presentation(cx).expect("status presentation");
+            assert_eq!(status.label, expected, "status {key}");
+            assert_eq!(status.tooltip, expected, "status tooltip {key}");
         });
     };
 
@@ -589,7 +948,7 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
     view.run_until_parked();
     ready("0.2.6", &mut view);
     says("updates.waitsForOptimize", &mut view);
-    assert!(quiet(900., &mut view).is_empty());
+    assert!(step(Duration::from_secs(900), &mut view).is_empty());
 
     // 2. Explicit discard (reopen from Optimize toast + Escape) releases the hold.
     let details = view
@@ -599,7 +958,9 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
     view.run_until_parked();
     view.simulate_keystrokes("escape");
     view.run_until_parked();
-    assert_eq!(quiet(3., &mut view), [Command::Install]);
+    assert!(tick(&mut view).is_empty());
+    assert!(tick(&mut view).is_empty());
+    assert_eq!(tick(&mut view), [Command::Install]);
 
     // 3. Finish hidden Optimize again; Save Copy cancellation and failure keep it protected.
     view.update(|window, cx| {
@@ -609,7 +970,7 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
     });
     ready("0.2.7", &mut view);
     says("updates.waitsForOptimize", &mut view);
-    assert!(quiet(900., &mut view).is_empty());
+    assert!(step(Duration::from_secs(900), &mut view).is_empty());
     let details = view
         .debug_bounds("toast-action-optimize-details")
         .expect("optimize details toast action");
@@ -620,14 +981,14 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
     });
     view.simulate_new_path_selection(|_| None);
     view.run_until_parked();
-    assert!(quiet(900., &mut view).is_empty());
+    assert!(step(Duration::from_secs(900), &mut view).is_empty());
 
     view.update(|_, cx| {
         viewer.update(cx, |v, cx| v.trigger_optimize_save_copy_for_test(cx));
     });
     view.simulate_new_path_selection(|_| Some(missing_dir_target.clone()));
     view.run_until_parked();
-    assert!(quiet(900., &mut view).is_empty());
+    assert!(step(Duration::from_secs(900), &mut view).is_empty());
 
     // 4. Save Copy succeeds: file is on disk and automatic restart is now allowed.
     view.update(|_, cx| {
@@ -639,7 +1000,7 @@ fn finished_hidden_optimize_waits_for_save_copy_before_update_restart(
         std::fs::read(&saved).unwrap(),
         std::fs::read(&source).unwrap()
     );
-    assert_eq!(quiet(3., &mut view), [Command::Install]);
+    assert_eq!(tick(&mut view), [Command::Install]);
 
     let _ = std::fs::remove_dir_all(dir);
 }

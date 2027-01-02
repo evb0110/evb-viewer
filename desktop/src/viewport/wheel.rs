@@ -141,10 +141,15 @@ fn place(event: &ScrollEvent, window: u64, now: Instant) -> Option<Point<Pixels>
 /// pointer has moved on is sent again where its gesture began.
 pub(crate) fn route(event: &ScrollEvent, window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id().as_u64();
+    let moves = pixel_delta(event.delta) != Point::default();
     let place = if RESENDING.get() {
-        (pixel_delta(event.delta) != Point::default()).then_some(event.position)
+        moves.then_some(event.position)
     } else {
-        place(event, id, cx.background_executor().now())
+        let place = place(event, id, cx.background_executor().now());
+        if place.is_some() && (moves || event.touch_phase == TouchPhase::Started) {
+            crate::workspace::session::record_input(cx);
+        }
+        place
     };
     if place == Some(event.position) {
         return;

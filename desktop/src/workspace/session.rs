@@ -426,6 +426,8 @@ pub struct Session {
     next_folders_read: Option<oneshot::Sender<()>>,
     /// Locations of Next journals after its profile moved.
     next_exports: Exports,
+    /// Newest key, mouse press, scroll or pinch in any window (never pointer moves).
+    last_input: Option<Instant>,
     memory: memory::MemoryReleaser,
     pub options: Options,
     pub size: Option<(f32, f32)>,
@@ -530,6 +532,7 @@ pub fn install(
         next_notices: HashMap::new(),
         next_folders_read: None,
         next_exports: Default::default(),
+        last_input: None,
         memory: Default::default(),
         options,
         size,
@@ -1384,12 +1387,27 @@ fn view_loss_key(cx: &App) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn record_input(cx: &mut App) {
+    if cx.has_global::<Session>() {
+        let now = cx.background_executor().now();
+        cx.global_mut::<Session>().last_input = Some(now);
+    }
+}
+
+pub(crate) fn since_input(cx: &App) -> Duration {
+    cx.try_global::<Session>()
+        .and_then(|s| s.last_input)
+        .map_or(Duration::MAX, |at| {
+            cx.background_executor().now().saturating_duration_since(at)
+        })
+}
+
 /// What the restart nobody asked for waits for, in the words of its notice: work that is not saved,
 /// what is under way, and, for a minute after it, what the reader is doing here that no
 /// start brings back. The reading position, Back and Forward, zoom, panels, tabs, page choices of a
 /// scan and finished chats come back. A typed search or the steps of Undo that merely stand there
 /// hold nothing. A full-screen window may be a presentation, also while another window is in front.
-pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static str> {
+pub(crate) fn restart_waits_for(since_input: Duration, cx: &mut App) -> Option<&'static str> {
     use crate::viewport::RestartState;
     const PAUSE: Duration = Duration::from_secs(60);
     match tab_restart_state(cx) {
@@ -1411,7 +1429,7 @@ pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static
             full |= crate::shell::fullscreen(window);
             place |= front
                 && (crate::field::typed_within(PAUSE, window, cx)
-                    || idle < PAUSE
+                    || since_input < PAUSE
                         && (workspace.active_viewer())
                             .is_some_and(|viewer| viewer.read(cx).has_passing_place(cx)));
             for (_, viewer) in workspace.owned_tabs() {
