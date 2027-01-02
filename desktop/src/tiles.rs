@@ -7893,6 +7893,46 @@ mod tests {
         }
     }
 
+    /// A tile that left the glass gives its graphics copy back two frames later, and is uploaded
+    /// again when it returns. What a frame still shows keeps both, planned or not.
+    #[test]
+    fn what_left_the_glass_keeps_one_copy() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let (old, new) = (key(1, 2, 1.0, 0), key(1, 2, 2.0, 0));
+        tiles.plan(vec![old.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(1, &ledger), Some(old.clone()));
+        arrive(&mut tiles, 1, &old, 7, &mut ledger);
+        paint(&mut tiles, &mut ledger);
+        // A zoom step: the old picture stands in, named by the frame or held by it.
+        tiles.plan(vec![new.clone()], &mut ledger);
+        for held in [false, true] {
+            tiles.set_held(held.then(|| old.clone()), &mut ledger);
+            for _ in 0..4 {
+                if !held {
+                    tiles.painted(&old, &mut ledger);
+                }
+                assert!(tiles.frame_painted(&mut ledger).is_empty());
+            }
+            assert_eq!(ledger.gpu(), old.bytes());
+        }
+        assert_eq!(tiles.next_request(2, &ledger), Some(new.clone()));
+        arrive(&mut tiles, 2, &new, 8, &mut ledger);
+        tiles.painted(&old, &mut ledger);
+        tiles.clear_held(false, &mut ledger);
+        let mut gone = Vec::new();
+        for _ in 0..4 {
+            tiles.painted(&new, &mut ledger);
+            gone.push(tiles.frame_painted(&mut ledger));
+        }
+        assert_eq!(gone, [vec![], vec![], vec![7], vec![]]);
+        assert_eq!(ledger.gpu(), new.bytes());
+        tiles.plan(vec![old.clone()], &mut ledger);
+        assert_eq!(tiles.image(&old), Some(&7));
+        assert!(tiles.painted(&old, &mut ledger), "uploaded again");
+        ends_empty(&mut tiles, &mut ledger);
+    }
+
     /// What a motion passes gives way before the view it began at, and the room stays the same.
     #[test]
     fn the_view_a_motion_began_at_goes_last() {
