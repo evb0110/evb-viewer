@@ -368,10 +368,8 @@ fn pump(
                 if text.is_empty() {
                     continue;
                 }
-                let item_id = message["message"]["id"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| current_message_id.clone());
+                let item_id =
+                    assistant_message_id(&message["message"], current_message_id.as_deref());
                 Event::Message { item_id, text }
             }
             "result" => {
@@ -546,6 +544,17 @@ pub fn probe(
     result
 }
 
+/// Maps Claude's flushed `assistant` message ID back to the streamed message ID.
+/// When a stream is cut mid-response, Claude CLI emits `msg_cut_<id>` for the
+/// abandoned partial text; stripping that prefix lets the timeline finalize the
+/// streamed bubble in place instead of appending a duplicate copy.
+fn assistant_message_id(message: &Value, current: Option<&str>) -> Option<String> {
+    message["id"]
+        .as_str()
+        .map(|id| id.strip_prefix("msg_cut_").unwrap_or(id).to_owned())
+        .or_else(|| current.map(str::to_owned))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,5 +589,21 @@ mod tests {
         };
         assert_eq!(read(json!(529)), expected(Some(529)));
         assert_eq!(read(Value::Null), expected(None));
+    }
+
+    #[test]
+    fn a_cut_assistant_message_reuses_the_streamed_id() {
+        assert_eq!(
+            assistant_message_id(&json!({"id": "msg_cut_msg_01abc"}), Some("msg_01abc")),
+            Some("msg_01abc".into()),
+        );
+        assert_eq!(
+            assistant_message_id(&json!({"id": "msg_01abc"}), None),
+            Some("msg_01abc".into()),
+        );
+        assert_eq!(
+            assistant_message_id(&json!({}), Some("msg_01abc")),
+            Some("msg_01abc".into()),
+        );
     }
 }
