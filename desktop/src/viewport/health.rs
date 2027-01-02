@@ -290,11 +290,15 @@ impl Viewer {
                 .id(("retry-page", page as usize))
                 .debug_selector(|| "page-notice".into())
                 .cursor_default()
-                .role(if retry.is_some() {
-                    Role::Button
-                } else {
-                    Role::Label
-                })
+                .keyboard_control_when(
+                    if retry.is_some() {
+                        Role::Button
+                    } else {
+                        Role::Label
+                    },
+                    retry.is_some(),
+                    theme,
+                )
                 .aria_label(match &retry {
                     Some(retry) => format!("{message}. {retry}"),
                     None => message.clone(),
@@ -319,7 +323,6 @@ impl Viewer {
                 })
                 .when_some(retry, |notice, retry| {
                     notice
-                        .keyboard_control(theme)
                         .child(div().text_color(theme.primary).child(retry))
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
