@@ -215,11 +215,37 @@ pub(super) fn init(logs: &Path) {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static CAPTURE: std::cell::RefCell<Option<Vec<Event>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn capture_interactions<R>(f: impl FnOnce() -> R) -> (R, Vec<Event>) {
+    CAPTURE.with(|c| *c.borrow_mut() = Some(Vec::new()));
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    let events = CAPTURE.with(|c| c.borrow_mut().take().unwrap_or_default());
+    match out {
+        Ok(val) => (val, events),
+        Err(err) => std::panic::resume_unwind(err),
+    }
+}
+
 pub(crate) fn interactions_enabled() -> bool {
+    #[cfg(test)]
+    if CAPTURE.with(|c| c.borrow().is_some()) {
+        return true;
+    }
     RECORDER.get().is_some()
 }
 
 pub(crate) fn interaction(event: impl FnOnce() -> Event) {
+    #[cfg(test)]
+    if CAPTURE.with(|c| c.borrow().is_some()) {
+        let built = event();
+        CAPTURE.with(|c| c.borrow_mut().as_mut().unwrap().push(built));
+        return;
+    }
     if let Some(recorder) = RECORDER.get() {
         recorder.push(event());
     }

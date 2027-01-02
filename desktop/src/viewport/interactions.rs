@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 const MOTION_GAP_SECS: f64 = 0.12;
 const FALLBACK_PERIOD_SECS: f64 = 1.0 / 60.0;
+const MAX_MOTION_SAMPLES: usize = 3_600;
 
 pub(super) struct Observations {
     last_frame: Option<Paint>,
@@ -30,6 +31,39 @@ impl Default for Observations {
             active_motion: None,
             rest_memory_pending: false,
         }
+    }
+}
+
+impl Observations {
+    fn record_sample(
+        &mut self,
+        sample: MotionSample,
+        zoom_pct: u32,
+        continuous: bool,
+        finished: bool,
+    ) -> Option<ActiveMotion> {
+        let motion = self.active_motion.as_mut()?;
+        motion.zoom_pct = zoom_pct;
+        motion.continuous = continuous;
+        motion.samples.push(sample);
+        if finished {
+            return self.active_motion.take();
+        }
+        if motion.samples.len() >= MAX_MOTION_SAMPLES {
+            let next = ActiveMotion {
+                view: motion.view,
+                doc: motion.doc,
+                cause: motion.cause,
+                started_at: sample.handoff,
+                last_input_at: motion.last_input_at,
+                initial_sharp: sample.sharp,
+                zoom_pct,
+                continuous,
+                samples: Vec::new(),
+            };
+            return self.active_motion.replace(next);
+        }
+        None
     }
 }
 
@@ -61,7 +95,6 @@ struct ActiveMotion {
     initial_sharp: f32,
     zoom_pct: u32,
     continuous: bool,
-    finished: bool,
     samples: Vec<MotionSample>,
 }
 
@@ -274,8 +307,7 @@ impl Viewer {
         let dragging = matches!(self.drag, Some(Drag::Pan(..) | Drag::Thumb(..)));
         let gliding = self.wheel.glide.asks() || self.wheel.coasting();
         if let Some(active) = self.observations.active_motion.as_mut() {
-            let same_gesture = !active.finished
-                && active.cause == cause
+            let same_gesture = active.cause == cause
                 && (dragging || gliding || now - active.last_input_at < MOTION_GAP_SECS);
             if same_gesture {
                 active.last_input_at = now;
@@ -295,7 +327,6 @@ impl Viewer {
             initial_sharp: self.observations.last_sharp,
             zoom_pct: (self.scale(self.viewport) * 100.).round() as u32,
             continuous: self.continuous,
-            finished: false,
             samples: Vec::new(),
         });
         self.observations.rest_memory_pending = true;
@@ -434,9 +465,11 @@ impl Viewer {
         let rested = self.rested;
         let has_gesture = self.gesture.is_some();
         let prepare_secs = self.last_prepare_ms / 1000.0;
-        let mut schedule_tidy = false;
-        if let Some(motion) = self.observations.active_motion.as_mut()
-            && !motion.finished
+        if let Some((cause, last_input_at)) = self
+            .observations
+            .active_motion
+            .as_ref()
+            .map(|motion| (motion.cause, motion.last_input_at))
         {
             let handoff = evb_pointer::frames::now();
             let display_period = window
@@ -454,33 +487,28 @@ impl Viewer {
                 }
                 None => (None, (prepare_secs + paint_secs).max(0.0), display_period),
             };
-            let continuous_input = matches!(
-                motion.cause,
-                "wheel" | "trackpad" | "scrollbar" | "hand" | "keys"
-            );
+            let continuous_input =
+                matches!(cause, "wheel" | "trackpad" | "scrollbar" | "hand" | "keys");
             let still_moving = dragging
                 || has_gesture
-                || (continuous_input
-                    && (is_moving || handoff - motion.last_input_at < MOTION_GAP_SECS));
+                || (continuous_input && (is_moving || handoff - last_input_at < MOTION_GAP_SECS));
             let busy_after = dragging || has_gesture || is_moving || sharp_share < 1.0 || !rested;
-            motion.zoom_pct = zoom_pct;
-            motion.continuous = continuous;
-            motion.samples.push(MotionSample {
+            let sample = MotionSample {
                 frame_id,
                 handoff,
                 work,
                 sharp: sharp_share,
                 period,
-                input_at: motion.last_input_at,
+                input_at: last_input_at,
                 busy_after,
-            });
-            if !still_moving && sharp_share >= 1.0 && rested {
-                motion.finished = true;
-                schedule_tidy = true;
+            };
+            let finished = !still_moving && sharp_share >= 1.0 && rested;
+            if let Some(done) = self
+                .observations
+                .record_sample(sample, zoom_pct, continuous, finished)
+            {
+                done.emit(handoff);
             }
-        }
-        if schedule_tidy {
-            self.tidy_later(cx);
         }
         if self.rested && self.observations.motion > 0 {
             self.flush_motion();
@@ -560,24 +588,39 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sharp_pct_weights_by_time_and_counts_old_state_before_first_frame() {
-        let motion = ActiveMotion {
+    fn test_motion(
+        cause: &'static str,
+        started_at: f64,
+        last_input_at: f64,
+        initial_sharp: f32,
+        samples: Vec<MotionSample>,
+    ) -> ActiveMotion {
+        ActiveMotion {
             view: 1,
             doc: Some(2),
-            cause: "wheel",
-            started_at: 10.0,
-            last_input_at: 10.22,
-            initial_sharp: 1.0,
-            zoom_pct: 404,
+            cause,
+            started_at,
+            last_input_at,
+            initial_sharp,
+            zoom_pct: 100,
             continuous: true,
-            finished: true,
-            samples: vec![
-                // Old state (1.0) holds for 20 ms until frame 1, which stays unsharp (0.5) for 200 ms.
+            samples,
+        }
+    }
+
+    #[test]
+    fn sharp_pct_weights_by_time_and_counts_old_state_before_first_frame() {
+        // Old state (1.0) holds for 20 ms until frame 1, which stays unsharp (0.5) for 200 ms.
+        let motion = test_motion(
+            "wheel",
+            10.0,
+            10.22,
+            1.0,
+            vec![
                 sample(None, 10.02, 0.002, 0.5, 1.0 / 60.0),
                 sample(None, 10.22, 0.003, 1.0, 1.0 / 60.0),
             ],
-        };
+        );
         let Some(Event::Motion {
             sharp_pct,
             longest_unsharp_ms,
@@ -591,35 +634,28 @@ mod tests {
         else {
             panic!("expected motion event");
         };
-        // (20 * 1.0 + 200 * 0.5) / 220 = 54.5 %
         assert!((sharp_pct - 54.5).abs() < 0.2, "got {sharp_pct}");
-        assert_eq!(longest_unsharp_ms, 200);
-        assert_eq!(duration_ms, 220);
-        assert_eq!(late, 1);
-        assert!((worst_frame_ms - 200.0).abs() < 0.2);
-        assert!((worst_work_ms - 3.0).abs() < 0.2);
-        assert_eq!(clock, "handoff");
+        assert_eq!(
+            (longest_unsharp_ms, duration_ms, late, clock),
+            (200, 220, 1, "handoff")
+        );
+        assert!((worst_frame_ms - 200.0).abs() < 0.2 && (worst_work_ms - 3.0).abs() < 0.2);
     }
 
     #[test]
     fn presented_clock_separates_system_wait_from_work_and_counts_dropped_frames() {
         let p = 1.0 / 60.0;
-        let motion = ActiveMotion {
-            view: 3,
-            doc: Some(4),
-            cause: "trackpad",
-            started_at: 1.000,
-            last_input_at: 1.050,
-            initial_sharp: 1.0,
-            zoom_pct: 100,
-            continuous: true,
-            finished: true,
-            samples: vec![
+        let motion = test_motion(
+            "trackpad",
+            1.000,
+            1.050,
+            1.0,
+            vec![
                 sample(Some(10), 1.010, 0.002, 1.0, p),
                 sample(Some(11), 1.026, 0.002, 1.0, p), // dropped by Metal
                 sample(Some(12), 1.042, 0.0025, 1.0, p), // presented 45 ms after frame 10
             ],
-        };
+        );
         let Some(Event::Motion {
             sharp_pct,
             longest_unsharp_ms,
@@ -643,33 +679,25 @@ mod tests {
         else {
             panic!("expected motion event");
         };
-        assert_eq!(sharp_pct, 100.0);
-        assert_eq!(longest_unsharp_ms, 0);
-        assert_eq!(frames, 2);
-        assert_eq!(dropped, 1);
-        assert_eq!(late, 1);
-        assert!((worst_frame_ms - 45.0).abs() < 0.2);
-        assert!((worst_work_ms - 2.5).abs() < 0.2);
-        assert_eq!(clock, "presented");
+        assert_eq!(
+            (sharp_pct, longest_unsharp_ms, frames, dropped, late, clock),
+            (100.0, 0, 2, 1, 1, "presented")
+        );
+        assert!((worst_frame_ms - 45.0).abs() < 0.2 && (worst_work_ms - 2.5).abs() < 0.2);
     }
 
     #[test]
     fn held_old_picture_counts_as_unsharp_until_sharp_frame() {
-        let motion = ActiveMotion {
-            view: 5,
-            doc: Some(6),
-            cause: "zoom",
-            started_at: 5.000,
-            last_input_at: 5.000,
-            initial_sharp: 1.0,
-            zoom_pct: 429,
-            continuous: true,
-            finished: true,
-            samples: vec![
+        let motion = test_motion(
+            "zoom",
+            5.000,
+            5.000,
+            1.0,
+            vec![
                 sample(None, 5.010, 0.001, 0.0, 1.0 / 60.0),
                 sample(None, 5.130, 0.002, 1.0, 1.0 / 60.0),
             ],
-        };
+        );
         let Some(Event::Motion {
             sharp_pct,
             longest_unsharp_ms,
@@ -680,5 +708,91 @@ mod tests {
         };
         assert_eq!(longest_unsharp_ms, 120);
         assert!((sharp_pct - 7.7).abs() < 0.2, "got {sharp_pct}");
+    }
+
+    #[gpui::test]
+    fn motion_over_whole_pictures_writes_row_without_touching_tidy_task(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut results = Vec::new();
+        for logged in [false, true] {
+            let name = if logged {
+                "motion-whole-log"
+            } else {
+                "motion-whole-raw"
+            };
+            let (dir, view, vcx) = super::super::tab::tests::editable_tab(name, cx);
+            let mut run = || {
+                vcx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        let area = viewer.page_hitbox.as_ref().unwrap().bounds;
+                        let mut gen_id = 1000;
+                        let mut frame = viewer.prepare(area, viewer.scale_factor, false, cx);
+                        while frame.waiting {
+                            super::super::tests::deliver_tiles(viewer, &mut gen_id);
+                            frame = viewer.prepare(area, viewer.scale_factor, false, cx);
+                        }
+                        let keys = frame.images.into_iter().filter_map(|(_, _, k)| k).collect();
+                        let _ = viewer.painted(keys, false, window, cx);
+                    });
+                });
+                vcx.executor().advance_clock(Duration::from_millis(1200));
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        assert!(
+                            viewer.rested
+                                && viewer.tidy_task.is_none()
+                                && viewer.release_task.is_some()
+                        );
+                        viewer.note_motion("turn");
+                        viewer.observe_painted_page("ready", false, 1.0, 0.001, 1.0, window, cx);
+                        (viewer.tidy_task.is_some(), viewer.release_task.is_some())
+                    })
+                })
+            };
+            let (state, events) = if logged {
+                app_log::capture_interactions(run)
+            } else {
+                (run(), Vec::new())
+            };
+            let _ = std::fs::remove_dir_all(dir);
+            results.push((state, events));
+        }
+        assert_eq!(results[0].0, results[1].0);
+        assert_eq!(results[1].0, (false, true));
+        assert!(results[1].1.iter().any(|e| matches!(
+            e,
+            Event::Motion { cause: "turn", sharp_pct, longest_unsharp_ms: 0, frames: 1, .. }
+                if (*sharp_pct - 100.0).abs() < 0.01
+        )));
+    }
+
+    #[test]
+    fn motion_rolls_over_at_sample_cap_with_same_cause() {
+        let mut obs = Observations::default();
+        obs.active_motion = Some(test_motion("hand", 0.0, 0.0, 0.0, Vec::new()));
+        let p = 1.0 / 60.0;
+        let mut closed = Vec::new();
+        for i in 1..=(MAX_MOTION_SAMPLES + 10) {
+            let t = i as f64 * p;
+            if let Some(done) = obs.record_sample(sample(None, t, 0.002, 0.0, p), 100, true, false)
+            {
+                closed.push(summarize_motion(&done, t, |_| {}).unwrap());
+            }
+            assert!(obs.active_motion.as_ref().unwrap().samples.len() < MAX_MOTION_SAMPLES);
+        }
+        assert_eq!(closed.len(), 1);
+        assert!(matches!(
+            closed[0],
+            Event::Motion { cause: "hand", frames, sharp_pct, .. }
+                if frames == MAX_MOTION_SAMPLES as u32 && sharp_pct == 0.0
+        ));
+        let next = obs.active_motion.take().unwrap();
+        assert_eq!((next.cause, next.samples.len()), ("hand", 10));
+        assert!(matches!(
+            summarize_motion(&next, (MAX_MOTION_SAMPLES + 10) as f64 * p, |_| {}),
+            Some(Event::Motion { cause: "hand", frames: 10, sharp_pct, .. }) if sharp_pct == 0.0
+        ));
     }
 }
