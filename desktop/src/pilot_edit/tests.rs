@@ -6039,7 +6039,13 @@ fn recovered_metadata_waits_until_the_catalog_can_be_read() {
 fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
     use crate::store::reach::{self, drills};
     // Where the first Save goes, and what another program did to the file before its drive answers again.
-    for case in ["elsewhere", "untouched", "changed", "removed"] {
+    for case in [
+        "elsewhere",
+        "untouched",
+        "changed",
+        "removed",
+        "online-only",
+    ] {
         let elsewhere = case == "elsewhere";
         let root = store::testing::scratch(&format!("silent-save-{case}"));
         let store = Store::open(&root.join("store")).unwrap();
@@ -6060,6 +6066,35 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
         let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
         drop(directory);
         let edited = b"%PDF-1.4\nan edit\n";
+
+        if case == "online-only" {
+            std::fs::write(&source, b"offline placeholder").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            let _online = crate::application::online::FakeOnline::mark(&source);
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let (edits, _, _) =
+                PilotEdit::recover_reading(source.clone(), &store, directory, "tab", |input| {
+                    assert!(input.starts_with(store.root()));
+                    |_| None
+                })
+                .expect("full private copy must open while online-only original is offline");
+            assert!(edits.dirty());
+            let shown = edits.working().unwrap();
+            assert_eq!(std::fs::read(&shown.path).unwrap(), edited);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644));
+            }
+            drop(shown);
+            drop(edits);
+            std::fs::remove_dir_all(root).unwrap();
+            continue;
+        }
 
         let drive = drills::Dead::new(&source);
         assert!(reach::is_silent(&source));

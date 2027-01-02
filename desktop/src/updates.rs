@@ -199,7 +199,8 @@ pub enum Event {
 }
 
 /// A dropped preparation must never install, including after a late completion.
-type Release = Box<dyn FnOnce() -> Result<(), Blocked> + Send>;
+/// Takes whether the new version starts behind the app in front.
+type Release = Box<dyn FnOnce(bool) -> Result<(), Blocked> + Send>;
 
 /// Can be repeated until it settles: [`PreviousHandoff::Finalizing`] and errors
 /// mean that the replaced version is still kept.
@@ -380,7 +381,7 @@ trait Installer: Send + Sync {
     ) -> Result<Release, Blocked>;
     /// Opens [`Self::newer_copy`] in place of this app, without a download.
     fn start(&self, _: &Path, _: &ReleaseTag) -> Release {
-        Box::new(|| Err("this app only starts itself".into()))
+        Box::new(|_| Err("this app only starts itself".into()))
     }
 }
 
@@ -521,8 +522,8 @@ fn is_administrator() -> bool {
 #[derive(Clone)]
 pub struct PreservationTicket {
     live: Weak<()>,
-    /// For automatic restarts, whether to reopen in the background.
-    pub automatic: Option<bool>,
+    /// Nobody asked for this restart.
+    pub automatic: bool,
 }
 
 impl PreservationTicket {
@@ -540,13 +541,13 @@ pub enum InstallStep {
 /// The worker retains the helper and stage. Dropping this request declines it.
 pub struct Decision {
     attempt: Attempt,
-    commit: std::sync::mpsc::Sender<()>,
+    commit: std::sync::mpsc::Sender<bool>,
 }
 
 impl Decision {
-    fn approve(self) {
+    fn approve(self, background: bool) {
         if self.attempt.proceed() {
-            let _ = self.commit.send(());
+            let _ = self.commit.send(background);
         }
     }
 }
@@ -1208,14 +1209,15 @@ impl Updates {
         self.leaving
     }
 
-    pub fn authorize(&self, decision: Decision) {
+    /// `background`: the reader works in another app, which stays in front.
+    pub fn authorize(&self, decision: Decision, background: bool) {
         let attempt = &decision.attempt;
         if !self.leaving
             && matches!(self.state, State::Rechecking(_))
             && attempt.ticket.live.ptr_eq(&Arc::downgrade(&self.attempt))
             && Arc::ptr_eq(&attempt.gate, &self.gate)
         {
-            decision.approve();
+            decision.approve(background);
         }
     }
 
@@ -1333,7 +1335,7 @@ impl Updates {
         self.state = State::Preserving(tag.clone());
         Some(PreservationTicket {
             live: self.new_attempt(),
-            automatic: None,
+            automatic: false,
         })
     }
 
@@ -1387,7 +1389,7 @@ impl Updates {
         // A manual image may never be installed.
         let marker = (self.way != Way::Administrator).then(|| health.store.clone());
         if let Err(reason) = result {
-            if ticket.automatic.is_some() {
+            if ticket.automatic {
                 self.cancel_install();
             } else {
                 self.state = State::Held { tag, reason };
@@ -1416,11 +1418,12 @@ impl Updates {
                         attempt: attempt.clone(),
                         commit,
                     });
-                    if answer.recv().is_err() {
+                    let Ok(background) = answer.recv() else {
                         return Done::Settled(Event::InstallFailed(
                             "the installer handoff was not approved".into(),
                         ));
-                    }
+                    };
+                    let release = move || release(background);
                     Done::Settled(release_install(release, marker, &tag))
                 };
                 let request = engine.request();
@@ -1575,7 +1578,11 @@ impl Updates {
 }
 
 /// The worker owns the marker until the installer confirms or refuses.
-fn release_install(release: Release, marker: Option<Arc<HealthStore>>, tag: &ReleaseTag) -> Event {
+fn release_install(
+    release: impl FnOnce() -> Result<(), Blocked>,
+    marker: Option<Arc<HealthStore>>,
+    tag: &ReleaseTag,
+) -> Event {
     let Some(store) = marker else {
         return release().map_or_else(not_installed, |()| Event::Exit);
     };
