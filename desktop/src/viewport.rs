@@ -103,7 +103,7 @@ use std::{
 /// and 2, so the page area starts on the device grid.
 const TOOLBAR: f32 = crate::ui::tokens::TOOLBAR_ROW_HEIGHT;
 /// How long a page rests before the pages and zoom steps left behind go.
-const REST_RELEASE: Duration = Duration::from_secs(3);
+const REST_RELEASE: Duration = Duration::from_secs(2);
 /// How long a tab is hidden before only its page stays. Quick switching back reads nothing again.
 const HIDDEN_RELEASE: Duration = Duration::from_secs(1);
 /// After this pause, replace any unfinished sample with the final view.
@@ -455,7 +455,8 @@ impl Document {
                         Ok(Some(key))
                     }
                     Err(error) => {
-                        if error.code == "memory" && self.tiles.discard_base_ready(&key, ledger) {
+                        if error.code == "memory" && self.tiles.discard_optional_ready(&key, ledger)
+                        {
                             return Ok(None);
                         }
                         self.tiles.discard_ready(&key, ledger);
@@ -1101,6 +1102,7 @@ pub struct Viewer {
     pane_visible: bool,
     /// See `release_later`.
     release_task: Option<Task<()>>,
+    tidy_task: Option<Task<()>>,
     /// G08: whether the pages on screen came to rest, and why not.
     health: health::Health,
     /// The pane this view fills, set by its host before each render.
@@ -1378,6 +1380,7 @@ impl Viewer {
             sides: Default::default(),
             pane_visible: true,
             release_task: None,
+            tidy_task: None,
             ahead: Vec::new(),
             near_ahead: 0,
             rail_overscan: Vec::new(),
@@ -1519,6 +1522,39 @@ impl Viewer {
                     viewer.request_engine_release(false);
                 }
             });
+        }));
+    }
+
+    fn tidy_later(&mut self, cx: &mut Context<Self>) {
+        if self.tidy_task.is_some() || !self.pane_visible {
+            return;
+        }
+        self.release_task = None;
+        self.tidy_task = Some(cx.spawn(async move |this, cx| {
+            let mut wait = quiet::REST;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let next = this.update(cx, |v, cx| {
+                    let now = cx.background_executor().now();
+                    let left = v
+                        .quiet
+                        .moved
+                        .and_then(|t| quiet::REST.checked_sub(now.duration_since(t)))
+                        .filter(|w| !w.is_zero());
+                    if left.is_some() {
+                        return left;
+                    }
+                    v.tidy_task = None;
+                    if !v.rested || !v.pane_visible {
+                        return None;
+                    }
+                    v.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
+                    v.release_later(false, cx);
+                    None
+                });
+                let Ok(Some(left)) = next else { break };
+                wait = left;
+            }
         }));
     }
 
@@ -2076,7 +2112,7 @@ impl Viewer {
                     doc.preview_cached_pages = opened.pages;
                     doc.preview_cached_jpegs = opened.jpegs;
                     doc.preview_cached_jpeg_bytes = opened.jpeg_bytes;
-                    if viewer.rested {
+                    if viewer.rested && viewer.tidy_task.is_none() {
                         viewer
                             .schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
                     }
@@ -2296,7 +2332,7 @@ impl Viewer {
                                         doc.preview_cached_jpeg_bytes += jpeg.len();
                                         doc.preview_cached_jpegs.insert(page, jpeg);
                                     }
-                                    if viewer.can_warm_preview_cache(cx) {
+                                    if viewer.can_schedule_preview_warm(cx) {
                                         viewer.schedule_preview_warm(
                                             crate::preview_cache::PAGE_PACE_DELAY,
                                             cx,
@@ -2325,7 +2361,7 @@ impl Viewer {
                 if let Some(fonts) = &tile.fonts {
                     document.redraw_with_fonts(&key, fonts.clone(), cx);
                 }
-                if self.can_warm_preview_cache(cx) {
+                if self.can_schedule_preview_warm(cx) {
                     self.schedule_preview_warm(crate::preview_cache::PAGE_PACE_DELAY, cx);
                 }
                 return;
@@ -2439,6 +2475,7 @@ impl Viewer {
             Ok(Reply::Failed { generation, error }) => {
                 let mut replan = false;
                 let mut delay = false;
+                let mut in_viewport = false;
                 if let Some(generation) = generation {
                     match kind {
                         reader::RequestKind::Text => {
@@ -2449,7 +2486,10 @@ impl Viewer {
                             }
                         }
                         reader::RequestKind::Tile => {
+                            in_viewport = document.tiles.pending_in_viewport(generation);
+                            let mut is_thumbnail = false;
                             if let Some(key) = document.tiles.pending(generation) {
+                                is_thumbnail = document.tiles.is_thumbnail(key);
                                 match &mut document.source {
                                     Source::Djvu(view) if error.code != "cancelled" => {
                                         view.refuse(key.page);
@@ -2460,14 +2500,15 @@ impl Viewer {
                                         replan = true;
                                     }
                                     // A withdrawal is not a failure: no retry waits for it.
-                                    Source::Pdf(_) if error.code != "cancelled" => {
+                                    Source::Pdf(_) if error.code != "cancelled" && in_viewport => {
                                         delay = document.tiles.still_wanted(key)
                                     }
                                     _ => {}
                                 }
                             }
                             if replan
-                                || matches!(error.code.as_str(), "cancelled" | "out-of-budget")
+                                || error.code == "cancelled"
+                                || (error.code == "out-of-budget" && !is_thumbnail)
                             {
                                 document.tiles.cancelled(generation, &mut self.ledger);
                             } else {
@@ -2480,16 +2521,19 @@ impl Viewer {
                     }
                 }
                 if error.code != "cancelled" {
-                    if error.code == "out-of-budget" && self.restore_zoom_hold(true, Some(cx)) {
+                    let memory_limited = error.code == "out-of-budget";
+                    if in_viewport && memory_limited && self.restore_zoom_hold(true, Some(cx)) {
                         self.record(json!({"event": "engine-error", "error": error.to_string()}));
                         return;
                     }
-                    // A failing page must not hide behind the previous one.
-                    self.clear_page_turn_hold();
+                    if in_viewport {
+                        // A failing page must not hide behind the previous one.
+                        self.clear_page_turn_hold();
+                    }
                     cx.notify();
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
                     if delay {
-                        self.note_tile_error(error.to_string());
+                        self.note_tile_error(memory_limited, error.to_string());
                         self.sync_rest_watch(cx);
                     }
                 }
@@ -2509,7 +2553,18 @@ impl Viewer {
             Err(error) => Err(error),
         };
         let errored = if let Err(error) = result {
-            self.fault(&error.to_string(), cx);
+            if error.code == "memory" {
+                self.record(json!({"event": "tile-memory-error", "error": error.to_string()}));
+                if self.restore_zoom_hold(true, Some(cx)) {
+                    return;
+                }
+                self.clear_page_turn_hold();
+                self.note_tile_error(true, error.to_string());
+                self.sync_rest_watch(cx);
+                self.delay_retry(cx);
+            } else {
+                self.fault(&error.to_string(), cx);
+            }
             true
         } else {
             false
@@ -3634,6 +3689,7 @@ impl Viewer {
     }
 
     fn scroll_by(&mut self, dx: f64, dy: f64) {
+        self.last_input = Instant::now();
         self.wheel.fence(&mut self.scroll);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
@@ -3670,6 +3726,7 @@ impl Viewer {
         // Chromium's step for the same key.
         let screen = (height * 0.875).max(height - 40.0);
         self.scroll_by(0.0, if forward { screen } else { -screen });
+        self.quiet.scrolled = false;
     }
 
     fn cancel_pending_zoom_for_scroll(&mut self) {
@@ -3718,6 +3775,7 @@ impl Viewer {
                 if let Some((_, Some(notches))) = wheel {
                     self.wheel.notch(notches);
                 }
+                self.quiet.scrolled |= wheel.is_some() || self.drag.is_some();
                 // More travel than one row steps several at once.
                 loop {
                     let Some((_, notches)) = wheel else {
@@ -3744,6 +3802,7 @@ impl Viewer {
         self.scroll = geometry.scrolled(self.scroll, dx, dy);
         if self.scroll.left != before.left || self.scroll.top != before.top {
             self.jump_landing = None;
+            self.quiet.scrolled = true;
         }
         // Publish the thumb's landing before notifying the toolbar. The toolbar, the slow
         // bubble and the fast strip read this same page until the next move.
@@ -3769,7 +3828,7 @@ impl Viewer {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
         let now = cx.background_executor().now();
-        let continuing = self.wheel.motion(now).moving;
+        let continuing = self.wheel.zooming(now);
         if self.geometry.is_none() || !self.wheel.observe((dx, dy), intent.zooms(), now) {
             return;
         }
@@ -3780,7 +3839,7 @@ impl Viewer {
         self.cancel_reveal();
         self.input(
             "wheel",
-            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.motion(now).coasting}),
+            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.coasting()}),
         );
         match intent {
             wheel::Intent::Zoom { rate } => {
@@ -3819,7 +3878,9 @@ impl Viewer {
     fn glide(&mut self, cx: &mut Context<Self>) {
         if let Some(geometry) = &self.geometry {
             let now = cx.background_executor().now();
+            let before = self.scroll;
             self.wheel.glide.step(now, geometry, &mut self.scroll);
+            self.quiet.scrolled |= self.scroll != before;
             self.rested = false;
             cx.notify();
         }
@@ -3836,7 +3897,7 @@ impl Viewer {
             && self.geometry.is_some()
         {
             let now = cx.background_executor().now();
-            let continuing = self.wheel.motion(now).moving;
+            let continuing = self.wheel.zooming(now);
             self.wheel.zoom(now);
             if self.zoom_refused(continuing, factor) {
                 return;
@@ -4371,22 +4432,20 @@ impl Viewer {
             cx.notify();
         }
         let now = cx.background_executor().now();
-        let moving = self.wheel.motion(now).moving;
-        let driven = self.dragging_pages() || moving;
-        let (top, height) = if self.continuous {
-            (self.scroll.top, geometry.content_height)
+        self.quiet.scrolled &= self.gesture.is_none();
+        let (top, height, card) = if self.continuous {
+            let row = geometry
+                .row_for_page(self.page)
+                .map_or(0.0, |r| r.rect.height);
+            let card = viewport.1.max(row);
+            (self.scroll.top, geometry.content_height, card)
         } else {
             // A row counts as half a view, so that one turn alone is no fast run.
             let (row, rows) = self.row_position(&geometry);
-            (row * viewport.1 / 2.0, rows * viewport.1 / 2.0)
+            (row * viewport.1 / 2.0, rows * viewport.1 / 2.0, viewport.1)
         };
-        self.quiet.observe(
-            now,
-            top,
-            height,
-            viewport.1,
-            driven && self.gesture.is_none(),
-        );
+        (self.quiet).observe(now, [self.scroll.left, top], height, viewport.1, card);
+        let moving = self.quiet.moving(now);
         // As on a scroll: in a fast run the old page would look frozen.
         if !self.continuous && self.quiet.fast {
             self.clear_page_turn_hold();
@@ -4440,7 +4499,7 @@ impl Viewer {
             }
             let wanted = sample.as_ref().map_or(placed.as_slice(), |(_, p)| p);
             let speculative = asks.speculative && !moving_zoom;
-            if !self.plan(wanted, viewport, scale_factor, driven, speculative, cx) {
+            if !self.plan(wanted, viewport, scale_factor, moving, speculative, cx) {
                 return self.prepare(bounds, scale_factor, read_notes, cx);
             }
             if moving_zoom
@@ -5162,6 +5221,7 @@ impl Viewer {
 
     /// The one answer for every request, while something moves or after it.
     fn engine_asks(&self, cx: &gpui::App) -> EngineAsks {
+        let now = cx.background_executor().now();
         // The page asks anew at every width of a moving sidebar edge, so one thumbnail at a
         // time goes past it.
         let resizing = self.sidebar_dragging(cx);
@@ -5183,10 +5243,7 @@ impl Viewer {
                 (false, false) => self.ledger.policy().thumbnail_in_flight.max(1),
             },
             rows_first: resizing,
-            idle: self.rested.then(|| match self.fast_motion() {
-                true => Duration::ZERO,
-                false => self.last_input.elapsed(),
-            }),
+            idle: (self.rested && !self.quiet.moving(now)).then(|| self.last_input.elapsed()),
         }
     }
 
@@ -5485,21 +5542,6 @@ impl Viewer {
         !self.sides.sidebar_open() && self.sidebar_panel() == tab::Panel::Pages
     }
 
-    fn can_warm_preview_cache(&self, cx: &gpui::App) -> bool {
-        self.can_warm_preview_cache_for_tier(crate::jobs::host_tier(), cx)
-    }
-
-    fn can_warm_preview_cache_for_tier(
-        &self,
-        host_tier: crate::jobs::HostTier,
-        cx: &gpui::App,
-    ) -> bool {
-        self.engine_asks(cx)
-            .idle
-            .is_some_and(|idle| !idle.is_zero())
-            && self.can_schedule_preview_warm_for_tier(host_tier, cx)
-    }
-
     fn schedule_preview_warm(&mut self, delay: Duration, cx: &mut Context<Self>) {
         if !self.can_schedule_preview_warm(cx) {
             return;
@@ -5661,14 +5703,6 @@ impl Viewer {
         let (key, image) = self.document.as_ref()?.tiles.thumbnail_image(&wanted)?;
         key.same_picture(&wanted)
             .then(|| (key.clone(), Arc::clone(image)))
-    }
-
-    fn dragging_pages(&self) -> bool {
-        matches!(self.drag, Some(Drag::Thumb(..) | Drag::Pan(..)))
-    }
-
-    fn fast_motion(&self) -> bool {
-        self.dragging_pages() || self.quiet.fast
     }
 
     fn frame(
@@ -6076,7 +6110,7 @@ impl Viewer {
     }
 
     fn check_rest(&mut self, refused: bool, window: &Window, cx: &mut Context<Self>) {
-        if self.rested || self.zoom_settling() || self.quiet.on {
+        if self.rested || self.zoom_settling() {
             return;
         }
         let Some(document) = &self.document else {
@@ -6093,8 +6127,6 @@ impl Viewer {
             self.rested_unavailable = true;
             self.rested = true;
             self.health.clear_rest_watch();
-            // The engine answered and its card is painted, so this app works.
-            crate::application::update::page_ready(cx);
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
             return;
@@ -6110,12 +6142,9 @@ impl Viewer {
                     .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
             }
         }
-        if self.document.is_none() {
-            return;
-        }
         // A first tile can be white margin. Dismiss the marker after the
         // visible plan has painted, and wait for that clean frame before
-        // logging rest or update readiness. `check_rest` runs during paint,
+        // logging rest. `check_rest` runs during paint,
         // where GPUI ignores `cx.notify()`, so returning while `rested` stays
         // false keeps `busy()` true and triggers the dismissal repaint via
         // `request_animation_frame()`.
@@ -6125,28 +6154,14 @@ impl Viewer {
         }
         self.rested_unavailable = false;
         self.rested = true;
-        self.release_later(false, cx);
-        crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
-        if self.can_schedule_preview_warm(cx) {
-            self.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
-        }
-        let Some(document) = &self.document else {
-            return;
-        };
-        // Let tiles share a DjVu decode, then shed excess RGB at rest even without a trace.
-        if let Source::Djvu(view) = &document.source
-            && view.counters.retained_bytes > 40 << 20
-            && let Err(error) = document.session.release()
-        {
-            self.fault(&error.to_string(), cx);
-            return;
-        }
         if self.log.is_some() {
+            let document = self.document.as_ref().expect("checked");
             let line = self.rest_record(document, window, cx);
             self.record(line);
         }
         self.advance_script(cx);
+        self.tidy_later(cx);
     }
 
     fn rest_record(&self, document: &Document, window: &Window, cx: &gpui::App) -> Value {
@@ -6551,9 +6566,19 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::viewport) static FAIL_PAGE_PICTURE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 /// Upload a page raster with a repeated edge texel. Tiles and their keys
 /// still name the original unpadded logical rectangle.
 fn page_picture(buffer: image::RgbaImage) -> Option<Arc<RenderImage>> {
+    #[cfg(test)]
+    if FAIL_PAGE_PICTURE.with(std::cell::Cell::take) {
+        return None;
+    }
     let (width, height) = buffer.dimensions();
     let (w, h, bytes) = page_raster::pad_bgra(width, height, buffer.into_raw())?;
     let image = image::RgbaImage::from_raw(w, h, bytes)?;
@@ -6783,7 +6808,14 @@ impl Render for Viewer {
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
         let accessible = Rc::new(Cell::new(
-            None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits, PageLabels)>,
+            None::<(
+                u64,
+                usize,
+                f32,
+                Layer,
+                crate::pilot_edit::NoteEdits,
+                PageLabels,
+            )>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
         let text_runs = Rc::new(std::cell::OnceCell::<(
@@ -6826,9 +6858,9 @@ impl Render for Viewer {
                 let text_runs = text_runs.clone();
                 let strings = cx.global::<Settings>().active.strings.clone();
                 move |builder| {
-                    if let Some((id, scale, text, note, labels)) = accessible.take() {
+                    if let Some((id, page, scale, text, note, labels)) = accessible.take() {
                         let (actions, runs) =
-                            text.accessible(id, scale, note, &strings, &labels, builder);
+                            text.accessible(id, page, scale, note, &strings, &labels, builder);
                         links.set(actions);
                         let _ = text_runs.set((id, runs));
                     }
@@ -6920,6 +6952,7 @@ impl Render for Viewer {
                                     );
                                     accessible.set(Some((
                                         document.id,
+                                        viewer.page,
                                         scale_factor,
                                         document.text.clone(),
                                         notes,
@@ -7083,7 +7116,7 @@ impl Render for Viewer {
                         for mut notice in notices {
                             notice.paint(window, cx);
                         }
-                        let quiet = strip.is_some();
+                        let quiet = strip.is_some() || entity.read(cx).quiet.on;
                         if let Some(mut strip) = strip {
                             strip.paint(window, cx);
                         }
@@ -9327,8 +9360,8 @@ mod tests {
                 cx,
             );
 
-            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
-            assert_eq!(viewer.engine_asks(cx).idle, Some(Duration::ZERO));
+            viewer.quiet.moved = Some(cx.background_executor().now());
+            assert_eq!(viewer.engine_asks(cx).idle, None);
             viewer.quiet.passing = true;
             let asks = viewer.engine_asks(cx);
             assert!(asks.pages == 1 && !asks.speculative && asks.thumbnails == 0);
@@ -9416,29 +9449,23 @@ mod tests {
                     .unwrap();
             doc.preview_cache = Some(Arc::new(opened.cache));
 
-            // Guardrails: warming dispatch is off while not rested or during fast motion,
-            // while scheduling the idle timer still arms right after a thumb-drag rest.
+            // Guardrails: warming is off while not rested or while the view moves.
             viewer.rested = false;
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
             assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.rested = true;
-            viewer.drag = Some(Drag::Thumb(gpui::Axis::Vertical, Default::default()));
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
+            viewer.quiet.moved = Some(cx.background_executor().now());
+            assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
+            viewer.clear_quiet();
             assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
-            viewer.drag = None;
-            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
 
             // Low-tier hosts and constrained ledgers never run background preview warming.
-            viewer.drag = None;
-            viewer.rested = true;
-            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Low, cx));
+            assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Low, cx));
             if let Some(doc) = viewer.document.as_mut() {
                 doc.tiles.close(&mut viewer.ledger);
             }
             viewer.ledger = Ledger::new(crate::ledger::Policy::CONSTRAINED);
             assert!(!viewer.ledger.policy().read_ahead);
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::High, cx));
+            assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::High, cx));
         });
     }
 
@@ -12983,7 +13010,7 @@ mod tests {
             let doc = viewer.document.as_ref().unwrap();
             assert!(doc.preview_cached_pages.contains(&1));
             assert!(doc.preview_cached_jpegs.contains_key(&1));
-            if viewer.can_warm_preview_cache(cx) {
+            if viewer.can_schedule_preview_warm(cx) {
                 assert!(doc._preview_warm_task.is_some());
             }
         });

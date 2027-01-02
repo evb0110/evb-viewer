@@ -489,9 +489,8 @@ impl Element for BidiText {
                         .app_tooltip(link.tooltip.clone(), "")
                         // A link over several rows is one stop for the keyboard.
                         .when(!named, |part| {
-                            part.role(Role::Link)
-                                .aria_label(self.text[link.range.clone()].to_owned())
-                                .keyboard_control(theme)
+                            part.aria_label(self.text[link.range.clone()].to_owned())
+                                .keyboard_control(Role::Link, theme)
                                 .keeps_press_keys()
                         })
                         .into_any_element();

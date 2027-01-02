@@ -384,6 +384,15 @@ impl Owner {
         }
     }
 
+    // An ordinary Quit can still be held while it writes. The foreground checks
+    // quit_ended again when the request arrives, after any intervening close.
+    fn leaving(&self) -> bool {
+        self.shared.system_started.load(Ordering::SeqCst)
+            || self.coordinator.exiting()
+                && (!self.shared.session_quit.load(Ordering::SeqCst)
+                    || self.shared.allow_unpreserved.load(Ordering::SeqCst))
+    }
+
     fn quit_session(&self, quit_attempt: u64, allow_unpreserved: bool) {
         self.shared
             .allow_unpreserved
@@ -647,7 +656,7 @@ fn preserve_on_exit(
 
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
 /// the reader did there since the first preservation is written too, before the traces of the end.
-/// Only the reader's own quit can stand in for a usable page (`update::confirm_by_quit`). `reason`
+/// Only the reader's own quit can stand in for a usable start (`update::confirm_by_quit`). `reason`
 /// is asked right then, because the system can end the session while the last write is awaited. The
 /// order matters if the time runs out on the way:
 ///
@@ -816,9 +825,7 @@ pub(super) fn leaving() -> Option<bool> {
     if LOG_OFF.get() {
         return Some(true);
     }
-    OWNER
-        .get()
-        .map(|owner| owner.coordinator.exiting() || system_exiting())
+    OWNER.get().map(Owner::leaving)
 }
 
 /// A cancellable Windows query has not committed to exit.
@@ -1176,6 +1183,7 @@ mod tests {
         else {
             panic!("expected preservation request");
         };
+        assert!(!h.owner.leaving(), "a file can still interrupt this quit");
         done.send(QuitPreserve::WriteFailed).unwrap();
 
         let held = futures::executor::block_on(h.requests.next());
@@ -1205,6 +1213,7 @@ mod tests {
         else {
             panic!("expected second preservation request");
         };
+        assert!(h.owner.leaving(), "Quit Anyway must refuse new files");
         done.send(QuitPreserve::Ready { clean: false }).unwrap();
         let (exit, finish_quit) = h
             .exits
@@ -1372,6 +1381,7 @@ mod tests {
         for (index, (leave, reason)) in ways.into_iter().enumerate() {
             let mut h = harness_on(UNHURRIED, true);
             leave(&h.owner);
+            assert_eq!(h.owner.leaving(), index != 0, "{index}");
             assert_eq!(exit(&mut h), reason, "{index}");
             // The exit is queued, but the app has not left yet.
             h.owner.system_shutdown();

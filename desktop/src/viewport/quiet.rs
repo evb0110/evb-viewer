@@ -22,6 +22,8 @@ use std::{
 const FAST: f64 = 6.0;
 const SLOW: f64 = 4.0;
 const SPEED_WINDOW: Duration = Duration::from_millis(100);
+const MOVING: Duration = Duration::from_millis(200);
+const CARD_WINDOW: Duration = Duration::from_millis(300);
 /// Without a move for this long, and in this many frames, the view no longer runs.
 /// One slow frame can come before the moves it held up.
 const STILL: Duration = Duration::from_millis(40);
@@ -31,15 +33,16 @@ const PASSING: f64 = 15.0;
 /// How long the sheets wait for late pages: those coming next after the fast
 /// motion, and those in view after the view stops.
 const LATE: Duration = Duration::from_millis(400);
-/// The card outlasts the slow part between two swipes of one motion, not slow reading after it.
-const SLOWED: Duration = Duration::from_secs(1);
+/// One second of slowness ends the card; one second of stillness starts the tidying.
+pub(super) const REST: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct Quiet {
     moves: VecDeque<(Instant, f64)>,
-    /// Scroll position and content height of the last frame.
-    last: (f64, f64),
-    moved: Option<Instant>,
+    /// Scroll position `(left, top)` and content height of the last frame.
+    last: (f64, f64, f64),
+    pub(super) scrolled: bool,
+    pub(super) moved: Option<Instant>,
     /// The last frame of a fast motion.
     hurried: Option<Instant>,
     still_frames: usize,
@@ -47,8 +50,8 @@ pub(super) struct Quiet {
     pub(super) passing: bool,
     /// Missing pages show bare sheets.
     pub(super) on: bool,
-    /// The page-number overlay is up.
-    pub(super) card: bool,
+    /// When the motion last kept the page-number overlay alive.
+    pub(super) card: Option<Instant>,
     /// Opacity of the page-number overlay. It runs both ways and evenly, as a curve would jump at its start.
     level: f32,
     stepped: Option<Instant>,
@@ -67,31 +70,46 @@ pub(super) struct Strip {
 }
 
 impl Quiet {
-    /// Notes where the view is in this frame. `driven`: a wheel, trackpad or drag moves it.
-    pub(super) fn observe(&mut self, now: Instant, top: f64, height: f64, view: f64, driven: bool) {
-        let step = (top - self.last.0).abs();
-        if !driven || height != self.last.1 {
+    pub(super) fn moving(&self, now: Instant) -> bool {
+        self.moved.is_some_and(|at| now.duration_since(at) < MOVING)
+    }
+
+    /// Notes where the view is in this frame.
+    pub(super) fn observe(&mut self, now: Instant, at: [f64; 2], tall: f64, view: f64, card: f64) {
+        let scrolled = std::mem::take(&mut self.scrolled);
+        let age = |t| now.duration_since(t);
+        let (dx, dy) = (at[0] - self.last.0, at[1] - self.last.1);
+        let (step, shifted) = (dy.abs(), dy.abs() > 0.5 || dx.abs() > 0.5);
+        if tall != self.last.2 || (!scrolled && shifted) {
             // A jump, a zoom or a new layout is no motion.
             self.moves.clear();
-        } else if step > 0.5 {
-            self.moves.push_back((now, step));
+        } else if scrolled && shifted {
+            if step > 0.5 {
+                self.moves.push_back((now, dy));
+            }
             self.moved = Some(now);
         }
-        self.last = (top, height);
-        while (self.moves.front()).is_some_and(|(at, _)| now.duration_since(*at) >= SPEED_WINDOW) {
+        self.last = (at[0], at[1], tall);
+        while (self.moves.front()).is_some_and(|(t, _)| age(*t) >= CARD_WINDOW) {
             self.moves.pop_front();
         }
-        let travelled: f64 = self.moves.iter().map(|(_, step)| step).sum();
+        let travelled: f64 = self
+            .moves
+            .iter()
+            .filter_map(|(t, d)| (age(*t) < SPEED_WINDOW).then_some(d.abs()))
+            .sum();
         let speed = travelled / view / SPEED_WINDOW.as_secs_f64();
         self.still_frames = if step > 0.5 { 0 } else { self.still_frames + 1 };
-        let still = self.still_frames >= STILL_FRAMES
-            && (self.moved).is_none_or(|at| now.duration_since(at) >= STILL);
+        let still = self.still_frames >= STILL_FRAMES && self.moved.is_none_or(|t| age(t) >= STILL);
         self.fast = !still && speed >= if self.fast { SLOW } else { FAST };
         if self.fast {
             self.hurried = Some(now);
         }
-        let slowed = (self.hurried).is_none_or(|at| now.duration_since(at) >= SLOWED);
-        self.card = self.fast || self.card && driven && !slowed;
+        if self.moves.iter().map(|(_, d)| *d).sum::<f64>().abs() >= card {
+            self.card = Some(now);
+        } else if self.card.is_some_and(|t| age(t) >= REST) {
+            self.card = None;
+        }
         self.passing = self.on && step > 0.5 && speed >= PASSING;
     }
 }
@@ -119,7 +137,7 @@ impl Viewer {
             // While the view runs out, keep the sheets until the next pages
             // are ready or motion settles.
             self.quiet.hurried >= self.quiet.moved
-                || self.quiet.moves.is_empty()
+                || !self.quiet.moving(now)
                 || self.next_pages_ready()
                 || late(self.quiet.hurried)
         };
@@ -153,13 +171,13 @@ impl Viewer {
         } else {
             elapsed.div_duration_f32(SHARPEN_FADE)
         };
-        self.quiet.level = if self.quiet.card {
+        self.quiet.level = if self.quiet.card.is_some() {
             (self.quiet.level + step).min(1.0)
         } else {
             (self.quiet.level - step).max(0.0)
         };
 
-        if self.quiet.card || self.quiet.level > 0.0 {
+        if self.quiet.card.is_some() || self.quiet.level > 0.0 {
             for page in &frame.pages {
                 let (left, right) = self.quiet.edges.unwrap_or((page.left(), page.right()));
                 self.quiet.edges = Some((left.min(page.left()), right.max(page.right())));
@@ -300,6 +318,15 @@ mod tests {
         viewer.hear(&event, cx);
     }
 
+    /// They leave the touchpad.
+    fn lift(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
+        let event = ScrollEvent {
+            touch_phase: TouchPhase::Ended,
+            ..Default::default()
+        };
+        viewer.hear(&event, cx);
+    }
+
     /// The next frame, after the view moved by `dy`.
     fn tick(view: &Entity<Viewer>, dy: f32, cx: &mut VisualTestContext) -> Frame {
         cx.executor().advance_clock(TICK);
@@ -318,7 +345,7 @@ mod tests {
         while *speeds.last().unwrap() > 1.0 {
             speeds.push(speeds.last().unwrap() * 0.92);
         }
-        speeds.extend([0.0; 30]);
+        speeds.extend([0.0; 45]);
         speeds
     }
 
@@ -384,7 +411,7 @@ mod tests {
             viewer.jump(1);
             viewer.prepare(area, 2., false, cx);
             wheel(viewer, 2640., cx);
-            assert!(viewer.prepare(area, 2., false, cx).strip.is_some());
+            assert!(viewer.prepare(area, 2., false, cx).strip.is_none() && viewer.quiet.on);
         });
         cx.executor().advance_clock(Duration::from_millis(110));
         view.update(cx, |viewer, cx| {
@@ -514,7 +541,8 @@ mod tests {
         });
         cx.run_until_parked();
         let mut chapters = Vec::new();
-        for dy in [1100.; 12].into_iter().chain([-1100.; 12]).chain([0.; 40]) {
+        // The card stays for its second after the motion, then fades.
+        for dy in [1100.; 12].into_iter().chain([-1100.; 12]).chain([0.; 90]) {
             let frame = tick(&view, dy, cx);
             if let Some(strip) = frame.strip {
                 view.update(cx, |viewer, _| {
@@ -555,7 +583,7 @@ mod tests {
             let frame = tick(&view, dy, cx);
             let level = frame.strip.as_ref().map_or(0.0, |strip| strip.opacity);
             view.update(cx, |viewer, _| {
-                if viewer.quiet.card {
+                if viewer.quiet.card.is_some() {
                     assert!(!frame.held);
                     assert!(!frame.pages.is_empty());
                     assert!(frame.shell_labels.is_empty());
@@ -594,7 +622,8 @@ mod tests {
         view.update(cx, |viewer, cx| {
             book(viewer, 600, &mut 1000, cx);
             wheel(viewer, 20.0, cx);
-            assert!(viewer.wheel.motion(cx.background_executor().now()).moving);
+            next(viewer, cx);
+            assert!(viewer.quiet.moving(cx.background_executor().now()));
             let pinch = gpui::PinchEvent {
                 delta: 0.1,
                 ..Default::default()
@@ -606,7 +635,7 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(250));
         view.update(cx, |viewer, cx| {
             assert!(
-                !viewer.wheel.motion(cx.background_executor().now()).moving,
+                !viewer.quiet.moving(cx.background_executor().now()),
                 "the gesture has ended"
             );
             next(viewer, cx);
@@ -640,11 +669,13 @@ mod tests {
     fn the_card_comes_and_goes_with_the_motion_whatever_is_drawn(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-motion", cx);
         let mut generation = 1000;
-        // Two swipes with a slow part between them, then rest.
+        // Two swipes with a slow part between them, in which the fingers lift once, then rest.
         let mut motion = vec![300.0, 500.0, 400.0, 200.0];
-        motion.extend([5.0; 20]);
+        motion.extend([5.0; 10]);
+        motion.push(0.0);
+        motion.extend([5.0; 10]);
         motion.extend([-300.0, -500.0, -400.0]);
-        motion.extend([0.0; 30]);
+        motion.extend([0.0; 90]);
         let [ready, late] = [true, false].map(|ready| {
             view.update(cx, |viewer, cx| {
                 viewer.clear_quiet();
@@ -669,6 +700,9 @@ mod tests {
             });
             let frames: Vec<_> = (motion.iter())
                 .map(|dy| {
+                    if *dy == 0.0 {
+                        view.update(cx, lift);
+                    }
                     let frame = tick(&view, *dy, cx);
                     assert_eq!(frame.waiting, !ready);
                     (frame.strip).map(|strip| (strip.opacity, strip.number, strip.title))
@@ -736,7 +770,6 @@ mod tests {
         let mut waited = TICK;
         loop {
             let frame = tick(&view, 0.0, cx);
-            assert!(frame.strip.is_none(), "the card ends with the motion");
             if !frame.shell_labels.is_empty() {
                 break;
             }
@@ -2858,6 +2891,314 @@ mod tests {
                     .all(|mask| f32::from(mask.bottom()) <= painted_bottom_y + 1.0),
             "committed ink must remain clipped to the painted strip seam ({painted_bottom_y}), got {committed_masks:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn no_tidying_while_moving_and_once_after_stillness(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("step1-tidy", cx);
+        let mut generation = 1000;
+        let p25 = view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            book(viewer, 30, &mut generation, cx);
+            viewer.zoom = super::super::Zoom::Manual(0.5);
+            // Warm far page 25 at 0.5x for KeepNear.
+            viewer.jump(25);
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            let p25 = viewer.planned[0].clone();
+            viewer.jump(1);
+            viewer.clear_page_turn_hold();
+            viewer.clear_quiet();
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            p25
+        });
+        let paint = |cx: &mut VisualTestContext, gen_id: &mut u64| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let mut frame = next(viewer, cx);
+                    for _ in 0..8 {
+                        if !frame.waiting {
+                            break;
+                        }
+                        deliver_tiles(viewer, gen_id);
+                        frame = next(viewer, cx);
+                    }
+                    let keys = frame.images.into_iter().filter_map(|(_, _, k)| k).collect();
+                    let _ = viewer.painted(keys, false, window, cx);
+                });
+            });
+        };
+        paint(cx, &mut generation);
+        // Keep scrolling every 400 ms for 2 s: ready fires, but tidying never runs while moving.
+        for _ in 0..5 {
+            cx.executor().advance_clock(Duration::from_millis(400));
+            cx.run_until_parked();
+            view.update(cx, |viewer, cx| wheel(viewer, 40.0, cx));
+            paint(cx, &mut generation);
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(viewer.rested);
+                assert!(doc.tiles.image(&p25).is_some());
+                assert!(viewer.tidy_task.is_some());
+                assert!(viewer.release_task.is_none());
+            });
+        }
+        // Still less than 1 s after the last move: no tidying yet.
+        cx.executor().advance_clock(Duration::from_millis(900));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.tiles.image(&p25).is_some());
+            assert!(viewer.tidy_task.is_some());
+            assert!(viewer.release_task.is_none());
+        });
+        // Past 1 s stillness: tidying runs once (2 s KeepNear armed).
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.tiles.image(&p25).is_some());
+            assert!(viewer.tidy_task.is_none());
+            assert!(viewer.release_task.is_some());
+        });
+        // KeepNear runs 2 s after tidying (= 3 s after last move), not at 2.9 s.
+        cx.executor().advance_clock(Duration::from_millis(1850));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| {
+            view.read(cx)
+                .document
+                .as_ref()
+                .unwrap()
+                .tiles
+                .image(&p25)
+                .is_some()
+        }));
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| {
+            view.read(cx)
+                .document
+                .as_ref()
+                .unwrap()
+                .tiles
+                .image(&p25)
+                .is_none()
+        }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn card_stays_down_when_reading_at_404_percent_and_rises_once_per_fling(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("step1-card-404", cx);
+        let mut generation = 1000;
+        view.update(cx, |viewer, cx| {
+            book(viewer, 30, &mut generation, cx);
+            viewer.zoom = super::super::Zoom::Manual(4.04);
+            viewer.jump(1);
+            next(viewer, cx);
+        });
+        // Brisk reading at 404 % (row ~3200 px): ~1440 px in 192 ms would exceed old 6 views/s, never raises card.
+        for _ in 0..12 {
+            assert!(tick(&view, 120.0, cx).strip.is_none());
+        }
+        // Gentle scroll at 50 % (row ~396 px < view): crosses a page border without crossing a full view.
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = super::super::Zoom::Manual(0.5);
+            viewer.jump(1);
+            next(viewer, cx);
+        });
+        for _ in 0..20 {
+            assert!(tick(&view, 30.0, cx).strip.is_none());
+        }
+        // Fling at 404 % with a finger lift and 400 ms pause between two swipes: rises once, fades once.
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = super::super::Zoom::Manual(4.04);
+            viewer.jump(1);
+            next(viewer, cx);
+            touch(viewer, cx);
+        });
+        let mut levels = Vec::new();
+        for _ in 0..6 {
+            levels.push(tick(&view, 700.0, cx).strip.map_or(0.0, |s| s.opacity));
+        }
+        view.update(cx, lift);
+        for _ in 0..25 {
+            levels.push(tick(&view, 0.0, cx).strip.map_or(0.0, |s| s.opacity));
+        }
+        view.update(cx, touch);
+        for _ in 0..6 {
+            levels.push(tick(&view, 700.0, cx).strip.map_or(0.0, |s| s.opacity));
+        }
+        for _ in 0..90 {
+            levels.push(tick(&view, 0.0, cx).strip.map_or(0.0, |s| s.opacity));
+        }
+        let changes = |f: fn(f32, f32) -> bool| levels.windows(2).filter(|w| f(w[0], w[1])).count();
+        assert_eq!(changes(|a, b| a == 0.0 && b > 0.0), 1, "{levels:?}");
+        assert_eq!(changes(|a, b| a == 1.0 && b < 1.0), 1, "{levels:?}");
+        assert_eq!(levels.last(), Some(&0.0));
+        // A single turn, a jump, and a zoom never raise the card.
+        view.update(cx, |viewer, _| viewer.turn(true));
+        assert!(tick(&view, 0.0, cx).strip.is_none());
+        view.update(cx, |viewer, _| viewer.jump(20));
+        assert!(tick(&view, 0.0, cx).strip.is_none());
+        view.update(cx, |viewer, _| {
+            viewer.zoom_to(super::super::Zoom::Manual(1.5), viewer.centre())
+        });
+        assert!(tick(&view, 0.0, cx).strip.is_none());
+        // Space and a scrollbar track click in continuous view with the next page missing
+        // are steps, not motion: no card and !quiet.on.
+        view.update(cx, |viewer, cx| {
+            viewer.jump(2);
+            next(viewer, cx);
+            viewer.scroll_screen(true);
+        });
+        let space = tick(&view, 0.0, cx);
+        assert!(space.strip.is_none() && !cx.read(|cx| view.read(cx).quiet.on));
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = super::super::Zoom::Manual(0.5);
+            viewer.jump(2);
+            next(viewer, cx);
+            let before = viewer.scroll.top;
+            let area = viewer.page_hitbox.as_ref().unwrap().bounds;
+            let below = point(area.right() - px(4.0), area.bottom() - px(20.0));
+            assert!(viewer.scrollbar_down(below));
+            assert!(viewer.scroll.top > before);
+        });
+        let track = tick(&view, 0.0, cx);
+        assert!(track.strip.is_none() && !cx.read(|cx| view.read(cx).quiet.on));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn short_fast_swipe_at_404_percent_clears_quiet_through_real_window(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("step1-window-quiet", cx);
+        let mut generation = 1000;
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            book(viewer, 30, &mut generation, cx);
+            viewer.zoom = super::super::Zoom::Manual(4.04);
+            viewer.jump(1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            for _ in 0..8 {
+                deliver_tiles(viewer, &mut generation);
+                if viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&viewer.planned)
+                {
+                    break;
+                }
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for _ in 0..10 {
+            if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                break;
+            }
+            cx.run_until_parked();
+        }
+        // Short fast swipe at 404 % (900 px < row ~3200 px): quiet.on latches with no card.
+        cx.executor().advance_clock(TICK);
+        view.update(cx, |viewer, cx| {
+            wheel(viewer, 900.0, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.read(|cx| {
+            let v = view.read(cx);
+            v.quiet.on && v.quiet.card.is_none()
+        }));
+        // Leave the scrolled view's tiles missing: once glide settles, only quiet.on's
+        // requested animation frames keep ticking until LATE (400 ms) clears quiet.on.
+        for _ in 0..40 {
+            cx.executor().advance_clock(TICK);
+            let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            if asked == 0 {
+                break;
+            }
+        }
+        assert!(!cx.read(|cx| view.read(cx).quiet.on));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn opening_completes_while_scrolling_immediately(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("step1-open-scroll", cx);
+        let mut generation = 1000;
+        view.update(cx, |viewer, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.pages = vec![page; 30];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            viewer.status = super::super::Status::Presenting;
+            viewer.rested = false;
+            next(viewer, cx);
+        });
+        // Scroll fast immediately during Presenting so quiet.on latches true.
+        for dy in [600.0, 1200.0, 1200.0] {
+            tick(&view, dy, cx);
+        }
+        assert!(cx.read(|cx| {
+            let v = view.read(cx);
+            v.quiet.on && matches!(v.status, super::super::Status::Presenting)
+        }));
+        // Once the scrolled view's tiles arrive and paint, opening commits and rested turns true without waiting.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                for _ in 0..8 {
+                    deliver_tiles(viewer, &mut generation);
+                    if viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .tiles
+                        .all_ready(&viewer.planned)
+                    {
+                        break;
+                    }
+                }
+                let frame = next(viewer, cx);
+                let keys = frame.images.into_iter().filter_map(|(_, _, k)| k).collect();
+                let _ = viewer.painted(keys, false, window, cx);
+                assert!(matches!(viewer.status, super::super::Status::Open));
+                let frame = next(viewer, cx);
+                let keys = frame.images.into_iter().filter_map(|(_, _, k)| k).collect();
+                let _ = viewer.painted(keys, false, window, cx);
+                assert!(viewer.rested);
+                assert!(viewer.quiet.moving(cx.background_executor().now()));
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

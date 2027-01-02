@@ -39,14 +39,12 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, Role, ScrollHandle,
     SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative, rgba, svg,
 };
-use icu_normalizer::DecomposingNormalizerBorrowed;
 use settings_legal::{LICENSE, NOTICES, PRIVACY};
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
 };
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 const UI_SCALE_KEYS: [&str; 5] = [
     "settings.uiScaleAuto",
@@ -368,7 +366,7 @@ impl SettingsPage {
             ui::Select::new(performance_mode_options(cx), Some(performance_mode_val), cx);
         settings_assistant::prepare_on_open(cx);
         let scroll = ScrollHandle::new();
-        let assistant = settings_providers::AssistantSettingsState::new(scroll.clone(), window, cx);
+        let assistant = settings_providers::AssistantSettingsState::new(window, cx);
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&assistant, |_, _, cx| {
@@ -536,19 +534,10 @@ impl SettingsPage {
     }
 }
 
-/// Lowercase without accents, as Stable's `matchUiLabels` folds both sides.
-fn fold_label(text: &str) -> String {
-    DecomposingNormalizerBorrowed::new_nfd()
-        .normalize(&text.to_lowercase())
-        .chars()
-        .filter(|c| c.general_category_group() != GeneralCategoryGroup::Mark)
-        .collect()
-}
-
 /// Every query word appears somewhere in the section or shortcut labels.
 pub(super) fn matches_query(query: &str, haystacks: &[&str]) -> bool {
-    let text = fold_label(&haystacks.join(" "));
-    fold_label(query)
+    let text = evb_ui::fold(&haystacks.join(" "));
+    evb_ui::fold(query)
         .split_whitespace()
         .all(|word| text.contains(word))
 }
@@ -976,10 +965,9 @@ impl Viewer {
             let tip = label.clone();
             div()
                 .id(id)
-                .role(Role::Button)
                 .aria_label(label.clone())
                 .aria_toggled(gpui::Toggled::from(is_active))
-                .keyboard_control(theme)
+                .keyboard_control(Role::Button, theme)
                 .flex()
                 .items_center()
                 .gap(px(tokens::SPACE_8XL * scale))
@@ -1393,9 +1381,8 @@ impl Viewer {
             div()
                 .id(id)
                 .debug_selector(move || id.to_owned())
-                .role(Role::Link)
                 .aria_label(label.clone())
-                .keyboard_control(theme)
+                .keyboard_control(Role::Link, theme)
                 .rounded(px(tokens::RADIUS_XS))
                 .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                 .text_color(theme.primary)
@@ -2580,6 +2567,8 @@ mod tests {
         assert!(matches_query("theme", &["Thème"]));
         assert!(matches_query("francais", &["Langue", "Français"]));
         assert!(matches_query("Thème", &["theme"]));
+        assert!(matches_query("café", &["Cafe\u{0301}"]));
+        assert!(matches_query("й", &["И\u{0306}"]));
         assert!(matches_query(
             "size comfortable",
             &["Interface Size", "Comfortable"]

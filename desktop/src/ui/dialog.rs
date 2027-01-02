@@ -372,17 +372,8 @@ fn step(buttons: &[DialogButton], selected: Option<usize>, back: bool) -> Option
     let enabled: Vec<usize> = (0..buttons.len())
         .filter(|i| !buttons[*i].press.refused())
         .collect();
-    if enabled.is_empty() {
-        return None;
-    }
     let at = selected.and_then(|s| enabled.iter().position(|i| *i == s));
-    let next = match (at, back) {
-        (None, false) => 0,
-        (None, true) => enabled.len() - 1,
-        (Some(at), false) => (at + 1) % enabled.len(),
-        (Some(at), true) => (at + enabled.len() - 1) % enabled.len(),
-    };
-    Some(enabled[next])
+    evb_ui::step(at, enabled.len(), if back { -1 } else { 1 }).map(|next| enabled[next])
 }
 
 fn shadows(list: &[tokens::Shadow]) -> Vec<BoxShadow> {
@@ -665,7 +656,7 @@ impl Dialog {
                 div()
                     .id("dialog-close")
                     .debug_selector(|| "dialog-close".into())
-                    .role(Role::Button)
+                    .keyboard_control_when(Role::Button, native_focus, theme)
                     .aria_label(label.clone())
                     .when(close_active, |button| button.aria_active_descendant())
                     .app_tooltip(label, "")
@@ -680,9 +671,7 @@ impl Dialog {
                     }))
                     .rounded(pad(tokens::CONTROL_RADIUS))
                     .when(ring, |button| button.shadow(focus_ring(theme, scale, None)))
-                    .when(native_focus, |button| {
-                        button.keyboard_control(theme).keeps_press_keys()
-                    })
+                    .when(native_focus, |button| button.keeps_press_keys())
                     .when(back, crate::ui::navigation_cursor)
                     .control_states(theme.raised, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

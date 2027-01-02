@@ -5,8 +5,8 @@
 use super::{
     can_edit_settings, matches_query,
     settings_providers::{
-        AddForm, AssistantSettingsState, Detail, Kind, Modal, Setting, Split, args_configured,
-        instances, may_edit,
+        AddForm, AssistantSettingsState, Detail, Kind, Modal, Setting, args_configured, instances,
+        may_edit,
     },
 };
 use crate::shell::status::{Message as _, Voice};
@@ -32,11 +32,12 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, Heading as _, IconButton, Switch, SwitchSize, mono_font, tokens},
+    ui::{self, Heading as _, IconButton, Switch, SwitchSize, TooltipExt as _, mono_font, tokens},
+    viewport::styles::color_name_words,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, svg,
+    Role, SharedString, Toggled, Window, div, prelude::*, px, relative, svg,
 };
 use std::{rc::Rc, time::Instant};
 
@@ -786,7 +787,7 @@ fn render_assistant_band(
         div()
             .id("settings-providers-add-row")
             .debug_selector(|| "settings-providers-add-row".into())
-            .role(Role::Button)
+            .keyboard_control_when(Role::Button, layout.editable, theme)
             .aria_label(add_label.clone())
             .flex()
             .items_center()
@@ -808,8 +809,7 @@ fn render_assistant_band(
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })
             .when(layout.editable, |d| {
-                d.keyboard_control(theme)
-                    .control_states(theme.raised.lifting(theme.text), false)
+                d.control_states(theme.raised.lifting(theme.text), false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, window, cx| open_add(window, cx))
             }),
@@ -825,14 +825,6 @@ fn render_assistant_band(
     };
     let detail_inner = render_provider_detail(state, selected_instance, detail_width, layout, cx);
 
-    let read = state.read(cx);
-    let (cell, page) = (read.split.clone(), read.page_scroll.clone());
-    let sticky = if split {
-        cell.get().sticky(&page)
-    } else {
-        px(0.)
-    };
-    let rail_cell = cell.clone();
     let rail = div()
         .debug_selector(|| "settings-assistant-rail".into())
         .min_w_0()
@@ -843,25 +835,7 @@ fn render_assistant_band(
         .when(!split, |d| {
             d.w_full().border_b_1().border_color(theme.border)
         })
-        .child(
-            div()
-                .relative()
-                .top(sticky)
-                .child(
-                    canvas(
-                        move |bounds, _, _| {
-                            rail_cell.set(Split {
-                                rail: bounds.size.height,
-                                ..rail_cell.get()
-                            });
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-                .child(rail_content),
-        );
+        .child(rail_content);
     let detail = div()
         .debug_selector(|| "settings-assistant-detail".into())
         .flex_1()
@@ -871,7 +845,6 @@ fn render_assistant_band(
         .child(detail_inner);
     let split_host = div()
         .id("settings-assistant-split")
-        .relative()
         .flex()
         .when(split, |d| d.flex_row().items_stretch())
         .when(!split, |d| d.flex_col())
@@ -879,20 +852,6 @@ fn render_assistant_band(
         .min_w_0()
         .border_y_1()
         .border_color(theme.border)
-        .child(
-            canvas(
-                move |bounds, _, _| {
-                    cell.set(Split {
-                        top: bounds.top() - page.bounds().top() - page.offset().y,
-                        height: bounds.size.height,
-                        ..cell.get()
-                    });
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
         .child(rail)
         .child(detail);
 
@@ -969,10 +928,9 @@ fn render_rail_row(
             div()
                 .id(("settings-provider-row", index))
                 .debug_selector(move || row_debug)
-                .role(Role::Button)
                 .aria_label(named("assistant.selectProvider"))
                 .aria_toggled(Toggled::from(selected))
-                .keyboard_control(theme)
+                .keyboard_control(Role::Button, theme)
                 .flex()
                 .items_center()
                 .gap(px(tokens::SPACE_6XL * scale))
@@ -1126,21 +1084,25 @@ fn swatches(
     prefix: &'static str,
     selected: Option<&str>,
     layout: AssistantSectionLayout,
+    strings: &Strings,
     on_select: impl Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
 ) -> Vec<AnyElement> {
     let theme = layout.theme;
+    let names = color_name_words(strings);
     ACCENTS
         .iter()
         .enumerate()
         .map(|(index, color)| {
             let fill = provider_icon::accent_colors(color).map_or(theme.muted, |c| c.0);
+            let name = names.name(fill);
             let on_select = on_select.clone();
             let active = selected == Some(*color);
             let size = px((tokens::SPACE_15XL - 4.0) * layout.scale);
             swatch::swatch((prefix, index), Some(fill), active, size, theme)
                 .debug_selector(move || format!("{prefix}-{index}"))
                 .role(Role::Button)
-                .aria_label(*color)
+                .aria_label(name.clone())
+                .app_tooltip(name, "")
                 .aria_toggled(Toggled::from(active))
                 .focusable()
                 .tab_stop(true)
@@ -1480,6 +1442,7 @@ fn render_status_section(
         "settings-accent-swatch",
         color,
         layout,
+        strings,
         move |color, window, cx| {
             pick_state.update(cx, |s, cx| s.set_accent(Some(color.into()), window, cx));
         },
@@ -1968,6 +1931,7 @@ fn render_models_section(
         .small()
         .press(Press::task(layout.editable, set))
     });
+    let filter = read.model_filter.clone();
     let toolbar = div()
         .flex()
         .flex_wrap()
@@ -1975,11 +1939,19 @@ fn render_models_section(
         .gap(px(tokens::SPACE_3XL * scale))
         .when(models.len() > 8 || !query.is_empty(), |d| {
             d.child(
-                field_keys(div(), |_, _| {}, |_, _| {}).child(
-                    ui::text_field(
-                        read.model_filter.read(cx).field(),
+                field_keys(
+                    div(),
+                    |_, _| {},
+                    move |window, cx| {
+                        filter.update(cx, |filter, cx| filter.clear(window, cx));
+                    },
+                )
+                .child(
+                    ui::search_field(
+                        &read.model_filter,
                         "settings-assistant-models-filter",
                         strings.text("assistant.filterModels").to_owned(),
+                        strings.text("search.clearSearchLabel").to_owned(),
                         cx,
                     )
                     .compact()
@@ -2472,6 +2444,7 @@ fn render_add_form(
         "settings-add-accent",
         form.accent.as_deref(),
         layout,
+        strings,
         move |color, _, cx| {
             pick.update(cx, |s, cx| {
                 if let Some(form) = s.add_form() {
@@ -3236,6 +3209,7 @@ mod tests {
 
     struct AssistantSettingsHost {
         state: Entity<AssistantSettingsState>,
+        page: ScrollHandle,
     }
 
     impl Render for AssistantSettingsHost {
@@ -3260,7 +3234,7 @@ mod tests {
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
-                .track_scroll(&self.state.read(cx).page_scroll)
+                .track_scroll(&self.page)
                 .children(sections);
             div()
                 .relative()
@@ -3286,7 +3260,7 @@ mod tests {
         // Someone who already uses it sees it at once.
         cx.update(|window, cx| {
             Settings::set_preference(PreferenceEdit::AgentMcp(true), cx);
-            let state = AssistantSettingsState::new(ScrollHandle::new(), window, cx);
+            let state = AssistantSettingsState::new(window, cx);
             assert!(state.read(cx).mcp_open);
         });
         drop(rig);
@@ -3301,9 +3275,7 @@ mod tests {
             window.activate_window();
             window.draw(cx).clear(cx);
         });
-        let page = rig
-            .state(&cx)
-            .read_with(&cx, |state, _| state.page_scroll.clone());
+        let page = rig.host.read_with(&cx, |host, _| host.page.clone());
         page.scroll_to_bottom();
         draw(&mut cx);
         let trigger = cx.debug_bounds("settings-mcp-guide").unwrap();
@@ -3458,7 +3430,8 @@ mod tests {
         });
         let handle = cx.open_window(size(px(900.), px(900.)), |window, cx| {
             AssistantSettingsHost {
-                state: AssistantSettingsState::new(ScrollHandle::new(), window, cx),
+                state: AssistantSettingsState::new(window, cx),
+                page: ScrollHandle::new(),
             }
         });
         let host = handle.entity(cx).unwrap();
@@ -3487,7 +3460,7 @@ mod tests {
     }
 
     fn scroll_to_end(rig: &Rig, cx: &mut VisualTestContext) {
-        let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+        let page = rig.host.read_with(cx, |host, _| host.page.clone());
         page.scroll_to_bottom();
         draw(cx);
         draw(cx);
@@ -3697,6 +3670,11 @@ mod tests {
         click("settings-provider-row-codex", cx);
 
         click("icon-button:settings-provider-accent", cx);
+        assert!(
+            names("Button", cx)
+                .iter()
+                .all(|name| !name.starts_with('#'))
+        );
         click("settings-accent-swatch-5", cx);
         assert_eq!(rig.record("codex")["accentColor"], "#7c3aed");
         click("icon-button:settings-provider-accent", cx);
@@ -3824,28 +3802,62 @@ mod tests {
         let state = rig.state(cx);
         state.update(cx, |s, cx| s.remove_model("gpt-6-custom", cx));
         assert!(rig.record("codex")["customModels"].is_null());
+
+        // A long list has a filter: Escape and the clear button empty it.
+        cx.update(|_, cx| {
+            let models = (0..9).map(|n| Model {
+                id: format!("model-{n}"),
+                label: format!("Model {n}"),
+                ..Model::default()
+            });
+            let ready = Catalog::Ready(models.collect());
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.catalogs.insert("codex".into(), ready);
+        });
+        let filter = state.read_with(cx, |s, _| s.model_filter.clone());
+        for clear in [None, Some("settings-assistant-models-filter-clear")] {
+            scroll_to_end(&rig, cx);
+            click("settings-assistant-models-filter", cx);
+            cx.simulate_input("Model 3");
+            let typed = filter.read_with(cx, |f, cx| f.text(cx).to_owned());
+            assert_eq!(typed, "Model 3");
+            scroll_to_end(&rig, cx);
+            match clear {
+                Some(button) => click(button, cx),
+                None => cx.simulate_keystrokes("escape"),
+            }
+            assert_eq!(filter.read_with(cx, |f, cx| f.text(cx).to_owned()), "");
+        }
     }
 
     #[gpui::test]
-    fn the_list_stays_in_view_beside_a_long_form(cx: &mut TestAppContext) {
+    fn the_list_scrolls_with_its_page(cx: &mut TestAppContext) {
         let (rig, mut cx) = setup_host(cx);
         let cx = &mut cx;
         // A low window with the section below unfolded leaves room to scroll.
         cx.simulate_resize(size(px(900.), px(600.)));
         rig.open_mcp(cx);
         draw(cx);
-        let before = cx.debug_bounds("settings-provider-row-codex").unwrap();
-        let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
-        page.set_offset(gpui::point(px(0.), px(-500.)));
-        draw(cx);
-        let after = cx.debug_bounds("settings-provider-row-codex").unwrap();
-        let detail = cx.debug_bounds("settings-assistant-detail").unwrap();
-        assert!(before.top() > px(100.) && detail.top() < px(-100.));
-        assert!(after.top() >= px(0.) && after.top() < px(4.), "{after:?}");
-        // Another provider is shown from its first field.
+        let tops = |cx: &mut VisualTestContext| {
+            ["settings-provider-row-claude", "settings-assistant-detail"]
+                .map(|part| cx.debug_bounds(part).unwrap().top())
+        };
+        let [row, form] = tops(cx);
+        let middle = cx.debug_bounds("settings-provider-row-claude").unwrap();
+        for step in 1..=3_u8 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: middle.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-50.))),
+                ..Default::default()
+            });
+            draw(cx);
+            let moved = px(50.) * f32::from(step);
+            assert_eq!(tops(cx), [row - moved, form - moved]);
+        }
+        // Another provider is shown where the reader is.
+        let before = tops(cx);
         click("settings-provider-row-claude", cx);
-        let detail = cx.debug_bounds("settings-assistant-detail").unwrap();
-        assert!(detail.top().abs() < px(4.), "{detail:?}");
+        assert_eq!(tops(cx), before);
     }
 
     #[gpui::test]
@@ -3895,8 +3907,7 @@ mod tests {
         let (rig, mut cx) = setup_host(cx);
         let cx = &mut cx;
         let first = rig.state(cx);
-        let second =
-            cx.update(|window, cx| AssistantSettingsState::new(ScrollHandle::new(), window, cx));
+        let second = cx.update(AssistantSettingsState::new);
         // Edits the variable of that name, or the new row.
         let write = |page: &Entity<AssistantSettingsState>,
                      name: &str,
@@ -4073,7 +4084,7 @@ mod tests {
         };
         let clear = |cx: &mut VisualTestContext| {
             draw(cx);
-            let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+            let page = rig.host.read_with(cx, |host, _| host.page.clone());
             let top = cx
                 .debug_bounds("icon-button:settings-args-clear")
                 .unwrap()
@@ -4156,7 +4167,7 @@ mod tests {
         let cx = &mut cx;
         let before = rig.saved();
         let field = cx.debug_bounds("settings-launch-args").unwrap();
-        let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+        let page = rig.host.read_with(cx, |host, _| host.page.clone());
         page.set_offset(gpui::point(px(0.), px(400.) - field.top()));
         draw(cx);
         let value = cx.debug_bounds("settings-launch-args-value").unwrap();

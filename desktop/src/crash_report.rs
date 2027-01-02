@@ -127,6 +127,7 @@ struct Source {
 const PANIC: &str = "NATIVE_PANIC";
 const ENGINE_PANIC: &str = "NATIVE_ENGINE_PANIC";
 const ENGINE_CRASH: &str = "NATIVE_ENGINE_CRASH";
+const STARTUP_WINDOW_OPEN: &str = "NATIVE_STARTUP_WINDOW_OPEN";
 
 /// Every job an engine is given. One that is missing here is reported without its name.
 const JOBS: [&str; 12] = [
@@ -276,15 +277,23 @@ impl Report {
     /// The one check before a report is used, for a file on disk can hold anything:
     /// every text in it is one that this program can write.
     fn valid(&self) -> bool {
+        let startup = self.code == STARTUP_WINDOW_OPEN;
         (self.version == crate::version::APP_VERSION
             || evb_updater::ReleaseTag::parse_version(&self.version).is_some())
-            && [PANIC, ENGINE_PANIC, ENGINE_CRASH].contains(&self.code.as_str())
+            && [PANIC, ENGINE_PANIC, ENGINE_CRASH, STARTUP_WINDOW_OPEN]
+                .contains(&self.code.as_str())
             && self
                 .source
                 .as_ref()
-                .is_none_or(|source| known_source(&source.file))
-            && self.work.as_deref().is_none_or(known_work)
-            && self.exit.as_deref().is_none_or(known_exit)
+                .is_none_or(|source| !startup && known_source(&source.file))
+            && self
+                .work
+                .as_deref()
+                .is_none_or(|work| !startup && known_work(work))
+            && self
+                .exit
+                .as_deref()
+                .is_none_or(|exit| !startup && known_exit(exit))
     }
 
     fn event(&self) -> Value {
@@ -292,6 +301,7 @@ impl Report {
             "type": match self.code.as_str() {
                 PANIC => "Panic",
                 ENGINE_PANIC => "EnginePanic",
+                STARTUP_WINDOW_OPEN => "StartupFailure",
                 _ => "EngineCrash",
             },
             "value": "Application error",
@@ -317,6 +327,9 @@ impl Report {
                 tags[tag] = value.as_str().into();
                 fingerprint.push(value);
             }
+        }
+        if self.code == STARTUP_WINDOW_OPEN {
+            tags["startup_cause"] = "window_open".into();
         }
         json!({
             "event_id": self.id,
@@ -465,6 +478,11 @@ fn record(report: &Report) {
         }
         let _ = outbox.wake.unbounded_send(());
     }
+}
+
+/// Records a post-store-lock failure to open the initial window.
+pub fn record_window_open_failure() {
+    record(&Report::new(STARTUP_WINDOW_OPEN));
 }
 
 /// From the panic hook: no GPUI state, and nothing of the panic but its place.

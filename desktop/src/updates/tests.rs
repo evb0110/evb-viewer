@@ -335,7 +335,7 @@ impl Installer for Probe {
     }
     fn start(&self, _: &Path, _: &ReleaseTag) -> Release {
         let releases = self.releases.clone();
-        Box::new(move || {
+        Box::new(move |_| {
             releases.fetch_add(1, Ordering::SeqCst);
             Ok(())
         })
@@ -398,7 +398,7 @@ impl Installer for Probe {
             }
         }
         let cleanup = Cleanup(self.cleanup.lock().unwrap().take());
-        Ok(Box::new(move || {
+        Ok(Box::new(move |_| {
             let _cleanup = cleanup;
             let marker = store.legacy_marker().unwrap();
             assert_eq!(marker.pending_version, stage.tag().version());
@@ -451,7 +451,7 @@ impl Installer for Image {
     ) -> Result<Release, Blocked> {
         assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
         let opened = self.opened.clone();
-        Ok(Box::new(move || {
+        Ok(Box::new(move |_| {
             opened.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }))
@@ -691,6 +691,23 @@ fn retry_keeps_the_offer_but_rechecks_it_before_install() {
     probe.uncharged();
 }
 
+/// The timer asks also beside an offer that waits for the reader.
+#[test]
+fn a_standing_offer_stays_until_a_quiet_check_has_an_answer() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = offered(&probe, &server);
+    let stands = |app: &Updates, version| matches!(app.state(), State::Available(offer, _) if offer.tag == release(version));
+    server.set(LATEST, Response::status(502));
+    let job = app.check_quietly().unwrap();
+    assert!(stands(&app, VERSION));
+    assert_eq!(app.finish(job.run()), Event::Stale);
+    assert!(stands(&app, VERSION));
+    publish(&server, NEWER);
+    let job = app.check_quietly().unwrap();
+    assert_eq!(app.finish(job.run()), Event::Available);
+    assert!(stands(&app, NEWER));
+}
+
 #[test]
 fn a_release_replaced_before_download_needs_another_click() {
     let (probe, server) = (Probe::new(), feed());
@@ -798,18 +815,18 @@ fn regular_check_keeps_verified_bytes_until_the_feed_changes_and_respects_skip()
         if offline {
             server.set(LATEST, Response::status(502));
         }
-        let job = app.check().unwrap();
+        let job = app.check_quietly().unwrap();
         assert_eq!(app.finish(job.run()), Event::Stale);
         assert_eq!(app.state(), &State::Ready(release(VERSION)));
     }
     publish(&server, NEWER);
-    let job = app.check().unwrap();
+    let job = app.check_quietly().unwrap();
     assert_eq!(app.finish(job.run()), Event::Available);
     let job = app.download(|_| {}).unwrap();
     assert!(app.download(|_| {}).is_none());
     assert_eq!(app.finish(job.run()), Event::Ready);
     assert_eq!(app.state(), &State::Ready(release(NEWER)));
-    let job = app.check().unwrap();
+    let job = app.check_quietly().unwrap();
     let result = job.run();
     app.dismiss_offer();
     assert_eq!(app.finish(result), Event::Stale);
@@ -1319,7 +1336,7 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
     let job = preserved(&mut app, fresh);
     let (decision, worker) = waiting(job);
     probe.uncharged();
-    app.authorize(decision);
+    app.authorize(decision, false);
     let completion = worker.join().unwrap();
     assert_eq!(app.finish(completion), Event::Exit);
     assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
@@ -1335,13 +1352,10 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
             .unwrap()
             .installation_applied
     );
-    assert!(candidate.record_launch().unwrap().unwrap().legacy_cleared);
-    candidate.record_session_inspected(2).unwrap().unwrap();
-    candidate.record_clean_shutdown().unwrap().unwrap();
-    drop(candidate);
-    let later = probe.start(&server, "0.1.631-nightly.20261220.2");
+    let launch = candidate.record_launch().unwrap().unwrap();
+    assert!(launch.legacy_cleared);
     assert_eq!(
-        later.record_launch().unwrap().unwrap().candidate,
+        launch.candidate,
         CandidateStatus::Tracked(CandidateHealth::Healthy)
     );
 }
@@ -1371,7 +1385,7 @@ fn cancelled_workers_and_late_ready_never_charge_or_release() {
     let (decision, worker) = waiting(preserved(&mut app, ticket));
     assert!(app.cancel_install());
     assert!(app.stopping() && app.check().is_none());
-    app.authorize(decision);
+    app.authorize(decision, false);
     let prepared = worker.join().unwrap();
     let new_check = app.check().unwrap();
     assert_eq!(app.finish(prepared), Event::Stale);
@@ -1417,7 +1431,7 @@ fn marker_failure_and_spawn_refusal_keep_the_app_usable() {
         if !spawn {
             fs::create_dir(probe.store().legacy_marker_path()).unwrap();
         }
-        app.authorize(decision);
+        app.authorize(decision, false);
         let event = app.finish(worker.join().unwrap());
         assert!(
             matches!(event, Event::InstallFailed(_)),
@@ -1655,7 +1669,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     assert_eq!(manifest.channel, HandoffChannel::Nightly);
     assert_eq!(manifest.cohort.as_deref(), Some(COHORT));
     assert!(app.cancel_install());
-    app.authorize(decision);
+    app.authorize(decision, false);
     assert_eq!(app.finish(worker.join().unwrap()), Event::Stale);
     assert!(!path.exists() && !probe.dir.join(LAUNCHER_EXECUTABLE).exists());
     assert!(
@@ -1667,7 +1681,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     );
 }
 
-/// The app calls `confirm_start` at its first drawn page or Start page.
+/// The app calls `confirm_start` once it is usable.
 #[test]
 fn an_update_is_confirmed_only_when_asked_even_if_updates_are_unavailable() {
     let probe = Probe::new();
@@ -1691,7 +1705,7 @@ fn an_update_is_confirmed_only_when_asked_even_if_updates_are_unavailable() {
     }
 }
 
-/// What the app does when it quits before a usable page, such as minimised.
+/// What the app does when it quits before it is usable.
 #[test]
 fn normal_quits_without_a_page_are_no_failed_starts() {
     let (probe, server) = (Probe::new(), feed());
@@ -1709,7 +1723,6 @@ fn normal_quits_without_a_page_are_no_failed_starts() {
         app.report_start().unwrap();
         assert_eq!(probe.reported.load(Ordering::SeqCst), start + 1);
         app.record_launch().unwrap().unwrap();
-        app.record_clean_shutdown().unwrap().unwrap();
     }
 }
 
@@ -2655,7 +2668,7 @@ fn a_check_leaves_the_result_to_the_look_that_tells_it() {
     assert_eq!(app.finish(job.run()), Event::Available);
 }
 
-/// Neither a copy that still waits for its first page nor an app or an image that
+/// Neither a copy that still waits for its usable start nor an app or an image that
 /// did not open is a setup at work or an installation that is not complete.
 #[test]
 fn the_own_copy_of_a_user_never_waits_for_a_setup() {
@@ -3039,7 +3052,7 @@ fn a_mac_result_is_told_once_and_not_to_a_version_that_is_there() {
 impl Job {
     /// Synchronous tests that have no intervening owner action grant the request immediately.
     fn run(self) -> Completion {
-        self.run_with(Decision::approve)
+        self.run_with(|decision| decision.approve(false))
     }
 }
 
@@ -3077,7 +3090,7 @@ fn late_cancel_and_marker_failure_keep_cleanup_on_the_worker() {
         } else {
             fs::create_dir(probe.store().legacy_marker_path()).unwrap();
         }
-        app.authorize(decision);
+        app.authorize(decision, false);
         assert_eq!(
             cleanup.recv_timeout(Duration::from_secs(10)).unwrap(),
             worker.thread().id()

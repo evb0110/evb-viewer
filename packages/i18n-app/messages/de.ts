@@ -1594,7 +1594,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF-Seite {page}',
         pageRenderFailed: 'Diese Seite konnte nicht dargestellt werden',
-        pageImageIncomplete: 'Ein Bild auf dieser Seite ist beschädigt. Es wird nur teilweise angezeigt.',
+        pageImageIncomplete: 'Ein Teil dieser Seite konnte nicht angezeigt werden.',
         selectionUnavailable: 'Dieser Text konnte nicht ausgewählt werden.',
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
@@ -2313,6 +2313,7 @@ export default {
         newBookmark: 'Neues Lesezeichen',
     },
     status: {
+        earlierVersion: 'Frühere Version',
         saved: 'Gespeichert',
         noFileOpen: 'Keine Datei geöffnet',
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
@@ -2584,6 +2585,8 @@ export default {
         agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
         agentMcpEntryKept:
             'Externes MCP ist ausgeschaltet, aber der Eintrag „{name}“ in den Codex-Einstellungen ist nicht mehr so, wie EVB Viewer ihn angelegt hat, und steht deshalb noch dort.',
+        agentMcpEntryPreserved:
+            'EVB Viewer hat den Codex-Eintrag „{name}“ unverändert gelassen, weil er kein unveränderter EVB-Viewer-Eintrag ist oder nicht geprüft werden konnte. Aktualisieren Sie ihn bei Bedarf manuell anhand der Einrichtungsanleitung.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-Einrichtung',
@@ -2625,12 +2628,14 @@ export default {
         downloadingDescription: 'Lade {version} herunter: {percent} %',
         readyNotice: 'Version {version} ist bereit',
         waitsForSave: 'Neustart, sobald Ihre Änderungen gespeichert sind.',
+        waitsForNumbering: 'Neustart, sobald Sie die Eingaben unter „Seiten nummerieren“ anwenden oder löschen.',
         waitsForWork: 'Neustart, sobald die laufende Arbeit beendet ist.',
         waitsForDialog: 'Neustart, sobald der Dialog oder das Menü geschlossen ist.',
         waitsForDraft: 'Neustart, sobald die Nachricht an den Assistant gesendet oder gelöscht ist.',
         waitsForFullscreen: 'Neustart, sobald Sie den Vollbildmodus verlassen.',
         waitsForCombine: 'Neustart, sobald die Liste zum Zusammenführen leer ist.',
-        waitsForPause: 'Neustart nach zehn Minuten Pause.',
+        waitsForOptimize: 'Neustart, sobald die optimierte Kopie gespeichert oder verworfen ist.',
+        waitsForPause: 'Neustart nach einer kurzen Pause.',
         restartNow: 'Jetzt neu starten',
         readyTitle: 'Update bereit zur Installation',
         readyDescription: 'Version {version} wurde heruntergeladen. Jetzt neu starten, um zu installieren.',
@@ -3010,6 +3015,9 @@ export default {
             timeout: 'OCR-Vorgang nach 30 Minuten abgelaufen',
             start: 'OCR konnte nicht gestartet werden',
             noPdfData: 'Keine PDF-Daten oder kein Pfad in der Antwort',
+            checkSource:
+                'Die Originaldatei war für den Vergleich nicht lesbar. Stellen Sie den Zugriff wieder her und versuchen Sie es erneut.',
+            checkCopy: 'Die neue Kopie hat die Prüfung nicht bestanden. Das Original blieb unverändert. Versuchen Sie es erneut.',
             createSearchablePdf: 'Durchsuchbares PDF konnte nicht erstellt werden',
             documentChanged:
                 'Das Dokument wurde während der OCR geändert, daher wurden die Ergebnisse nicht angewendet. Führen Sie OCR erneut aus.',

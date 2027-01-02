@@ -23,7 +23,6 @@ use gpui::{
     MouseDownEvent, Role, ScrollHandle, SharedString, Subscription, Toggled, Window, div, point,
     prelude::*, px, svg,
 };
-use icu_normalizer::DecomposingNormalizerBorrowed;
 
 /// Stable's floating `CompactTaskMenu`: `29rem` wide.
 const SHEET_WIDTH: f32 = 464.0;
@@ -129,27 +128,6 @@ fn nodes(sets: Vec<Vec<Tool>>) -> Vec<Node> {
     out
 }
 
-/// Case- and diacritic-insensitive fold matching Stable's `matchUiLabels`.
-fn fold_label(input: &str) -> String {
-    let nfd = DecomposingNormalizerBorrowed::new_nfd();
-    let mut out = String::with_capacity(input.len());
-    for ch in nfd.normalize_iter(input.chars()) {
-        if !unicode_combining_mark(ch) {
-            for lower in ch.to_lowercase() {
-                out.push(lower);
-            }
-        }
-    }
-    out
-}
-
-fn unicode_combining_mark(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
-    )
-}
-
 fn words(folded: &str) -> Vec<&str> {
     (folded.split(|ch: char| !ch.is_alphanumeric()))
         .filter(|word| !word.is_empty())
@@ -159,15 +137,15 @@ fn words(folded: &str) -> Vec<&str> {
 /// The commands `query` finds, best first: those with words that begin with it, else those that
 /// contain it, else those whose menu does.
 fn find(findable: &[Findable], query: &str) -> Vec<ui::MenuItem<Choice>> {
-    let query = fold_label(query);
+    let query = evb_ui::fold(query);
     let typed = words(&query);
     let begins = |text: &str| {
-        let text = fold_label(text);
+        let text = evb_ui::fold(text);
         let words = words(&text);
         (typed.iter()).all(|typed| words.iter().any(|word| word.starts_with(typed)))
     };
     let contains = |text: &str| {
-        let text = fold_label(text);
+        let text = evb_ui::fold(text);
         typed.iter().all(|typed| text.contains(typed))
     };
     let own = |row: &Findable| format!("{} {}", row.item.label, row.terms);
@@ -183,7 +161,7 @@ fn find(findable: &[Findable], query: &str) -> Vec<ui::MenuItem<Choice>> {
     // A grey row cannot be the marked one, so it comes last.
     found.sort_by_cached_key(|row| {
         let label = &row.item.label;
-        let first = fold_label(label).starts_with(query.trim());
+        let first = evb_ui::fold(label).starts_with(query.trim());
         (row.item.disabled, !first, !begins(label))
     });
     found.into_iter().map(|row| row.item.clone()).collect()
@@ -1224,15 +1202,12 @@ impl Viewer {
                     cx.notify();
                     return true;
                 }
-                let next_pos = match (pos, back) {
-                    (None, false) => 0,
-                    (None, true) => enabled.len() - 1,
-                    (Some(i), false) => (i + 1) % enabled.len(),
-                    (Some(i), true) => (i + enabled.len() - 1) % enabled.len(),
-                };
-                dialog.selected = enabled[next_pos];
-                sheet.list_scroll.scroll_to_item(dialog.selected);
-                cx.notify();
+                let by = if back { -1 } else { 1 };
+                if let Some(next) = evb_ui::step(pos, enabled.len(), by) {
+                    dialog.selected = enabled[next];
+                    sheet.list_scroll.scroll_to_item(dialog.selected);
+                    cx.notify();
+                }
             }
             _ => {}
         }
@@ -1615,8 +1590,10 @@ mod tests {
 
     #[test]
     fn fold_label_is_case_and_diacritic_insensitive() {
-        assert_eq!(fold_label("Plus d’outils"), "plus d’outils");
-        assert_eq!(fold_label("Más herramientas"), "mas herramientas");
+        assert_eq!(evb_ui::fold("Plus d’outils"), "plus d’outils");
+        assert_eq!(evb_ui::fold("Más herramientas"), "mas herramientas");
+        assert_eq!(evb_ui::fold("И\u{0306}"), evb_ui::fold("й"));
+        assert_eq!(evb_ui::fold("Cafe\u{0301}"), evb_ui::fold("café"));
     }
 
     fn open_compact(
@@ -1964,7 +1941,7 @@ mod tests {
         assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
 
         // At 760 px (half-screen @ 1x), Annotate, Scan & OCR and Save stay on the toolbar,
-        // while Print, Undo/Redo, Settings and Fullscreen fold into the `…` menu.
+        // while Print, Settings and Fullscreen fold into the `…` menu.
         cx.simulate_resize(gpui::size(px(760.), px(900.)));
         cx.refresh().unwrap();
         cx.run_until_parked();
@@ -1976,7 +1953,8 @@ mod tests {
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
-        cx.read(|cx| {
+        let history = ["undo", "redo"].map(|id| (id, cx.debug_bounds(id).is_some()));
+        cx.update(|window, cx| {
             let viewer = view.read(cx);
             assert!(viewer.menu_opened_by("menu", cx));
             let (menu, _) = viewer.controls.menu.as_ref().unwrap();
@@ -1989,10 +1967,27 @@ mod tests {
                 !labels.iter().any(|l| l == "Scan & OCR >"),
                 "Scan & OCR stays on the toolbar at 760 px: {labels:?}"
             );
-            assert!(
-                labels.iter().any(|l| l == "Edit >"),
-                "collapsed Edit must appear in ... menu: {labels:?}"
-            );
+            // The diagnostic command list omits disabled items. A new document
+            // must still show both grey actions, in Edit or on the bar.
+            let (entries, _) = viewer.more_tools_wide_menu(window, cx);
+            let edit = entries.iter().find_map(|entry| match entry {
+                ui::MenuEntry::Submenu { label, entries, .. } if label.as_ref() == "Edit" => {
+                    Some(entries)
+                }
+                _ => None,
+            });
+            assert_eq!(edit.is_some(), labels.iter().any(|l| l == "Edit >"));
+            for (command, on_bar) in history {
+                let in_edit = edit.is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        matches!(row, ui::MenuEntry::Item(item) if item.value.name() == command)
+                    })
+                });
+                assert_ne!(
+                    on_bar, in_edit,
+                    "{command} must be on the bar or in Edit exactly once: {labels:?}"
+                );
+            }
             assert!(
                 labels.iter().any(|l| l == "Settings"),
                 "collapsed Settings must appear in ... menu: {labels:?}"

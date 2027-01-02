@@ -35,6 +35,8 @@ struct Request {
     dialog_parent: Option<DialogParent>,
     #[cfg(windows)]
     expected_sheets: Option<u32>,
+    #[cfg(windows)]
+    finishing: std::cell::Cell<Option<futures::channel::oneshot::Sender<()>>>,
     #[cfg(any(target_os = "linux", windows))]
     stop: crate::jobs::Stop,
 }
@@ -97,6 +99,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
         dialog_parent: None,
         #[cfg(windows)]
         expected_sheets: None,
+        #[cfg(windows)]
+        finishing: std::cell::Cell::new(None),
         #[cfg(any(target_os = "linux", windows))]
         stop: crate::jobs::Stop::default(),
     };
@@ -159,7 +163,10 @@ pub(crate) fn deliver_prepared(
     actual_size: bool,
     #[cfg(any(target_os = "linux", windows))] stop: crate::jobs::Stop,
     #[cfg(any(target_os = "linux", windows))] parent: DialogParent,
+    finishing: futures::channel::oneshot::Sender<()>,
 ) -> Result<serde_json::Value, Error> {
+    #[cfg(not(windows))]
+    let _ = finishing;
     let title = if layout {
         let name = title.file_stem().unwrap_or_default().to_string_lossy();
         PathBuf::from(format!("{name} ({sheets}).pdf"))
@@ -177,10 +184,25 @@ pub(crate) fn deliver_prepared(
         dialog_parent: Some(parent),
         #[cfg(windows)]
         expected_sheets: Some(sheets),
+        #[cfg(windows)]
+        finishing: std::cell::Cell::new(Some(finishing)),
         #[cfg(any(target_os = "linux", windows))]
         stop,
     };
     handoff(path, &request)
+}
+
+/// Checks for a late Cancel right before handing control to the driver's final
+/// close (`EndDoc`), then signals that Cancel can no longer stop the job.
+#[cfg(windows)]
+fn finish_print(
+    stop: &crate::jobs::Stop,
+    on_finishing: impl FnOnce(),
+    end_doc: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    raster::check(stop)?;
+    on_finishing();
+    end_doc()
 }
 
 /// Give the portal the X11 toplevel that initiated Print. An unparented dialog
@@ -222,6 +244,34 @@ pub(crate) async fn queues(
     Ok(Vec::new())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_helper_args(
+    path: &Path,
+    title: &str,
+    layout: bool,
+    actual_size: bool,
+    save_to: Option<&Path>,
+) -> Vec<OsString> {
+    let mut args = Vec::new();
+    if layout {
+        args.push("--layout".into());
+    }
+    if actual_size {
+        args.push("--actual-size".into());
+    }
+    if !title.is_empty() {
+        args.push("--title".into());
+        args.push(title.into());
+    }
+    if let Some(output) = save_to {
+        args.push("--save-to".into());
+        args.push(output.as_os_str().to_owned());
+    }
+    args.push("--".into());
+    args.push(path.as_os_str().to_owned());
+    args
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use super::Request;
@@ -231,21 +281,20 @@ mod platform {
 
     /// The existing helper prints with PDFKit. With `--save-to` it writes the
     /// print job to that file instead of showing the panel.
-    pub fn deliver(path: &Path, _title: &str, request: &Request) -> Result<Value, Error> {
+    pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
         if request.printer.is_some() {
             return Err(Error::new("usage", "--printer is not used on macOS"));
         }
-        let mut helper = Command::new(env::current_exe()?.with_file_name("pdf-print-dialog"));
-        if request.layout {
-            helper.arg("--layout");
-        }
-        if request.actual_size {
-            helper.arg("--actual-size");
-        }
-        if let Some(output) = request.new_output()? {
-            helper.arg("--save-to").arg(output);
-        }
-        let status = helper.arg(path).status()?;
+        let output = request.new_output()?;
+        let status = Command::new(env::current_exe()?.with_file_name("pdf-print-dialog"))
+            .args(super::macos_helper_args(
+                path,
+                title,
+                request.layout,
+                request.actual_size,
+                output,
+            ))
+            .status()?;
         match status.code() {
             Some(0) => Ok(json!({ "route": "macos-helper", "saved": request.save_to })),
             Some(2) => Err(Error::new("cancelled", "the print panel was dismissed")),
@@ -932,7 +981,18 @@ mod platform {
             },
             |png, size, dpi| printer.page(png, size, dpi, request.actual_size),
         )
-        .and_then(|reduction| printer.finish().map(|()| reduction))
+        .and_then(|reduction| {
+            super::finish_print(
+                &request.stop,
+                || {
+                    if let Some(tx) = request.finishing.take() {
+                        let _ = tx.send(());
+                    }
+                },
+                || printer.finish(),
+            )
+            .map(|()| reduction)
+        })
         .inspect_err(|_| unsafe {
             AbortDoc(printer.0);
         })?;
@@ -1210,5 +1270,31 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap(), b"original");
         assert_eq!(fs::read(&copy).unwrap(), b"other");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn macos_helper_args_passes_title_and_flags() {
+        let input = std::path::Path::new("/tmp/scratch/input.pdf");
+        let output = std::path::Path::new("/tmp/out.pdf");
+        assert_eq!(
+            super::macos_helper_args(input, "Report (2).pdf", true, true, Some(output)),
+            vec![
+                std::ffi::OsString::from("--layout"),
+                std::ffi::OsString::from("--actual-size"),
+                std::ffi::OsString::from("--title"),
+                std::ffi::OsString::from("Report (2).pdf"),
+                std::ffi::OsString::from("--save-to"),
+                std::ffi::OsString::from("/tmp/out.pdf"),
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("/tmp/scratch/input.pdf"),
+            ]
+        );
+        assert_eq!(
+            super::macos_helper_args(input, "", false, false, None),
+            vec![
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("/tmp/scratch/input.pdf"),
+            ]
+        );
     }
 }

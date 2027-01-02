@@ -593,24 +593,60 @@ impl Viewer {
         }
     }
 
-    /// The Optimize run behind a hidden dialog, which ends with this view. A dialog on screen
-    /// holds the close itself.
-    pub(super) fn optimize_job(&self) -> Option<Job> {
-        let Some(Dialog {
+    /// The Optimize run or unsaved copy behind a hidden dialog, which ends with this view.
+    /// A dialog on screen holds the close itself.
+    pub(super) fn optimize_slot(&self) -> Option<super::ViewSlot> {
+        let Dialog {
             panel: Panel::Optimize(dialog),
             ..
-        }) = &self.controls.parked.optimize
+        } = self.controls.parked.optimize.as_ref()?
         else {
             return None;
         };
-        let State::Running(run) = &dialog.state else {
-            return None;
-        };
-        (!run.stop.stopped()).then(|| Job {
-            document: 0,
-            kind: JobKind::Optimize,
-            run: run.stop.run(),
-        })
+        match &dialog.state {
+            State::Running(run) => {
+                Some(super::ViewSlot::Running((!run.stop.stopped()).then(|| {
+                    (
+                        Job {
+                            document: 0,
+                            kind: JobKind::Optimize,
+                            run: run.stop.run(),
+                        },
+                        None,
+                    )
+                })))
+            }
+            State::Ready(..) => Some(super::ViewSlot::OptimizeReady),
+            State::Notice(..) | State::Choosing | State::Saving => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_hidden_optimize_for_test(
+        &mut self,
+        copy: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.optimize_open(window, cx);
+        let revision = self.pdf_revision(cx).expect("open PDF revision");
+        self.optimize_dialog().expect("optimize dialog").1.state =
+            State::Running(Run::new(Stop::default()));
+        self.dismiss(window, cx);
+        let candidate = tests::test_candidate(copy, Choice::Preset(0), 1);
+        self.optimize_ran(
+            Ok(Optimized::Ready(Box::new(
+                Arc::try_unwrap(candidate).ok().unwrap(),
+            ))),
+            Choice::Preset(0),
+            revision,
+            cx,
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn trigger_optimize_save_copy_for_test(&mut self, cx: &mut Context<Self>) {
+        self.optimize_save_copy(cx);
     }
 
     /// The rows for the diagnostic log.
@@ -2770,7 +2806,7 @@ impl Viewer {
             let mut btn = div()
                 .id(("optimize-compare", index))
                 .debug_selector(|| format!("optimize-compare-{index}"))
-                .role(Role::Button)
+                .keyboard_control_when(Role::Button, !disabled, theme)
                 .aria_label(aria_label)
                 .aria_toggled(if is_current {
                     Toggled::True
@@ -2797,10 +2833,7 @@ impl Viewer {
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
                 .when(disabled && is_current, |el| theme.raised.mark_on(el))
-                .when(!disabled, |el| {
-                    el.keyboard_control(theme)
-                        .control_states(theme.raised, is_current)
-                })
+                .when(!disabled, |el| el.control_states(theme.raised, is_current))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                     window.prevent_default();
                 })
@@ -3630,7 +3663,7 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    fn test_candidate(path: PathBuf, choice: Choice, pages: u32) -> Arc<Candidate> {
+    pub(super) fn test_candidate(path: PathBuf, choice: Choice, pages: u32) -> Arc<Candidate> {
         Arc::new(Candidate {
             output: CandidateOutput::for_test(path),
             original: 2_000_000,

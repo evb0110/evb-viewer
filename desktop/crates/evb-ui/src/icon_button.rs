@@ -16,8 +16,11 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, Pixels, Role, SharedString, Window, WindowControlArea, div, prelude::*, px,
+    MouseButton, Pixels, Role, SharedString, Window, WindowControlArea, div, prelude::*, px, svg,
 };
+
+/// The hover group of a caption button and its icon.
+const CAPTION: &str = "caption-button";
 
 enum Content {
     Icon(&'static str),
@@ -333,10 +336,14 @@ impl RenderOnce for IconButton {
             .is_some_and(|handle| handle.is_focused(window) && window.last_input_was_keyboard());
 
         let selector = format!("icon-button:{}", self.id);
+        let caption = self.window_control_area.is_some();
+        let focusable = !caption && (!self.in_list_row || self.focus.is_some());
         let mut button = div()
             .debug_selector(|| selector)
             .id(self.id)
-            .role(self.role)
+            .keyboard_control_when(self.role, focusable, theme)
+            // A focused button that turns grey keeps the focus; Tab skips it from then on.
+            .when(disabled || self.in_list_row, |el| el.tab_stop(false))
             .when(
                 self.active
                     && !self
@@ -354,7 +361,7 @@ impl RenderOnce for IconButton {
             })
             .when_some(self.expanded, |el, open| el.aria_expanded(open))
             .when_some(self.window_control_area, |el, area| {
-                el.occlude().window_control_area(area)
+                el.group(CAPTION).occlude().window_control_area(area)
             })
             .when(!shortcut.is_empty(), |el| {
                 el.aria_keyshortcuts(shortcut.clone())
@@ -421,21 +428,13 @@ impl RenderOnce for IconButton {
         };
 
         let states = self.states.unwrap_or(theme.bar);
-        let caption = self.window_control_area.is_some();
-        let focusable = !caption && (!self.in_list_row || self.focus.is_some());
         if disabled {
-            // A focused button that turns grey keeps the focus; Tab skips it from then on.
             button = refuse(button)
-                .when(focusable, |el| el.keyboard_control(theme).tab_stop(false))
                 .when(selected, |el| states.mark_on(el))
                 .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY);
         } else {
-            button = button
-                .when(focusable, |el| {
-                    el.keyboard_control(theme)
-                        .when(self.in_list_row, |el| el.tab_stop(false))
-                })
-                .control_states_in_group(states.lifting(hover_fg), held, self.hover_group);
+            button =
+                button.control_states_in_group(states.lifting(hover_fg), held, self.hover_group);
             if caption {
                 if let Some(Press::Run(action)) = self.press {
                     button = button
@@ -459,6 +458,14 @@ impl RenderOnce for IconButton {
         }
 
         let visual = match self.content {
+            // An icon does not take the ink of its button, and Close turns solid under the pointer.
+            Content::Icon(icon) if caption => svg()
+                .path(icon)
+                .size(icon_size)
+                .flex_none()
+                .text_color(ink)
+                .group_hover(CAPTION, move |style| style.text_color(hover_fg))
+                .into_any_element(),
             Content::Icon(icon) => motion::icon(icon, icon_size, ink).into_any_element(),
             Content::Custom(element) => element,
         };

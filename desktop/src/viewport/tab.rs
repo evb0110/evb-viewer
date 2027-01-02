@@ -43,7 +43,6 @@ use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
-    time::Instant,
 };
 
 /// Stable's sidebar dock threshold (`WorkspaceDocumentSidebar.vue` / C6):
@@ -664,7 +663,6 @@ pub(super) struct Tab {
     holders: u64,
     lost_work: Option<LostWork>,
     silent: Option<Silent>,
-    page_seen: usize,
     /// The reading position the settle debounce last saw (document, page, scroll, zoom).
     settle_mark: Option<(u64, usize, i64, i64, u64)>,
     /// One-shot debounce timer for the latest reading position change.
@@ -963,13 +961,15 @@ impl Viewer {
         self.document.is_some() || self.tab.cold.is_some()
     }
 
-    /// Whether this tab must stay warm and cannot be released to cold (W22).
-    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
+    /// Whether this tab has active work or unsaved state that blocks reloading its file
+    /// (checked by `SharedDocument::reopen`, `retry_file`, and `release_cold`).
+    pub(crate) fn is_busy_for_reload(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
+            || self.has_unapplied_numbering(cx)
             || self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
-            || self.view_jobs().next().is_some()
+            || self.view_jobs().any(|(_, slot)| slot.is_running())
             || self.scan_open()
             || !self.accepts_input()
             || self.shared().is_some_and(|shared| {
@@ -979,12 +979,22 @@ impl Viewer {
             || crate::assistant::runtime::working(&self.tab.id, self, cx)
     }
 
-    /// Releases this inactive tab's engine session and tile cache under W22,
-    /// keeping its exact reading state (`page`, `zoom`, `anchor`, `rotation`,
-    /// `continuous`, `view_mode`, history, sidebar, selection) to resume when
-    /// shown again. Returns `true` if released.
+    /// Whether this tab must stay warm and cannot be put to sleep under W22 (asked by
+    /// `WorkspaceWindow` tab lifecycle before deciding to sleep a tab).
+    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
+        self.is_busy_for_reload(cx)
+            || self
+                .view_jobs()
+                .any(|(_, slot)| matches!(slot, super::controls::ViewSlot::OptimizeReady))
+    }
+
+    /// Releases this tab's engine session and tile cache while keeping its reading state
+    /// (`page`, `zoom`, `anchor`, `rotation`, `continuous`, `view_mode`, history, sidebar,
+    /// selection) to resume when shown or reloaded. Tab sleep checks `is_eviction_protected`
+    /// before calling this; here only `is_busy_for_reload` blocks so explicit reload can
+    /// replace a file with a finished Optimize copy. Returns `true` if released.
     pub fn release_cold(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.document.is_none() || self.tab.cold.is_some() || self.is_eviction_protected(cx) {
+        if self.document.is_none() || self.tab.cold.is_some() || self.is_busy_for_reload(cx) {
             return false;
         }
         let view = self.capture_view();
@@ -1137,7 +1147,7 @@ impl Viewer {
         self.silent_file().or_else(|| {
             let lost = self.tab.lost_work.as_ref()?;
             let path = std::path::Path::new(lost.source_ref.as_deref()?);
-            (self.options.file.as_deref() == Some(path) && !self.is_eviction_protected(cx))
+            (self.options.file.as_deref() == Some(path) && !self.is_busy_for_reload(cx))
                 .then_some(path)
         })
     }
@@ -2062,6 +2072,7 @@ impl Viewer {
         self.tab.restoring = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         self.tab.opened_ok = true;
+        crate::application::update::page_ready(cx);
         if !self.tab.settled {
             self.tab.settled = true;
             cx.emit(TabEvent::Ready { ok: true });
@@ -2612,10 +2623,6 @@ impl Viewer {
             let live = self.history_anchor();
             self.tab.history.initial(key, live);
         }
-        if self.page != self.tab.page_seen {
-            self.tab.page_seen = self.page;
-            self.last_input = Instant::now();
-        }
         let mark = (
             key,
             self.page,
@@ -3095,7 +3102,7 @@ impl Viewer {
                     div()
                         .id("sidebar-number-pages-toggle")
                         .debug_selector(|| "sidebar-number-pages-toggle".into())
-                        .role(Role::Button)
+                        .keyboard_control_when(Role::Button, editable, theme)
                         .aria_label(strings.text("pageNumbering.numberPages").to_owned())
                         .aria_expanded(open)
                         .flex()
@@ -3109,11 +3116,11 @@ impl Viewer {
                         .when_else(
                             editable,
                             |d| {
-                                d.keyboard_control(theme)
-                                    .control_states(theme.bar, false)
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                d.control_states(theme.bar, false).on_click(cx.listener(
+                                    |viewer, _: &ClickEvent, _, cx| {
                                         viewer.toggle_sidebar_numbering(cx);
-                                    }))
+                                    },
+                                ))
                             },
                             |d| {
                                 d.opacity(tokens::OPACITY_DISABLED).a11y_synthetic_children(
@@ -3189,11 +3196,10 @@ impl Viewer {
                                         row.child(
                                             div()
                                                 .id("sidebar-opening-page-reset")
-                                                .role(Role::Button)
                                                 .aria_label(
                                                     strings.text("textReview.reset").to_owned(),
                                                 )
-                                                .keyboard_control(theme)
+                                                .keyboard_control(Role::Button, theme)
                                                 .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                                 .text_color(theme.primary)
                                                 .child(strings.text("textReview.reset").to_owned())
@@ -4130,6 +4136,10 @@ pub(super) mod tests {
         assert_eq!(page_bounds(&view, cx), None, "page 1 is not laid out");
         draw(&view, cx, &[gpui::point(x(0.5), y), gpui::point(x(0.6), y)]);
         scroll(100. - away, cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(450));
+        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+        cx.run_until_parked();
         let back = page_bounds(&view, cx).expect("page 1 laid out again");
         assert!(back.origin.y < page.origin.y, "the page came back higher");
         draw(&view, cx, &[gpui::point(x(0.7), y), gpui::point(x(0.8), y)]);

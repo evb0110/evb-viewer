@@ -829,9 +829,8 @@ fn strip_button(
     div()
         .id(id)
         .debug_selector(move || selector.clone())
-        .role(A11y::Button)
         .aria_label(SharedString::from(label))
-        .keyboard_control(theme)
+        .keyboard_control(A11y::Button, theme)
         .flex_none()
         .rounded(px(tokens::RADIUS_SM))
         .flex()
@@ -1096,7 +1095,7 @@ fn composer_round_button(
     div()
         .id(id)
         .debug_selector(move || selector.to_owned())
-        .role(A11y::Button)
+        .keyboard_control_when(A11y::Button, !disabled, theme)
         .aria_label(SharedString::from(label.clone()))
         .flex_none()
         .size(px(tokens::CONTROL_HEIGHT_SM))
@@ -1113,7 +1112,6 @@ fn composer_round_button(
         })
         .when(!disabled, |el| {
             el.track_focus(&focus.tab_stop(true))
-                .keyboard_control(theme)
                 .hover(|s| s.opacity(0.9))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
@@ -1355,9 +1353,8 @@ pub(super) fn render_composer(
                 .child(
                     div()
                         .id(("assistant-image-preview", index))
-                        .role(A11y::Button)
                         .aria_label(SharedString::from(preview_label.clone()))
-                        .keyboard_control(theme)
+                        .keyboard_control(A11y::Button, theme)
                         .size(px(THUMBNAIL_SIZE))
                         .rounded(px(tokens::RADIUS_2XL))
                         .border_1()
@@ -1377,9 +1374,8 @@ pub(super) fn render_composer(
                 .child(
                     div()
                         .id(("assistant-image-remove", index))
-                        .role(A11y::Button)
                         .aria_label(SharedString::from(remove_label.clone()))
-                        .keyboard_control(theme)
+                        .keyboard_control(A11y::Button, theme)
                         .absolute()
                         .top(px(-4.0))
                         .right(px(-4.0))
@@ -1668,13 +1664,11 @@ pub(super) fn render_lightbox(
                     cx.stop_propagation();
                 }
                 "tab" if !m.control && !m.platform && !m.alt && !m.function => {
-                    let next = match trap_handles.iter().position(|h| h.is_focused(window)) {
-                        Some(pos) if m.shift => (pos + trap_handles.len() - 1) % trap_handles.len(),
-                        Some(pos) => (pos + 1) % trap_handles.len(),
-                        None if m.shift => trap_handles.len() - 1,
-                        None => 0,
-                    };
-                    window.focus(&trap_handles[next], cx);
+                    let at = trap_handles.iter().position(|h| h.is_focused(window));
+                    let by = if m.shift { -1 } else { 1 };
+                    if let Some(next) = evb_ui::step(at, trap_handles.len(), by) {
+                        window.focus(&trap_handles[next], cx);
+                    }
                     cx.stop_propagation();
                 }
                 _ => {}
@@ -1683,10 +1677,9 @@ pub(super) fn render_lightbox(
         .child(
             div()
                 .id("assistant-lightbox-close")
-                .role(A11y::Button)
                 .aria_label(SharedString::from(close_label.clone()))
                 .track_focus(&lightbox_focus[1])
-                .keyboard_control(theme)
+                .keyboard_control(A11y::Button, theme)
                 .absolute()
                 .top(px(tokens::SPACE_9XL))
                 .right(px(tokens::SPACE_9XL))
@@ -1716,10 +1709,9 @@ pub(super) fn render_lightbox(
             el.child(
                 div()
                     .id("assistant-lightbox-prev")
-                    .role(A11y::Button)
                     .aria_label(SharedString::from(prev_label.clone()))
                     .track_focus(&lightbox_focus[2])
-                    .keyboard_control(theme)
+                    .keyboard_control(A11y::Button, theme)
                     .size(px(tokens::CONTROL_HEIGHT_SM))
                     .rounded(px(tokens::RADIUS_MD))
                     .bg(theme.chrome)
@@ -1774,10 +1766,9 @@ pub(super) fn render_lightbox(
             el.child(
                 div()
                     .id("assistant-lightbox-next")
-                    .role(A11y::Button)
                     .aria_label(SharedString::from(next_label.clone()))
                     .track_focus(&lightbox_focus[3])
-                    .keyboard_control(theme)
+                    .keyboard_control(A11y::Button, theme)
                     .size(px(tokens::CONTROL_HEIGHT_SM))
                     .rounded(px(tokens::RADIUS_MD))
                     .bg(theme.chrome)

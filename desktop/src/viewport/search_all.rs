@@ -2641,7 +2641,7 @@ impl Viewer {
         let key = format!("all-hit-{flat_pos}");
         let page = strings
             .text("searchResults.page")
-            .replace("{page}", &results::printed_page(&labels, hit.page_number));
+            .replace("{page}", &labels.printed_page(hit.page_number as usize));
         let match_label = strings
             .text("searchResults.match")
             .replace("{index}", &(hit.page_match_index + 1).to_string());
@@ -3845,16 +3845,27 @@ mod tests {
         use crate::jobs::files::testing::Guard;
         use std::time::{Duration, Instant};
         cx.executor().allow_parking();
-        let dir = tempfile::tempdir().unwrap();
-        let share = dir.path().join("share");
+        // Use folder lanes on every platform. Absolute Windows temp paths all
+        // name the same drive, so a silent share would also hold the local file.
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let local = std::path::Path::new(dir.path().file_name().unwrap());
+        let share = local.join("share");
         std::fs::create_dir(&share).unwrap();
+        assert!(reach::same_drive(
+            &share.join("a.pdf"),
+            &share.join("b.pdf")
+        ));
+        assert!(!reach::same_drive(
+            &share.join("a.pdf"),
+            &local.join("c.pdf")
+        ));
         let (docs, requests) = cx.update(|cx| {
             let options = test_session(cx);
             let (mut docs, mut seeds, mut requests) = (Vec::new(), Vec::new(), Vec::new());
             for (folder, name) in [
                 (share.as_path(), "a.pdf"),
                 (share.as_path(), "b.pdf"),
-                (dir.path(), "c.pdf"),
+                (local, "c.pdf"),
             ] {
                 let (doc, seed, request) = make_pdf_seed(folder, name, 3, cx);
                 docs.push(doc);

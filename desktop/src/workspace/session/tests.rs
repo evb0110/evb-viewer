@@ -510,30 +510,19 @@ fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpu
     });
 }
 
+/// The system asks for no frame while the display sleeps or the window is covered. Windows are
+/// drawn here only after an update, so both questions come before the document has a frame.
 #[gpui::test]
-fn update_health_waits_for_a_painted_start_without_a_document_request(
-    cx: &mut gpui::TestAppContext,
-) {
-    use crate::application::update::{self, StateSummary, test_support};
-
-    cx.update(|cx| {
-        let options = test_session(cx);
+fn an_open_document_is_a_usable_start_before_its_page_is_drawn(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    let (root, _handle, view) = window_of("undrawn-start", &[], cx);
+    let path = root.join("note.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    gpui::TestAppContext::update(&view, |cx| {
         test_support::install_mock(StateSummary::Idle, cx);
-        window::open(options, vec![Seed::blank()], None, cx);
-    });
-    cx.run_until_parked();
-    let (_, mut view) = first_window(cx);
-    view.update(|window, cx| {
-        update::set_empty_start(false, cx);
-        update::set_empty_start(true, cx);
-        window.refresh();
-        window.draw(cx).clear(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path, PAGE);
         assert!(!test_support::launched(cx));
-        test_support::install_mock(StateSummary::Idle, cx);
-        update::set_empty_start(true, cx);
-        assert!(!test_support::launched(cx));
-        window.refresh();
-        window.draw(cx).clear(cx);
+        present(opened, false, cx);
         assert!(test_support::launched(cx));
     });
 }
@@ -620,6 +609,44 @@ fn partial_restore_warns_and_keeps_the_unmapped_window(cx: &mut gpui::TestAppCon
     });
 }
 
+/// What `start` answers here confirms a new version. The window that says "Opening" meanwhile is no
+/// Start page.
+#[gpui::test]
+fn a_start_page_without_its_window_is_no_usable_start(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    for fails in [true, false] {
+        let app = cx.new_app();
+        let options = app.update(|cx| {
+            let options = test_session(cx);
+            let size = cx.global::<Session>().size;
+            window::show_if_slow(None, size, Duration::ZERO, Default::default(), cx);
+            options
+        });
+        app.executor().advance_clock(Duration::from_millis(1));
+        app.run_until_parked();
+        assert_eq!(
+            app.read(|cx| (cx.windows().len(), workspaces(cx).len())),
+            (1, 0)
+        );
+        // Only the first window fails. The one that says so afterwards is no Start page of this start.
+        let mut failing = fails;
+        hooks::on("open-workspace-window", move || {
+            if std::mem::take(&mut failing) {
+                return Err(std::io::Error::other("no window"));
+            }
+            Ok(())
+        });
+        let (answer, mut answered) = oneshot::channel();
+        app.spawn(async move |mut cx| {
+            let _ = answer.send(start(options, None, &mut cx).await);
+        })
+        .detach();
+        app.run_until_parked();
+        hooks::clear();
+        assert_eq!(answered.try_recv().unwrap(), Some(!fails));
+    }
+}
+
 /// Starts again after a session whose one file has gone since. The rest must outlive the test.
 fn start_without_its_file(
     cx: &mut gpui::TestAppContext,
@@ -683,7 +710,7 @@ fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppCon
         assert!(!viewer.read(cx).opened_ok());
         assert!(can_restart(cx));
         assert!(
-            cx.global::<Session>().inspected.is_none(),
+            !cx.global::<Session>().inspected,
             "a start with a missing file is no evidence for the update"
         );
     });
@@ -1033,8 +1060,8 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
                 assert_eq!(state.source_ref.as_deref(), source.to_str());
                 assert_ne!(state.requires_save_as_on_first_save, Some(true));
                 assert_eq!(
-                    viewer.shared().unwrap().read(cx).save_as_name().as_deref(),
-                    Some("scan.pdf")
+                    viewer.shared().unwrap().read(cx).save_as_name_plan(),
+                    Some((None, "scan.pdf".into()))
                 );
             }
         }
@@ -3356,7 +3383,7 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
 fn a_cancelled_preservation_receipt_cannot_settle_a_new_restart(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
@@ -3389,7 +3416,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
     cx.update(|cx| {
         let options = test_session(cx);
         install_writer(sender, &checkpoints, cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let opened = cx
             .global::<Session>()
             .readers
@@ -3628,7 +3655,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         install_writer(sender, &checkpoints, cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let opened = cx
             .global::<Session>()
             .readers
@@ -3771,7 +3798,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let (revision, mut edits) = no_edits(&path, None);
         add_note(&mut edits, PAGE, [30., 150.], "Dirty edit");
@@ -4567,8 +4594,10 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
     );
 
     // 2. A tap of Alt toggles the application menu; leaving with Alt+Tab and coming back does not.
+    //    The Mac has its own menu bar: a tap of Alt does nothing there.
+    let opens = !cfg!(target_os = "macos");
     view.update(|window, _| window.activate_window());
-    for (leaves, opened) in [(false, true), (false, false), (true, false)] {
+    for (leaves, opened) in [(false, opens), (false, false), (true, false)] {
         view.simulate_modifiers_change(gpui::Modifiers::alt());
         if leaves {
             view.deactivate_window();
@@ -6473,7 +6502,7 @@ fn an_open_failure_at_launch_reaches_the_window(cx: &mut gpui::TestAppContext) {
 /// After an update the restored file can be gone or locked. The app works all the
 /// same, so the update stays. An engine that does not start is another matter.
 #[gpui::test]
-fn a_painted_card_about_the_file_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+fn a_card_about_the_file_is_a_usable_start(cx: &mut gpui::TestAppContext) {
     use crate::application::update::{StateSummary, test_support};
     let root = tempfile::tempdir().unwrap();
     for (code, usable) in [
@@ -6497,7 +6526,7 @@ fn a_painted_card_about_the_file_is_a_usable_start(cx: &mut gpui::TestAppContext
 }
 
 #[gpui::test]
-fn a_painted_combine_page_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+fn a_combine_page_is_a_usable_start(cx: &mut gpui::TestAppContext) {
     use crate::application::update::{StateSummary, file_card_shown, test_support};
     for engine_failed in [false, true] {
         let (_root, _handle, view) = window_of("combine-start", &[], cx);
@@ -6513,8 +6542,7 @@ fn a_painted_combine_page_is_a_usable_start(cx: &mut gpui::TestAppContext) {
     }
 }
 
-/// A file can still be opening, and a restored window can be minimised. The user
-/// who quits then has seen an app that works. No other end shows that.
+/// A file can still be opening. The user who quits then has seen an app that works. No other end shows that.
 #[gpui::test]
 fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppContext) {
     use crate::{
@@ -6541,13 +6569,14 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         test_support::confirm_by_quit(cx);
         assert!(!test_support::launched(cx));
     });
-    let (root, _handle, mut view) = window_of("quit-start", &[], cx);
-    let paint = |view: &mut gpui::VisualTestContext| {
-        view.update(|window, cx| {
+    let root = tempfile::tempdir().unwrap();
+    let start = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            let options = test_session(cx);
             test_support::install_mock(StateSummary::Idle, cx);
-            window.refresh();
-            window.draw(cx).clear(cx);
+            window::open(options, vec![Seed::blank()], None, cx);
         });
+        cx.run_until_parked();
     };
 
     for reason in [
@@ -6555,11 +6584,11 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         Reason::RecoveryRelaunch,
         Reason::Fatal,
     ] {
-        paint(&mut view);
+        start(cx);
         assert!(!launched(None, reason, cx), "{reason:?}");
     }
     // The system ends the session while a quit still waits for its last write.
-    paint(&mut view);
+    start(cx);
     let now = std::rc::Rc::new(std::cell::Cell::new(Reason::Graceful));
     let reason = now.clone();
     let until = std::time::Instant::now() + Duration::from_secs(60);
@@ -6571,24 +6600,24 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         "system end after the exit"
     );
     // A log-off on the Mac takes the reader's way, unless a prompt called it off.
-    paint(&mut view);
+    start(cx);
     shutdown::test_support::log_off();
     assert!(!launched(None, Reason::Graceful, cx), "log-off");
     shutdown::quit_cancelled();
 
     crate::engine::ANSWERED_HERE.set(false);
-    paint(&mut view);
+    start(cx);
     assert!(!launched(None, Reason::Graceful, cx), "no engine");
     crate::engine::ANSWERED_HERE.set(true);
 
     // The work did not reach the disk: the reader quits anyway, or the last write fails.
-    paint(&mut view);
+    start(cx);
     assert!(
         !launched(Some(false), Reason::Graceful, cx),
         "accepted loss"
     );
-    paint(&mut view);
-    let checkpoints = Checkpoints::new(Store::open(&root.join("failing-store")).unwrap());
+    start(cx);
+    let checkpoints = Checkpoints::new(Store::open(&root.path().join("failing-store")).unwrap());
     let writer = Writer {
         sender: mpsc::channel().0,
         ledger: Ledger::new(checkpoints),
@@ -6599,7 +6628,7 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
 
     // Traces that hang use up the time of the end. The start was confirmed before.
     for finish_quit in [None, Some(true)] {
-        paint(&mut view);
+        start(cx);
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (confirmed, at_traces) = (asked.clone(), asked);
         let (saw, seen) = std::sync::mpsc::channel();
@@ -6624,14 +6653,14 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         drop(go_on);
     }
 
-    paint(&mut view);
+    start(cx);
     assert!(launched(None, Reason::Graceful, cx), "last window closed");
-    paint(&mut view);
+    start(cx);
     assert!(launched(Some(true), Reason::Graceful, cx), "quit");
 }
 
 #[gpui::test]
-fn a_painted_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+fn a_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) {
     use crate::application::update::{StateSummary, test_support};
     let (root, handle, mut view) = window_of("password-start", &[], cx);
     let viewer = gpui::TestAppContext::read(&view, |cx| {
@@ -6642,10 +6671,8 @@ fn a_painted_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) 
         viewer.update(cx, |viewer, cx| {
             viewer.show_password_for_test(root.join("locked.pdf"), false, window, cx);
         });
-        assert!(!test_support::launched(cx));
+        assert!(test_support::launched(cx));
     });
-    view.run_until_parked();
-    assert!(cx.read(test_support::launched));
 }
 
 fn wait_for_open(view: &mut gpui::VisualTestContext, seen: &mut u64) {
@@ -9428,7 +9455,7 @@ fn opening_a_moved_export_shows_its_filename_in_a_notice(cx: &mut gpui::TestAppC
     let path = root.join("moved.pdf");
     std::fs::rename(&path, root.join("elsewhere.pdf")).unwrap();
     view.update(|_, cx| {
-        let _ = crate::shell::reveal::open_saved_file(&path, cx);
+        crate::shell::reveal::open_saved_file(&path, cx);
     });
     view.run_until_parked();
     let notices = handle
@@ -9765,7 +9792,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
     let (shared, gate) = cx.update(|cx| {
         let options = test_session(cx);
         install_writer(sender, &checkpoints, cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (shared, seed) = seed_dirty_for_restart(&root, "one.pdf", true, cx);
         window::open(options, vec![seed], None, cx);
         let gate = cx.global::<Session>().readers.push_open_gate();
@@ -9831,7 +9858,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
     let (shared1, shared2, gate1, gate2) = cx.update(|cx| {
         let options = test_session(cx);
         install_writer(sender, &checkpoints, cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (shared1, seed1) = seed_dirty_for_restart(&root, "w1.pdf", true, cx);
         let (shared2, seed2) = seed_dirty_for_restart(&root, "w2.pdf", true, cx);
         window::open(options.clone(), vec![seed1], None, cx);
@@ -9904,7 +9931,7 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
     // Subcase A: a new committed edit arrives during the post-save reopen wait -> stays open (false).
     let (shared_a, gate_a) = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (shared, seed) = seed_dirty_for_restart(&root, "edit-wait.pdf", true, cx);
         window::open(options, vec![seed], None, cx);
         let gate = cx.global::<Session>().readers.push_open_gate();
@@ -9982,7 +10009,7 @@ fn w45_update_restart_holds_on_reopen_failure(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w45-save-reopen-fail");
     let gate_fail = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (_shared, seed) = seed_dirty_for_restart(&root, "reopen-fail.pdf", true, cx);
         window::open(options, vec![seed], None, cx);
         cx.global::<Session>().readers.push_open_gate()
@@ -10043,7 +10070,7 @@ fn w45_update_restart_holds_on_reopen_timeout(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w45-save-reopen-timeout");
     let gate_hang = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         let (_shared, seed) = seed_dirty_for_restart(&root, "reopen-timeout.pdf", true, cx);
         window::open(options, vec![seed], None, cx);
         cx.global::<Session>().readers.push_open_gate()
@@ -10084,7 +10111,7 @@ fn w45_update_restart_save_failure_cancels_restart_and_keeps_edits(cx: &mut gpui
     let root = crate::store::testing::scratch("w45-save-failure");
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         // fake_publish=false + store=None makes SaveTicket::run fail cleanly with "store" error.
         let (shared, seed) = seed_dirty_for_restart(&root, "save-fail.pdf", false, cx);
         window::open(options, vec![seed], None, cx);
@@ -10239,7 +10266,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
 
     let options = cx.update(|cx| {
         let options = test_session(cx);
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         options
     });
 
@@ -11247,6 +11274,13 @@ fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppCont
     assert!(!reports.exists(), "a refusal deletes the report");
 }
 
+fn forward_activation(request: crate::application::Activation, cx: &mut App) -> bool {
+    use crate::application::{Activation, handle_activation};
+    let (reply, answer) = std::sync::mpsc::channel();
+    handle_activation(Activation::Forwarded(Box::new(request), reply), cx);
+    answer.try_recv().unwrap()
+}
+
 #[gpui::test]
 fn explorer_adds_to_the_same_list_while_an_earlier_picture_is_being_identified(
     cx: &mut gpui::TestAppContext,
@@ -11261,8 +11295,23 @@ fn explorer_adds_to_the_same_list_while_an_earlier_picture_is_being_identified(
     cx.run_until_parked();
     // Both deferred deliveries run before the foreground task can finish the first probe.
     cx.update(|cx| {
-        combine(vec![first], cx);
-        combine(vec![second], cx);
+        use crate::application::{
+            Activation,
+            update::{self, StateSummary, test_support},
+        };
+        let version = || "0.2.1".into();
+        let phases = [
+            StateSummary::Preserving { version: version() },
+            StateSummary::Rechecking { version: version() },
+        ];
+        for (path, phase) in [first, second].into_iter().zip(phases) {
+            test_support::install_mock(phase, cx);
+            let request = Activation::Combine {
+                combine: vec![path],
+            };
+            assert!(forward_activation(request, cx));
+            assert!(update::accepting(cx));
+        }
     });
     cx.run_until_parked();
     cx.read(|cx| {
@@ -12054,6 +12103,9 @@ fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscree
         view.update(|_, cx| {
             viewer_a.update(cx, |v, cx| v.scroll_for_test(delta, cx));
         });
+        view.run_until_parked();
+        view.executor()
+            .advance_clock(std::time::Duration::from_millis(250));
         view.run_until_parked();
         view.read(|cx| {
             let viewer = viewer_a.read(cx);
@@ -13135,7 +13187,7 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
     }
 
     // The Fit group queries the window-wide reader content box even in a split.
-    for (width, fits_inline) in [(1280., false), (1282., true)] {
+    for (width, fits_inline) in [(1180., false), (1240., true)] {
         view.simulate_resize(gpui::size(gpui::px(width), gpui::px(640.)));
         settle_and_draw(&mut view);
         view.update(|window, cx| window.draw(cx).clear(cx));
@@ -14601,7 +14653,10 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
             note.text = "Not asked about".into();
             doc.set_note("tab", Some(note), cx);
         });
+        // Received before the final check, dispatched only after it closes the windows.
+        let waiting = crate::application::Activation::Open(vec![root.join("incoming.pdf")]);
         finish_quit(false, cx);
+        assert!(!forward_activation(waiting, cx));
         // The windows are gone in this same turn, before any background job ends.
         assert!(workspaces(cx).is_empty());
         assert!(quit_ended(cx));
@@ -16236,8 +16291,8 @@ fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui
     cx.update(|cx| {
         assert!(shared.read(cx).requires_save_as);
         assert_eq!(
-            shared.read(cx).save_as_name().as_deref(),
-            Some("Cut-repaired.pdf")
+            shared.read(cx).save_as_name_plan(),
+            Some((None, "Cut-repaired.pdf".into()))
         );
     });
     for (intent, code) in [
@@ -16994,7 +17049,7 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("move-combine", &["one.pdf", "two.pdf"], cx);
     view.dispatch_action(crate::shell::commands::CombineFiles);
     view.run_until_parked();
-    cx.update(|cx| cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 2 }));
+    cx.update(|cx| cx.global_mut::<Session>().inspected = true);
     assert!(cx.read(can_restart));
     handle
         .update(cx, |w, _, cx| {
@@ -17764,7 +17819,7 @@ fn unreadable_settings_hold_neither_an_update_restart_nor_a_quit(cx: &mut gpui::
     cx.update(|cx| {
         let options = test_session(cx);
         cx.set_global(Settings::load(Some(profile.path())));
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
@@ -17795,7 +17850,7 @@ fn allowed_and_unwritable(
     cx.update(|cx| {
         let options = test_session(cx);
         cx.set_global(Settings::load(Some(profile.path())));
-        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        cx.global_mut::<Session>().inspected = true;
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
@@ -17826,6 +17881,8 @@ fn an_unwritable_profile_reports_why_the_unprotected_warning_stays(cx: &mut gpui
     std::fs::create_dir(profile.path().join("settings.json")).unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
+        assert!(front(cx).is_none());
+        add_lasting_notice("queued-before-window".into(), cx);
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
@@ -17842,7 +17899,7 @@ fn an_unwritable_profile_reports_why_the_unprotected_warning_stays(cx: &mut gpui
         let expected = settings.active.strings.text("errors.settings.fileUnusable");
         assert_eq!(
             workspaces(cx)[0].read(cx).unwrap().notice_texts(),
-            [expected]
+            ["queued-before-window", expected]
         );
     });
 }
@@ -18038,7 +18095,7 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
     restarted.read(|cx| {
         let session = cx.global::<Session>();
         assert!(session.inspection.is_none(), "nothing is waited for");
-        assert!(session.inspected.is_none(), "and nothing was proved");
+        assert!(!session.inspected, "and nothing was proved");
     });
 }
 
@@ -19416,15 +19473,7 @@ fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAp
     let mut seen = view_a.read(crate::application::probe_seq_for_test);
     gpui::TestAppContext::update(&view_a, |cx| {
         crate::application::present_for_test(cx);
-        let forward = |cx: &mut App| {
-            let (reply, answer) = std::sync::mpsc::channel();
-            let request = Activation::Open(vec![a_pdf.clone()]);
-            crate::application::handle_activation(
-                Activation::Forwarded(Box::new(request), reply),
-                cx,
-            );
-            answer.try_recv().unwrap()
-        };
+        let forward = |cx: &mut App| forward_activation(Activation::Open(vec![a_pdf.clone()]), cx);
         use crate::application::update::{self, StateSummary, test_support};
         test_support::install_mock(
             StateSummary::Exiting {
@@ -19435,20 +19484,31 @@ fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAp
         assert!(!forward(cx));
         assert!(crate::application::queued_for_test(cx).is_empty());
         test_support::set_state(StateSummary::Idle, cx);
+        update::page_ready(cx);
+        test_support::confirm_by_quit(cx);
+        assert!(!forward(cx));
+        test_support::install_mock(StateSummary::Idle, cx);
         crate::application::shutdown::test_support::log_off();
         quit(cx);
         assert!(!forward(cx));
         assert!(is_quitting(cx));
         cancel_quit(cx);
         quit(cx);
-        assert!(forward(cx));
-        assert!(!is_quitting(cx));
+        let version = "0.2.1".to_owned();
         test_support::set_state(
-            StateSummary::Rechecking {
-                version: "0.2.1".into(),
+            StateSummary::Preserving {
+                version: version.clone(),
             },
             cx,
         );
+        assert!(forward(cx));
+        assert!(!is_quitting(cx));
+        assert!(update::accepting(cx));
+        let rechecking = StateSummary::Rechecking { version };
+        test_support::set_state(rechecking.clone(), cx);
+        assert!(forward(cx));
+        assert!(update::accepting(cx));
+        test_support::set_state(rechecking, cx);
         assert!(crate::application::handle_activation(
             Activation::Open(vec![a_pdf]),
             cx

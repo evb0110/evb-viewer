@@ -1091,8 +1091,15 @@ export class AnnotationStore {
             overlapCandidates,
             // The plan reads only annotations on the created markup's page, in store order.
             entities: this.#entities.onPage(created.pageIndex),
+            canDelete: (entity) =>
+                !isReadOnlyAnnotation(entity) &&
+                !(entity.identity.pdfRef !== undefined && this.#readRevision !== null && !this.#readWholeDocument),
         });
-        const shouldResolveSelectedText = initialPlan.replacements.length > 0 || !initialPlan.projection.created.selectedText?.trim();
+        const createdSeparately = initialPlan.projection.created.identity.id === created.identity.id;
+        const shouldResolveSelectedText =
+            initialPlan.replacements.length > 0 ||
+            (createdSeparately &&
+                (initialPlan.projection.created.quadPoints !== created.quadPoints || !initialPlan.projection.created.selectedText?.trim()));
         const resolvedSelectedText = shouldResolveSelectedText
             ? resolveSelectedText?.(initialPlan.projection.created.quadPoints)
             : undefined;

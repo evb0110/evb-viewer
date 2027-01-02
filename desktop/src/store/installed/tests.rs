@@ -101,6 +101,7 @@ impl Copy {
             &ReleaseTag::parse_version(VERSION).unwrap(),
             plenty,
         )
+        .map(|(_, finish)| finish())
     }
 
     /// The app starts, and only `id` is left alone: opening it changes nothing in its directory.
@@ -209,7 +210,8 @@ fn a_full_profile_does_not_refuse_a_session_on_a_roomy_store() {
         }
     });
     hooks::clear();
-    let prepared = result.unwrap();
+    let (_, finish) = result.unwrap();
+    let prepared = finish();
     assert_eq!(prepared.root, copy.root);
     assert!(prepared.activation.is_none());
     assert!(prepared.refused.is_empty());
@@ -860,7 +862,13 @@ fn a_draft_with_bytes_of_its_own_opens_on_them_when_the_pdf_has_another_time() {
 /// gone or has other bytes now. The drafts are on the copy, so the document opens; half a copy is no copy.
 #[test]
 fn drafts_on_the_copy_of_a_takeover_open_without_the_old_file() {
-    for (now, whole) in [("gone", true), ("changed", true), ("gone", false)] {
+    for (now, whole) in [
+        ("gone", true),
+        ("changed", true),
+        ("gone", false),
+        ("online-only", true),
+        ("online-only", false),
+    ] {
         let copy = Copy::new();
         let source = copy.base.join("Book-clean.pdf");
         fs::write(&source, b"%PDF-1.4\n").unwrap();
@@ -903,14 +911,27 @@ fn drafts_on_the_copy_of_a_takeover_open_without_the_old_file() {
         hooks::clear();
         drop(document);
         assert_eq!(fs::read(dir.join("r1.pdf")).unwrap(), b"%PDF-1.4\n");
-        if now == "gone" {
+        let _online =
+            (now == "online-only").then(|| crate::application::online::FakeOnline::mark(&source));
+        if now == "gone" || now == "online-only" {
             fs::remove_file(&source).unwrap();
         } else {
             fs::write(&source, b"%PDF-1.4\nanother one\n").unwrap();
         }
         if !whole {
             fs::write(dir.join("r1.pdf"), b"%PDF").unwrap();
-            copy.refuses_only("taken");
+            if now == "online-only" {
+                let open = DocumentDirectory::open(&store, "taken").unwrap();
+                assert!(open.state().current.is_none());
+            } else {
+                copy.refuses_only("taken");
+            }
+            continue;
+        }
+        if now == "online-only" {
+            let open = DocumentDirectory::open(&store, "taken").unwrap();
+            assert!(open.state().current.is_some());
+            assert_eq!(open.read(0, 9).unwrap(), b"%PDF-1.4\n");
             continue;
         }
         copy.open().unwrap();
@@ -1343,7 +1364,12 @@ fn work_on_a_silent_drive_waits_untouched_and_the_other_work_is_offered() {
     let before = waiting_files();
 
     let since = Instant::now();
-    let prepared = copy.prepare(None).unwrap();
+    let chosen = Chosen::find_in(&copy.profile, None, &copy.state).unwrap();
+    let build = ReleaseTag::parse_version(VERSION).unwrap();
+    let (_, finish) = prepare_in(&copy.profile, chosen, &build, plenty).unwrap();
+    // The first window can now open without waiting for these drives.
+    assert!(!crate::store::reach::is_known_silent(&file("far")));
+    let prepared = finish();
     // chance-ok: the limit is what is tested, and three drives that never answer cost only one
     assert!(since.elapsed() < Duration::from_secs(20));
     // Nothing says that they are damaged.
@@ -1788,14 +1814,14 @@ fn activation_child() {
     };
     let profile = base.join("EVB Viewer");
     let chosen = Chosen::find_in(&profile, None, &base.join("evb-viewer-state")).unwrap();
-    let prepared = prepare_in(
+    let (_, finish) = prepare_in(
         &profile,
         chosen,
         &ReleaseTag::parse_version(VERSION).unwrap(),
         plenty,
     )
     .unwrap();
-    prepared.activation.unwrap().ready(2).unwrap();
+    finish().activation.unwrap().ready(2).unwrap();
 }
 
 /// Runs `test` of this binary on `base` and kills it for real at `stage`.

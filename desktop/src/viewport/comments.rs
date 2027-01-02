@@ -17,6 +17,7 @@ use crate::ui::Button;
 use crate::ui::ControlStates as _;
 use crate::{
     history::annotations::{Entity, Kind},
+    page_labels::PageLabels,
     pilot_edit::{InventoryOmission, geometry::Rect, kinds},
     selection::layer::Remark,
     shell::{
@@ -464,12 +465,14 @@ fn compare_rows(a: &Row, b: &Row) -> std::cmp::Ordering {
 }
 
 /// Whether `row` matches the lowercased `query` (`matchesCommentQuery`).
-fn matches(row: &Row, query: &str, kind: &str, strings: &Strings) -> bool {
+fn matches(row: &Row, query: &str, kind: &str, labels: &PageLabels, strings: &Strings) -> bool {
     if query.is_empty() {
         return true;
     }
     let has = |text: &str| text.to_lowercase().contains(query);
     let page = row.page.to_string();
+    let printed = labels.printed_page(row.page as usize);
+    let page_word = strings.text("annotations.page");
     let shape_matches = row
         .shape_style
         .as_ref()
@@ -484,7 +487,9 @@ fn matches(row: &Row, query: &str, kind: &str, strings: &Strings) -> bool {
         || has(&row.author)
         || has(kind)
         || format!("p{page}").contains(query)
-        || has(&format!("{} {page}", strings.text("annotations.page")))
+        || has(&format!("p{printed}"))
+        || has(&format!("{page_word} {page}"))
+        || has(&format!("{page_word} {printed}"))
 }
 
 impl super::Document {
@@ -597,6 +602,7 @@ impl Viewer {
         let edits = self.document.as_ref()?.edits.as_ref()?;
         let strings = &cx.global::<Settings>().active.strings;
         let language = strings.language;
+        let labels = self.page_labels();
         let sidebar = self.tab.sidebar.as_mut()?;
         let same_document = sidebar
             .notes
@@ -642,7 +648,7 @@ impl Viewer {
                     }),
             )
             .inspect(|_| total += 1)
-            .filter(|row| matches(row, query, strings.text(row.kind), strings))
+            .filter(|row| matches(row, query, strings.text(row.kind), &labels, strings))
             .collect();
         rows.sort_by(compare_rows);
         let state = ListState::new(rows.len(), ListAlignment::Top, px(200.));
@@ -1294,6 +1300,7 @@ impl Viewer {
         }
         let selection = self.editor.selected().map(str::to_owned);
         let entity = cx.entity();
+        let labels = self.page_labels();
         let page_word = strings.text("annotations.page").to_owned();
         let delete_label = strings.text("annotations.delete").to_owned();
         let query_for_rows = normalized_query;
@@ -1317,7 +1324,7 @@ impl Viewer {
                 row_focus.contains_focused(window, cx) || delete_focus.is_focused(window);
             let reveal_delete = selected || keyboard_focused;
             let row_group: gpui::SharedString = format!("note-row-group-{}", row.id).into();
-            let page = format!("{page_word} {}", row.page);
+            let page = format!("{page_word} {}", labels.printed_page(row.page as usize));
             let mut heading = format!("{page} · {kind}");
             let id = row.id.clone();
             let (focus_id, delete_id, key_delete_id, bounds_id) =
@@ -1559,10 +1566,9 @@ impl Viewer {
                         .id((gpui::ElementId::from("note-row"), id.clone()))
                         .group(row_group)
                         .track_focus(&row_focus)
-                        .role(Role::ListBoxOption)
                         .aria_label(row.accessible_name(&heading, &time_label))
                         .aria_selected(selected)
-                        .keyboard_control(theme)
+                        .keyboard_control(Role::ListBoxOption, theme)
                         .when(row.deletable, |card| {
                             card.on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                                 if matches!(event.keystroke.key.as_str(), "delete" | "backspace")
@@ -1650,7 +1656,7 @@ impl Viewer {
             let label = strings.text(key).to_owned();
             div()
                 .id(id)
-                .role(Role::Tab)
+                .keyboard_control_when(Role::Tab, panel.is_some(), theme)
                 .aria_label(label.clone())
                 .aria_selected(on)
                 .relative()
@@ -1680,8 +1686,7 @@ impl Viewer {
                             .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                             .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
                     }
-                    tab.keyboard_control(theme)
-                        .control_states(theme.bar.lifting(theme.text), on)
+                    tab.control_states(theme.bar.lifting(theme.text), on)
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                             viewer.show_sidebar_panel(which, window, cx)
                         }))
@@ -2860,9 +2865,18 @@ mod tests {
             "p3",
             "page 3",
         ] {
-            assert!(matches(&found, query, "highlight", &strings), "{query}");
+            assert!(
+                matches(&found, query, "highlight", &PageLabels::default(), &strings),
+                "{query}"
+            );
         }
-        assert!(!matches(&found, "p4", "highlight", &strings));
+        assert!(!matches(
+            &found,
+            "p4",
+            "highlight",
+            &PageLabels::default(),
+            &strings
+        ));
         let restored = Entity {
             identity: Identity {
                 id: "a".into(),
@@ -2895,7 +2909,10 @@ mod tests {
         let german = Strings::new(crate::shell::catalog::language("de"));
         assert!(style.label(&german).contains("2,5 pt"));
         for query in ["p3", "seite 3", "2,5"] {
-            assert!(matches(&found, query, "", &german), "{query}");
+            assert!(
+                matches(&found, query, "", &PageLabels::default(), &german),
+                "{query}"
+            );
         }
     }
 
@@ -2971,7 +2988,13 @@ mod tests {
             ("x", vec!["X", "X"]),
             ("i", vec!["İ", "İ", "İ"]),
         ] {
-            assert!(matches(&found, query, "note", &Strings::default()));
+            assert!(matches(
+                &found,
+                query,
+                "note",
+                &PageLabels::default(),
+                &Strings::default()
+            ));
             let painted: Vec<_> = match_byte_ranges(text, query)
                 .into_iter()
                 .map(|range| &text[range])
@@ -4432,6 +4455,94 @@ mod tests {
             });
         });
         let _ = std::fs::remove_dir_all(tab_dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn printed_page_annotations_filter_and_typed_jump_agree(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("printed-notes", cx);
+        cx.simulate_accessibility_activation();
+        let a4 = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let labels = PageLabels::from_report(
+            json!([
+                {"pageIndex": 0, "style": "r"},
+                {"pageIndex": 12, "style": "D"}
+            ]),
+            25,
+        );
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a4; 25];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.labels = labels.clone();
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .import(
+                        vec![
+                            entity("pref", 11, Kind::Note, json!({"contents": "Preface note"})),
+                            entity("body", 12, Kind::Note, json!({"contents": "Body note"})),
+                        ],
+                        "rev-1",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let shown = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            assert_eq!(viewer.page_indicator(12), ("xii".into(), " (12)".into()));
+            assert_eq!(viewer.page_indicator(13), ("1".into(), " (13)".into()));
+            assert_eq!(viewer.page_indicator(25), ("13".into(), " (25)".into()));
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("Page xii (12) · Note"), "{tree}");
+            assert!(tree.contains("Page 1 (13) · Note"), "{tree}");
+            assert!(!tree.contains("Page 13 · Note"), "{tree}");
+            // Extract the printed number from the heading "Page 1 (13)".
+            let shown = viewer.page_labels().printed_page(13);
+            assert_eq!(shown, "1 (13)");
+            shown.split_whitespace().next().unwrap().to_owned()
+        });
+
+        // Either printed or PDF number finds the annotation in the filter.
+        let strings = Strings::default();
+        let body = row(
+            &entity("body", 12, Kind::Note, json!({"contents": "Body note"})),
+            &strings,
+        );
+        let pref = row(
+            &entity("pref", 11, Kind::Note, json!({"contents": "Preface note"})),
+            &strings,
+        );
+        for query in ["1", "13", "1 (13)", "page 1", "page 13", "p1", "p13"] {
+            assert!(matches(&body, query, "note", &labels, &strings), "{query}");
+        }
+        for query in [
+            "xii", "12", "xii (12)", "page xii", "page 12", "pxii", "p12",
+        ] {
+            assert!(matches(&pref, query, "note", &labels, &strings), "{query}");
+        }
+        assert!(!matches(&body, "page 14", "note", &labels, &strings));
+
+        // Typing back the printed number shown by the list lands on PDF page 13,
+        // whereas typing the PDF ordinal 13 jumps to printed page 13 (PDF page 25).
+        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        cx.simulate_keystrokes(&format!("{shown} enter"));
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 13);
+        cx.simulate_keystrokes("1 3 enter");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 25);
+        assert_eq!(cx.read(|cx| view.read(cx).entry_target("xii")), Some(12));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

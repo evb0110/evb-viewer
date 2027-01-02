@@ -1,8 +1,7 @@
 //! The one owner of the session across windows: the open documents, the checkpoint writer, recent
 //! files, the start-up claim and restore, activation routing, and quit.
 //!
-//! Hooks for the release track's updater (section 13): `on_session_inspected` runs once the start-up
-//! claim has decided what the session holds, with the number of documents it brought back. The clean
+//! `on_session_inspected` runs once the start-up claim has decided what the session holds. The clean
 //! quit needs no hook of its own: `quit` closes every window only after its unsaved work is settled,
 //! and the last window's close quits through the shutdown owner (`application::shutdown`), which
 //! ends with GPUI's `on_app_quit` handlers. A system shutdown skips the prompts: `preserve` makes
@@ -68,13 +67,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What the start-up claim found, for the updater's install admission.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SessionInspected {
-    pub documents: usize,
-}
-
-type Inspected = Box<dyn FnOnce(SessionInspected, &mut App)>;
+type Inspected = Box<dyn FnOnce(&mut App)>;
 
 enum Job {
     Write {
@@ -377,7 +370,7 @@ pub struct Session {
     next_reopen_wait_id: u64,
     next_quit_attempt: u64,
     recent: history::History,
-    inspected: Option<SessionInspected>,
+    inspected: bool,
     inspection: Option<Inspection>,
     /// The claim is complete and its windows are open. Unlike `inspected` this does not ask
     /// whether every file could be opened.
@@ -395,8 +388,11 @@ pub struct Session {
     /// The session is kept for an orderly end, so a file still opening then does not stop the app.
     orderly_end: bool,
     closed_tabs: Vec<ClosedTab>,
-    /// The window most recently in front: where activations open.
-    front: Option<AnyWindowHandle>,
+    /// The windows in the order the reader used them, the last one most recently: activations
+    /// open there, and the next start brings them back in this order.
+    front: Vec<AnyWindowHandle>,
+    /// Of the newest window checkpoint. No two are equal: a start opens the oldest first.
+    captured_at: i64,
     /// Standalone About window on Windows and Linux (at most one at a time).
     about_window: Option<WindowHandle<about::AboutWindow>>,
     #[cfg(any(test, not(target_os = "macos")))]
@@ -420,6 +416,8 @@ pub struct Session {
     /// Final detached Scan Cleanup write failures held until a window can show the notice once,
     /// and retained for preservation until acknowledged by write id or superseded by a later write.
     pending_scan_failures: Vec<PendingScanFailure>,
+    /// Lasting notices queued while no workspace window is in front, drained onto the next window.
+    pending_lasting_notices: Vec<String>,
     /// The kept versions being written down, and whether that worked. A quit waits for them.
     kept_notes: Vec<(KeptOriginal, future::Shared<oneshot::Receiver<bool>>)>,
     next_import: Option<NextNotice>,
@@ -499,7 +497,7 @@ pub fn install(
         next_key: 0,
         next_reopen_wait_id: 0,
         next_quit_attempt: 0,
-        inspected: None,
+        inspected: false,
         inspection: None,
         settled: false,
         waiting: Vec::new(),
@@ -511,7 +509,8 @@ pub fn install(
         extracting: Vec::new(),
         orderly_end: false,
         closed_tabs: Vec::new(),
-        front: None,
+        front: Vec::new(),
+        captured_at: 0,
         about_window: None,
         #[cfg(any(test, not(target_os = "macos")))]
         about_opening: false,
@@ -526,6 +525,7 @@ pub fn install(
         scan_writes: Vec::new(),
         kept_notes: Vec::new(),
         pending_scan_failures: Vec::new(),
+        pending_lasting_notices: Vec::new(),
         next_import: None,
         next_notices: HashMap::new(),
         next_folders_read: None,
@@ -536,6 +536,7 @@ pub fn install(
     });
     cx.on_window_closed(|cx, closed| {
         let session = cx.global_mut::<Session>();
+        session.front.retain(|used| used.window_id() != closed);
         session
             .pending_scan_failures
             .retain(|failure| failure.shown_in != Some(closed));
@@ -655,14 +656,12 @@ pub fn set_next_exports(exports: Exports, cx: &mut App) {
 }
 
 /// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
-pub fn on_session_inspected(
-    callback: impl FnOnce(SessionInspected, &mut App) + 'static,
-    cx: &mut App,
-) {
+pub fn on_session_inspected(callback: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     let session = cx.global_mut::<Session>();
-    match session.inspected {
-        Some(inspected) => cx.defer(move |cx| callback(inspected, cx)),
-        None => session.waiting.push(Box::new(callback)),
+    if session.inspected {
+        cx.defer(callback);
+    } else {
+        session.waiting.push(Box::new(callback));
     }
 }
 
@@ -717,16 +716,15 @@ fn inspected(documents: usize, cx: &mut App) {
 }
 
 fn publish_inspection(documents: usize, cx: &mut App) {
-    let inspected = SessionInspected { documents };
     let session = cx.global_mut::<Session>();
-    session.inspected = Some(inspected);
+    session.inspected = true;
     let waiting = std::mem::take(&mut session.waiting);
     log(
         json!({"event": "session-inspected", "documents": documents}),
         cx,
     );
     for callback in waiting {
-        callback(inspected, cx);
+        callback(cx);
     }
 }
 
@@ -897,9 +895,27 @@ pub fn checkpoints_written(cx: &App) -> oneshot::Receiver<bool> {
 
 /// Writes each window's pending checkpoint now, instead of after its delay.
 pub fn write_checkpoints(cx: &mut App) {
-    for handle in workspaces(cx) {
+    for handle in by_last_use(cx) {
         let _ = handle.update(cx, |workspace, _, cx| workspace.write_checkpoint_now(cx));
     }
+}
+
+/// The workspace windows, the one used last at the end.
+pub(super) fn by_last_use(cx: &App) -> Vec<WorkspaceHandle> {
+    let used = &cx.global::<Session>().front;
+    let mut windows = workspaces(cx);
+    windows.sort_by_key(|w| used.iter().position(|u| u.window_id() == w.window_id()));
+    windows
+}
+
+pub(super) fn capture_time(cx: &mut App) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let session = cx.global_mut::<Session>();
+    session.captured_at = now.max(session.captured_at + 1);
+    session.captured_at
 }
 
 /// Allocates a monotonic identity for a Scan Cleanup preferences write or detached failure notice.
@@ -1141,7 +1157,12 @@ fn preserve_each(
     // A native resize may precede its bounds notification. Sample before draining settings.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
-            workspace.record_placement(window, cx)
+            workspace.record_placement(window, cx);
+            workspace.forget_written();
+            #[cfg(target_os = "macos")]
+            if restarting_for_update(cx) {
+                workspace.below = gpui_platform_macos::window_above(window);
+            }
         });
     }
     let settings = crate::shell::settings::Settings::drain(cx);
@@ -1241,9 +1262,12 @@ pub fn quit_ended(cx: &App) -> bool {
 }
 
 pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
-    let (show_next, show_scan) = {
+    let (show_next, show_scan, show_lasting) = {
         let session = cx.global_mut::<Session>();
-        session.front = Some(window);
+        session
+            .front
+            .retain(|used| used.window_id() != window.window_id());
+        session.front.push(window);
         (
             session
                 .next_notices
@@ -1253,6 +1277,7 @@ pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
                 .pending_scan_failures
                 .iter()
                 .any(|failure| failure.shown_in.is_none()),
+            !session.pending_lasting_notices.is_empty(),
         )
     };
     if show_next {
@@ -1261,11 +1286,16 @@ pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
     if show_scan {
         cx.defer(show_pending_scan_failures);
     }
+    if show_lasting {
+        cx.defer(drain_lasting_notices);
+    }
 }
 
 pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
+    let opening = window::opening(cx);
     cx.windows()
         .into_iter()
+        .filter(|h| Some(h.window_id()) != opening)
         .filter_map(WorkspaceHandle::of)
         .collect()
 }
@@ -1286,7 +1316,7 @@ fn restart_state(cx: &App) -> crate::viewport::RestartState {
         .into_iter()
         .filter(|&window| !is_about_window(window, cx))
         .count();
-    if !(session.settled || session.inspected.is_some())
+    if !(session.settled || session.inspected)
         || session.quitting.is_some()
         || !session.extracting.is_empty()
         || windows.is_empty()
@@ -1328,48 +1358,57 @@ pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
         RestartState::Assistant if !crate::assistant::runtime::enabled(cx) => "updates.draftOff",
         RestartState::Assistant => "updates.draftPending",
         RestartState::Combine => "updates.combinePending",
+        RestartState::Optimize => "updates.waitsForOptimize",
         _ if removal_failed() => "errors.workspace.openTabsTitle",
         _ => "updates.restartHeldDescription",
     }
 }
 
 /// What the restart nobody asked for waits for, in the words of its notice: work that is not saved,
-/// what is under way, and, while the reader is `in_use` of the app, a place no start brings back.
-/// The reading position, Back and Forward, zoom, panels, tabs, page choices of a scan and finished
-/// chats come back. Full screen may be a presentation, so in front it holds without a limit.
-pub(crate) fn restart_waits_for(in_use: bool, cx: &mut App) -> Option<&'static str> {
+/// what is under way, and, for a minute after it, what the reader is doing here that no
+/// start brings back. The reading position, Back and Forward, zoom, panels, tabs, page choices of a
+/// scan and finished chats come back. A typed search or the steps of Undo that merely stand there
+/// hold nothing. A full-screen window may be a presentation, also while another window is in front.
+pub(crate) fn restart_waits_for(idle: Duration, cx: &mut App) -> Option<&'static str> {
     use crate::viewport::RestartState;
+    const PAUSE: Duration = Duration::from_secs(60);
     match tab_restart_state(cx) {
         RestartState::Assistant => return Some("updates.waitsForDraft"),
         RestartState::Combine => return Some("updates.waitsForCombine"),
+        RestartState::Optimize => return Some("updates.waitsForOptimize"),
         _ => {}
     }
     let (mut unsaved, mut dialog, mut place) = (unsaved(cx), about_window(cx).is_some(), false);
-    let mut full = false;
+    let (mut full, mut numbering) = (false, false);
     for window in workspaces(cx) {
         let _ = window.update(cx, |workspace, window, cx| {
             dialog |= workspace.has_dialog(window, cx)
                 || crate::ui::WindowOverlays::menu_open(window, cx);
+            let front = attention::is_front_window(window, cx);
             full |= crate::shell::fullscreen(window);
-            place |=
-                full || crate::field::focused_edit_state(window, cx).is_some_and(|e| e.can_undo);
+            place |= front
+                && (crate::field::typed_within(PAUSE, window, cx)
+                    || idle < PAUSE
+                        && (workspace.active_viewer())
+                            .is_some_and(|viewer| viewer.read(cx).has_passing_place(cx)));
             for (_, viewer) in workspace.owned_tabs() {
-                let viewer = viewer.read(cx);
-                unsaved |= viewer.shows_unsaved(cx);
-                place |= viewer.has_passing_place(cx);
+                unsaved |= viewer.read(cx).shows_unsaved(cx);
+                numbering |= viewer.read(cx).has_unapplied_numbering(cx);
             }
         });
     }
     if unsaved {
         Some("updates.waitsForSave")
+    } else if numbering {
+        Some("updates.waitsForNumbering")
     } else if dialog {
         Some("updates.waitsForDialog")
     } else if !can_restart(cx) || is_changing(cx) || cx.has_active_drag() {
         Some("updates.waitsForWork")
-    } else if full && !in_background(cx) {
+    } else if full {
         Some("updates.waitsForFullscreen")
     } else {
-        (in_use && place).then_some("updates.waitsForPause")
+        place.then_some("updates.waitsForPause")
     }
 }
 
@@ -1401,14 +1440,7 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
                 .copied()
                 .find(|w| w.window_id() == active.window_id())
         })
-        .or_else(|| {
-            let front = cx.global::<Session>().front?;
-            windows
-                .iter()
-                .copied()
-                .find(|w| w.window_id() == front.window_id())
-        })
-        .or_else(|| windows.last().copied())
+        .or_else(|| by_last_use(cx).pop())
 }
 
 /// Activates the front window, or opens a fresh empty workspace window when none
@@ -1552,7 +1584,7 @@ pub(crate) fn save_log_for_period(
                     let title = strings.text("status.saved").to_owned();
                     let label = strings.text("status.showInFolder").to_owned();
                     let action = ui::ToastAction::new("log-reveal", label, move |_, cx| {
-                        let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+                        crate::shell::reveal::reveal_in_folder(&path, cx);
                     })
                     .icon("ph:folder-open");
                     let item = ui::ToastItem::new("log-saved", ui::ToastTone::Success, title)
@@ -2526,14 +2558,32 @@ pub(crate) fn add_external_notice(notice: String, cx: &mut App) {
 }
 
 /// Adds a notice that stays in the front workspace window until it is dismissed.
+/// If no workspace window is open yet, holds the notice for the next window that comes to front.
 pub fn add_lasting_notice(notice: String, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
-    if let Some(handle) = front(cx) {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_persistent_notices(vec![notice], cx)
-        });
+    cx.global_mut::<Session>()
+        .pending_lasting_notices
+        .push(notice);
+    drain_lasting_notices(cx);
+}
+
+fn drain_lasting_notices(cx: &mut App) {
+    let Some(handle) = cx.has_global::<Session>().then(|| front(cx)).flatten() else {
+        return;
+    };
+    let notices = std::mem::take(&mut cx.global_mut::<Session>().pending_lasting_notices);
+    if !notices.is_empty()
+        && handle
+            .update(cx, |workspace, _, cx| {
+                workspace.add_persistent_notices(notices.clone(), cx)
+            })
+            .is_err()
+    {
+        cx.global_mut::<Session>()
+            .pending_lasting_notices
+            .splice(0..0, notices);
     }
 }
 
@@ -3171,6 +3221,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
     let answers = std::mem::take(&mut quitting.answers);
     attention::cancel_reason(attention::Reason::Quit, cx);
     cx.global_mut::<Session>().pending_scan_failures.clear();
+    cx.global_mut::<Session>().pending_lasting_notices.clear();
     stop_extractions(cx);
     close_about_window(cx);
     for handle in workspaces(cx) {
@@ -3282,6 +3333,7 @@ pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
     }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy
+        | crate::viewport::RestartState::Optimize
         | crate::viewport::RestartState::Assistant
         | crate::viewport::RestartState::Combine => {
             if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
@@ -3323,6 +3375,7 @@ fn continue_update_restart(cx: &mut App) {
     }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy
+        | crate::viewport::RestartState::Optimize
         | crate::viewport::RestartState::Assistant
         | crate::viewport::RestartState::Combine => {
             fail_restarting(restarting, false, cx);
@@ -3761,6 +3814,7 @@ pub async fn start(
                     }
                 }
                 cx.update(|cx| {
+                    attention::put_back(cx);
                     let session = cx.global_mut::<Session>();
                     if restored != expected {
                         session_restore_issue = true;
@@ -3855,7 +3909,8 @@ pub async fn start(
                     cx,
                 )
             });
-            let _ = done.await;
+            // Without a window there is no Start page either.
+            empty_start &= done.await.is_ok();
         }
         _ => {}
     }
@@ -4208,7 +4263,7 @@ fn finish_next_import(cx: &mut App) {
 
 /// Once there is a window to tell it in.
 pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &mut App) {
-    on_session_inspected(move |_, cx| tell_about_next(notice, cx), cx);
+    on_session_inspected(move |cx| tell_about_next(notice, cx), cx);
 }
 
 fn tell_about_next(notice: NextNotice, cx: &mut App) {

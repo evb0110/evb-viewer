@@ -599,6 +599,13 @@ fn append_mutations(pdf: &Path, mutations: &Path) -> Reply {
     requests::mutations(pdf, pdf, mutations, "D:20260827230000Z", None)
 }
 
+/// qpdf copies a string that starts with a UTF-8 marker into JSON v1 and v2
+/// unchecked, so a random trailer /ID can make its output invalid UTF-8. One
+/// character per byte keeps every byte; text beyond ASCII reads as its bytes.
+fn qpdf_json_text(output: &[u8]) -> String {
+    output.iter().copied().map(char::from).collect()
+}
+
 fn qpdf_objects_json(pdf: &Path) -> String {
     qpdf_objects_json_for(pdf, [])
 }
@@ -616,7 +623,7 @@ fn qpdf_objects_json_for(pdf: &Path, ids: impl IntoIterator<Item = String>) -> S
         "qpdf object JSON read failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout).unwrap()
+    qpdf_json_text(&output.stdout)
 }
 
 fn qpdf_selected_objects(pdf: &Path, ids: impl IntoIterator<Item = String>) -> Value {
@@ -636,7 +643,7 @@ fn qpdf_json_v2(pdf: &Path) -> String {
         "qpdf JSON v2 read failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout).unwrap()
+    qpdf_json_text(&output.stdout)
 }
 
 fn assert_active_hash_resources(pdf: &Path) {
@@ -1959,12 +1966,17 @@ fn auto_print_appends_a_missing_appearance_to_a_book_above_the_layout_ceiling() 
         )
     };
 
-    // Sheet composition keeps its eager-load ceiling.
-    let refused = print("facing");
-    assert!(!refused.is_ok());
-    let envelope: Value = serde_json::from_slice(&refused.error).unwrap();
-    assert_eq!(envelope["code"], "too-large");
-    assert!(!printed.exists());
+    // Sheet composition is bounded by host memory rather than a fixed 768 MiB ceiling.
+    let facing = print("facing");
+    if facing.is_ok() {
+        assert_qpdf_check(&printed);
+        assert_qpdf_page_count(&printed, "1");
+        let _ = fs::remove_file(&printed);
+    } else {
+        let envelope: Value = serde_json::from_slice(&facing.error).unwrap();
+        assert_eq!(envelope["code"], "too-large");
+        assert!(!printed.exists());
+    }
 
     let output = print("single");
     assert!(

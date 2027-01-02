@@ -164,6 +164,8 @@ pub struct SharedDocument {
     destination: PathBuf,
     /// False while destination is only the suggested name of an unpublished document.
     published_destination: bool,
+    /// A confirmed write replaced the file while this document still showed its old pages.
+    pub(crate) earlier_version: bool,
     picture: Option<Original>,
     directory: Option<String>,
     /// The revision its first view read: the first drafts or Save checks the file still has it.
@@ -388,6 +390,7 @@ impl SharedDocument {
             reopening: None,
             destination: projection.destination,
             published_destination: projection.published_destination,
+            earlier_version: false,
             picture: projection.picture,
             directory: projection.directory,
             revision,
@@ -891,7 +894,7 @@ impl SharedDocument {
             Reopen::Same
         } else if view.shows_unsaved(cx) {
             Reopen::Conflict
-        } else if view.is_eviction_protected(cx) {
+        } else if view.is_busy_for_reload(cx) {
             Reopen::Busy {
                 saving: self.saving,
             }
@@ -940,6 +943,7 @@ impl SharedDocument {
     }
 
     pub(super) fn touched(&mut self, grant: &Grant, content: &str) {
+        self.earlier_version = false;
         self.version = Some(format!("{} {content}", grant.fact()));
         self.grant = Some(grant.clone());
     }
@@ -2236,6 +2240,7 @@ impl SharedDocument {
             self.advance_generation(None);
         }
         if matches!(&result, Ok(saved) if !matches!(saved, crate::pilot_edit::Saved::Unadopted)) {
+            self.earlier_version = false;
             self.published = receipt.clone();
             self.scan_file_saved(receipt.unwrap_or_default(), cx);
         }
@@ -2261,6 +2266,29 @@ impl SharedDocument {
         });
         cx.notify();
         result
+    }
+}
+
+/// Match the replaced name and version. A hard link still holds the old bytes, and
+/// the window may already have opened the new file before this notice arrives.
+pub(crate) fn replaced(path: &Path, before: &str, cx: &mut App) {
+    for owner in session::documents(cx) {
+        let doc = owner.read(cx);
+        if doc.saving || doc.published_path().is_none() || doc.earlier_version {
+            continue;
+        }
+        let matches = match &doc.grant {
+            Some(grant) => grant.real == path && grant.fact() == before,
+            None => {
+                doc.destination == path && crate::store::witness::same(doc.version(), Some(before))
+            }
+        };
+        if matches {
+            owner.update(cx, |doc, cx| {
+                doc.earlier_version = true;
+                cx.notify();
+            });
+        }
     }
 }
 

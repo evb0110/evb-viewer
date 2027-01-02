@@ -2714,7 +2714,8 @@ fn a_diagnostic_session_has_a_store_of_its_own_unless_one_is_named() {
     crate::jobs::scratch::sweep(&crate::jobs::root());
     assert!(own.parent().unwrap().is_dir());
     if std::env::var_os("EVB_NEXT_STORE_DIR").is_none() {
-        let store = Store::for_session(None, None).unwrap().unwrap();
+        let (_, finish) = Store::for_session(None, None).unwrap();
+        let store = finish().unwrap();
         assert_eq!(store.root(), own);
     }
 }
@@ -3363,6 +3364,56 @@ fn a_volume_that_is_away_keeps_the_record_through_a_discard() {
     assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
     doc.remove().unwrap();
     assert_eq!(fixture.beside(), ["Book.pdf"]);
+
+    // Online-only destination with an interrupted save matching a full private copy: passive
+    // recovery and remove defer without reading a same-length placeholder, verify on return
+    // (match and mismatch), and preserve discard without reoffering.
+    for (bytes_match, discard_online) in [(true, false), (false, false), (true, true)] {
+        let fixture = Fixture::new(&format!("away-online-{bytes_match}-{discard_online}"));
+        let (book, doc) = fixture.edited_book();
+        drop(doc);
+        let mut disk = fs::read(fixture.doc_dir().join("r1.pdf")).unwrap();
+        if !bytes_match {
+            *disk.last_mut().unwrap() ^= 0xff;
+        }
+        fs::write(&book, &disk).unwrap();
+        let published = witness::path_fact(&book).unwrap().unwrap();
+        let manifest_path = fixture.doc_dir().join(manifest::MANIFEST_NAME);
+        let mut record: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        let book_path = resolved(&book);
+        record["baseline"] = json!("size:1:mtime:1");
+        record["current"]["witness"] = json!(published);
+        record["pendingPublish"] = json!({
+            "destination": &book_path,
+            "witness": published,
+        });
+        fs::write(&manifest_path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+        let online = crate::application::online::FakeOnline::mark(Path::new(&book_path));
+        let doc = fixture.reopen();
+        assert!(doc.snapshot().pending_publish.is_some());
+        assert_eq!(doc.snapshot().baseline.as_deref(), Some("size:1:mtime:1"));
+        if discard_online {
+            assert!(doc.remove().is_err());
+            let reopened = fixture.reopen();
+            assert!(reopened.snapshot().pending_publish.is_some());
+            assert!(reopened.snapshot().is_discarded());
+            drop(reopened);
+        } else {
+            drop(doc);
+        }
+        drop(online);
+        let settled = fixture.reopen();
+        assert!(settled.snapshot().pending_publish.is_none());
+        assert_eq!(settled.snapshot().is_discarded(), discard_online);
+        if !discard_online {
+            assert_eq!(settled.snapshot().needs_publication(), !bytes_match);
+            assert_eq!(
+                settled.snapshot().baseline.as_deref() == Some("size:1:mtime:1"),
+                !bytes_match
+            );
+        }
+    }
 }
 
 // ---- Copies for the old reader (D14): `desktop/scripts/old-reader-check.mjs` opens them with the
