@@ -1,7 +1,7 @@
 //! Semantic Folio tokens from app/assets/css/main.css. These apply to the
 //! workspace and its controls, never to the document or annotation colors.
 use crate::state::{StateColors, focus_ring};
-use gpui::{Hsla, Role, StatefulInteractiveElement, Styled, prelude::FluentBuilder, rgba};
+use gpui::{Hsla, Role, StatefulInteractiveElement, Styled, rgba};
 
 /// A button or tab with GPUI's standard Enter/Space activation. The ring
 /// leaves the control's size, its neighbours' hit targets and the look of its
@@ -47,12 +47,16 @@ pub trait KeyboardControl: StatefulInteractiveElement {
         theme: Theme,
         fill: Option<Hsla>,
     ) -> Self {
-        self.role(role).when(live, |el| {
-            el.focusable().tab_stop(true).focus_visible(move |style| {
-                style
-                    .when_some(fill, |style, fill| style.bg(fill))
-                    .shadow(focus_ring(theme, 1., None))
-            })
+        let el = self.role(role);
+        if !live {
+            return el;
+        }
+        el.focusable().tab_stop(true).focus_visible(move |style| {
+            let style = style.shadow(focus_ring(theme, 1., None));
+            match fill {
+                Some(fill) => style.bg(fill),
+                None => style,
+            }
         })
     }
 }
