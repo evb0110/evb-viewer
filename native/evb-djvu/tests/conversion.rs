@@ -1,7 +1,7 @@
 #![cfg(any(not(target_arch = "wasm32"), feature = "conversion"))]
 use evb_djvu::{
-    convert, convert_to_file, convert_with_resolver, render, ConversionOptions, Error, Mode,
-    PdfStrategy, RenderOptions,
+    convert, convert_with_resolver, render, ConversionOptions, Error, Mode, PdfStrategy,
+    RenderOptions,
 };
 use lopdf::{decode_text_string, Dictionary, Document, ObjectId, Stream};
 use std::fs;
@@ -386,7 +386,7 @@ fn compact_preserves_masks_and_selects_background_or_photo() {
 }
 
 #[test]
-fn bounded_output_retries_only_too_large_and_truncates_the_file() {
+fn bounded_output_retries_only_too_large() {
     let mut options = ConversionOptions {
         subsample: 4,
         ..Default::default()
@@ -396,14 +396,9 @@ fn bounded_output_retries_only_too_large_and_truncates_the_file() {
     let larger = convert(PHOTO, &options, |_, _| true).unwrap();
     assert!(larger.pdf.len() > direct.pdf.len());
     options.max_output_bytes = direct.pdf.len() as u64;
-    let path = std::env::temp_dir().join(format!("evb-djvu-{}.pdf", std::process::id()));
-    let mut file = fs::File::create_new(&path).unwrap();
-    let result =
-        convert_to_file(PHOTO, &options, |_| unreachable!(), |_, _| true, &mut file).unwrap();
+    let result = convert(PHOTO, &options, |_, _| true).unwrap();
     assert_eq!(result.strategy, PdfStrategy::Direct);
-    assert_eq!(fs::read(&path).unwrap(), direct.pdf);
-    drop(file);
-    fs::remove_file(path).unwrap();
+    assert_eq!(result.pdf, direct.pdf);
 
     // The second checkpoint is the retry boundary, even on a one-page job.
     let mut progress = Vec::new();

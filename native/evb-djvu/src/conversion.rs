@@ -14,8 +14,7 @@ use evb_native_support::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
-    fs::File,
-    io::{BufWriter, Seek, Write},
+    io::{BufWriter, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -128,34 +127,6 @@ pub fn convert_with_resolver(
         source_text_lost_pages: result.source_text_lost_pages,
         unresolved_bookmarks: result.unresolved_bookmarks,
     })
-}
-
-/// Write into an already-open scratch file. The file is truncated on entry and
-/// on fallback. Publish it only after success. A failed attempt may be partial.
-pub fn convert_to_file(
-    input: &[u8],
-    options: &ConversionOptions,
-    read: impl FnMut(&str) -> Result<Vec<u8>>,
-    progress: impl FnMut(u32, u32) -> bool,
-    file: &mut File,
-) -> Result<ConversionResult<()>> {
-    run(
-        input,
-        options,
-        read,
-        progress,
-        file,
-        |file| {
-            file.set_len(0)?;
-            file.rewind()?;
-            Ok(())
-        },
-        None,
-        None,
-        None,
-        1,
-        decoded_batch_budget(None),
-    )
 }
 
 /// `convert` of a job's single-file input `index` into its scratch file `name`, written page by
