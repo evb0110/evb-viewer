@@ -9,8 +9,9 @@
 
 use std::collections::VecDeque;
 
-/// Default host memory allowance (MiB) when the host did not report one.
-pub const DEFAULT_MEMORY_MB: usize = 2048;
+#[path = "../../../packages/contracts/memory_budget.rs"]
+mod memory_budget;
+pub use memory_budget::{operation_bytes, DEFAULT_MEMORY_MB};
 
 /// Memory reserved for the source, writer, and process overhead (MiB).
 pub const MEMORY_RESERVE_MB: usize = 256;

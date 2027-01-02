@@ -379,7 +379,7 @@ fn settled_chrome_controls_fit() {
                 active.set_scale_override_for_test(Some(scale));
             });
             let cases = widths.into_iter().map(|width| (width, true)).chain(
-                [480, 600, 660, 960, 1120, 1200, 1360, 1920]
+                [480, 600, 660, 960, 1120, 1200, 1360, 1440, 1513, 1600, 1920]
                     .into_iter()
                     .map(|width| (width, false)),
             );
@@ -414,6 +414,31 @@ fn settled_chrome_controls_fit() {
                 );
                 let case = format!("{locale} at {width}px / {scale}× / page {page}");
                 assert!(buttons.iter().any(|(id, _)| *id == "page-navigation"));
+                if english && scale == 1.0 && !stress && width >= 1440 {
+                    let ordered = [
+                        "drag-mode",
+                        "text-select",
+                        "quick-note",
+                        "toolbar-pages",
+                        "toolbar-annotate",
+                        "toolbar-scan-ocr",
+                    ]
+                    .map(|wanted| {
+                        buttons
+                            .iter()
+                            .find(|(id, _)| *id == wanted)
+                            .unwrap_or_else(|| panic!("{case}: missing {wanted}"))
+                            .1
+                    });
+                    assert!(
+                        ordered
+                            .windows(2)
+                            .all(|pair| pair[0].right() <= pair[1].left())
+                            && ordered[2].left() - ordered[1].right()
+                                > ordered[1].left() - ordered[0].right(),
+                        "{case}: QuickNote sits apart before Pages, Annotate, Scan & OCR"
+                    );
+                }
                 check_bar(
                     "reader-toolbar",
                     cx.debug_bounds("reader-toolbar").unwrap(),

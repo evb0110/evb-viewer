@@ -86,6 +86,31 @@ fn a_pinned_cut_through_an_owned_rail_is_kept_and_the_crop_excludes_the_rail() {
 }
 
 #[test]
+fn the_outline_of_a_book_joined_to_its_binding_bar_does_not_withdraw_the_cut() {
+    let mut image = spread();
+    let mut fill = |x0: usize, y0: usize, width: usize, height: usize| {
+        for y in y0..y0 + height {
+            for x in x0..x0 + width {
+                image.set(x, y, 0);
+            }
+        }
+    };
+    fill(690, 60, 20, 780);
+    fill(690, 0, 40, 60);
+    fill(690, 840, 40, 60);
+    for y in [60, 838] {
+        fill(70, y, 1260, 2);
+    }
+    for x in [70, 1328] {
+        fill(x, 60, 2, 780);
+    }
+    let result = analyze_page(&image, &options(Some(700.0), None)).unwrap();
+    assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
+    assert_eq!(result.cutter_x, Some(700.0));
+    assert_eq!(result.outputs.len(), 2);
+}
+
+#[test]
 fn a_pinned_cut_through_glyph_starts_moves_to_certified_paper() {
     let result = analyze_page(&spread(), &options(Some(843.0), None)).unwrap();
     let cutter = result.cutter_x.unwrap();

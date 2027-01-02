@@ -18,7 +18,7 @@ if (common) {
     const expected = macOnlyMarker(version, process.env.EVB_RELEASE_TARGET_SHA ?? '', common);
     if (
         !signedMac ||
-        process.env.EVB_RELEASE_DESKTOP !== 'native' ||
+        (process.env.EVB_RELEASE_DESKTOP && process.env.EVB_RELEASE_DESKTOP !== 'native') ||
         process.env.EVB_RELEASE_CHANNEL !== 'stable' ||
         readFileSync(path.join(artifactsDir, MAC_ONLY_MARKER), 'utf8') !== expected
     ) {

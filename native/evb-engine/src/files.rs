@@ -146,6 +146,17 @@ impl<'a> Files<'a> {
         self.invalidate_scratch_handle("output");
         let path = self.root.join("output");
         let source = self.inputs.first().ok_or(io::ErrorKind::InvalidInput)?;
+        if let Some(left) = &self.remaining {
+            // A scan preview borrows only a share of free space, including the
+            // existing PDF as well as any pictures in the appended revision.
+            let mut input = File::open(source)?;
+            if input.metadata()?.len() > left.get() as u64 {
+                return Err(io::ErrorKind::QuotaExceeded.into());
+            }
+            let mut output = self.create("output")?;
+            io::copy(&mut input, &mut output)?;
+            return Ok(output);
+        }
         // fs::copy uses copy-on-write where available, including APFS.
         fs::copy(source, &path)?;
         // The copy also inherited the source's permissions. Save As from a

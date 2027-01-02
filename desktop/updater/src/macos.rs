@@ -16,7 +16,7 @@
 //!   relaunches through LaunchServices and swaps back if the new version never
 //!   acknowledges its launch. Every step is journaled, so an interruption is
 //!   resolved by [`acknowledge_launch`] or [`recover`].
-//! - The new version acknowledges at its first drawn page or Start page. The
+//! - The new version acknowledges once a document or the Start page is open. The
 //!   previous bundle goes only after the installed one, which left that
 //!   receipt, has passed the complete check again.
 //! - The way back: EVB Viewer also accepts its Electron edition at a higher

@@ -689,10 +689,12 @@ impl Viewer {
             Ok(Some(map)) => {
                 let next_page =
                     (map.locate(self.scan.page.saturating_sub(1)) + 1).clamp(1, max_page);
+                let pages = map.follow(&self.scan.selected);
                 self.scan.selected.retarget(|&page| {
-                    let page = map.map(page.saturating_sub(1))? + 1;
+                    let page = map.shown_on(page.saturating_sub(1))? + 1;
                     (1..=max_page).contains(&page).then_some(page)
                 });
+                self.scan.selected.set(pages);
                 if self.scan.selected.is_empty() {
                     self.scan.selected.set([next_page]);
                 }

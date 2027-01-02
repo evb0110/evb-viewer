@@ -17,7 +17,7 @@ use crate::{
     viewport::{Error, TabEvent},
     workspace::{
         document::{self, SaveFailure, SaveIntent, SaveKind, SharedDocument},
-        session::Session,
+        session::{self, Session},
     },
 };
 use evb_ui::Look;
@@ -296,7 +296,7 @@ impl Viewer {
         if id != self.next_document {
             // Cancelled or replaced meanwhile: its copy goes.
             if let Ok(Unlock::Opened(edits)) = result {
-                let _ = edits.retire(true);
+                session::discard_picture(*edits, cx);
             }
             return;
         }
@@ -332,7 +332,7 @@ impl Viewer {
                 } else {
                     let dialog = PasswordDialog::new(path, window, cx);
                     self.show_panel(Panel::Password(dialog), window, cx);
-                    crate::application::update::card_shown(cx);
+                    crate::application::update::page_ready(cx);
                 }
             }
             Ok(Unlock::Unsupported) => {
@@ -379,7 +379,7 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 if id != viewer.next_document {
                     if let Ok(edits) = result {
-                        let _ = edits.retire(true);
+                        session::discard_picture(edits, cx);
                     }
                     return;
                 }

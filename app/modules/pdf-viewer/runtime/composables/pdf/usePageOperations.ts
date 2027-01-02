@@ -141,6 +141,7 @@ export const usePageOperations = (deps: {
     reloadWorkingCopyIntoHistory: (opts?: { pageIdentityDelta?: IPageIdentityDelta }) => Promise<boolean>;
     resetSearchCache: () => void;
     ensureWorkingCopyFreshForRead?: () => Promise<boolean>;
+    confirmUnencryptedExtract?: () => Promise<boolean>;
     runWithDocumentOperationLease?: <T>(kind: TDocumentOperationKind, operation: () => Promise<T>) => Promise<T>;
     preparePageMutationRevisionSwap?: (input: { result: IPageOpsCommittedResult; invalidatedPages: number[] }) => void | Promise<void>;
 }) => {
@@ -647,7 +648,7 @@ export const usePageOperations = (deps: {
             await runOperationDetailed({
                 operationName: 'extractPages',
                 errorKey: 'errors.pageOps.extract',
-                beforeRun: ensurePageLabelsAndWorkingCopyFresh,
+                beforeRun: async () => ((await deps.confirmUnencryptedExtract?.()) ?? true) && ensurePageLabelsAndWorkingCopyFresh(),
                 run: (path) => getPageOpsCapability().extract(path, toPageOpsSelection(normalizedPages)),
                 isSuccessful: (result) => result.success && !result.canceled,
                 onSuccess: async (result) => {

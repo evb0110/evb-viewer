@@ -1966,12 +1966,17 @@ fn auto_print_appends_a_missing_appearance_to_a_book_above_the_layout_ceiling() 
         )
     };
 
-    // Sheet composition keeps its eager-load ceiling.
-    let refused = print("facing");
-    assert!(!refused.is_ok());
-    let envelope: Value = serde_json::from_slice(&refused.error).unwrap();
-    assert_eq!(envelope["code"], "too-large");
-    assert!(!printed.exists());
+    // Sheet composition is bounded by host memory rather than a fixed 768 MiB ceiling.
+    let facing = print("facing");
+    if facing.is_ok() {
+        assert_qpdf_check(&printed);
+        assert_qpdf_page_count(&printed, "1");
+        let _ = fs::remove_file(&printed);
+    } else {
+        let envelope: Value = serde_json::from_slice(&facing.error).unwrap();
+        assert_eq!(envelope["code"], "too-large");
+        assert!(!printed.exists());
+    }
 
     let output = print("single");
     assert!(

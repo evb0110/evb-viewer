@@ -106,7 +106,7 @@ A branch dispatch builds and checks both AppX files without uploading or install
   no Next; any other 503 is an outage. A newest Next
   that the reader skipped, or that did not start, does not hold the move back.
   On macOS the helper of Next installs it like any update, so an EVB Viewer that
-  was there comes back if the new one ends before its first page. On Windows the
+  was there comes back if the new one ends before its start is usable. On Windows the
   setup and on Linux the package manager deletes the previous version, as in
   every update there.
 - `latest-mac.yml` must not carry `minimumSystemVersion` yet, also not the one of

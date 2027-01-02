@@ -262,9 +262,8 @@ struct OpenTabMenu {
 pub struct WorkspaceHandle(WindowHandle<ui::Root>);
 
 impl WorkspaceHandle {
-    /// `window` when it is a workspace window. Only `open_window` below
-    /// gives a window the library root, so the root's type is enough, and
-    /// a window being updated (whose root cannot be read) still qualifies.
+    /// A workspace window, including one being updated whose root cannot be read.
+    /// Session enumeration excludes the temporary opening view first.
     pub fn of(window: AnyWindowHandle) -> Option<Self> {
         window.downcast::<ui::Root>().map(Self)
     }
@@ -343,6 +342,79 @@ pub(crate) fn escape_fullscreen(window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+/// The first window while the locked store or the session claim still awaits a drive.
+/// This has no tabs, checkpoint, activation target or update health signal.
+struct OpeningView;
+
+impl Render for OpeningView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = &cx.global::<Settings>().active;
+        let theme = Theme::new(settings.dark);
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .bg(theme.chrome)
+            .text_color(theme.muted)
+            .child(ui::motion::icon("ph:circle-notch", px(16.), theme.primary))
+            .child(settings.strings.text("combinePdf.opening").to_owned())
+    }
+}
+
+type OpeningTask = gpui::Task<gpui::Result<WindowHandle<ui::Root>>>;
+
+struct FirstWindow {
+    _delay: gpui::Task<()>,
+    // Own the request directly. Dropping a task awaiting it only drops its future on a later poll.
+    _open: Option<OpeningTask>,
+    handle: Option<AnyWindowHandle>,
+}
+impl gpui::Global for FirstWindow {}
+
+pub(super) fn opening(cx: &App) -> Option<WindowId> {
+    cx.try_global::<FirstWindow>()?
+        .handle
+        .map(|handle| handle.window_id())
+}
+
+pub(crate) fn show_if_slow(
+    place: Option<Placement>,
+    size: Option<(f32, f32)>,
+    delay: Duration,
+    close: Rc<std::cell::Cell<bool>>,
+    cx: &mut App,
+) {
+    let show = cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        cx.update(|cx| {
+            let place = place.or_else(|| cx.global::<Settings>().placement());
+            let (display, bounds) = Placement::opening(place, size, cx);
+            let options = window_options(Frame::chosen(cx), display, bounds, true);
+            let activate = !options.show && options.focus;
+            let open = cx.open_window(options, move |window, cx| {
+                cx.global_mut::<FirstWindow>().handle = Some(window.window_handle());
+                if activate {
+                    window.activate_window();
+                }
+                window.on_window_should_close(cx, move |_, _| {
+                    close.set(true);
+                    false
+                });
+                let view = cx.new(|_| OpeningView);
+                cx.new(|cx| ui::root(view, window, cx))
+            });
+            cx.global_mut::<FirstWindow>()._open = Some(open);
+        });
+    });
+    cx.set_global(FirstWindow {
+        _delay: show,
+        _open: None,
+        handle: None,
+    });
+}
+
 /// Opens a workspace window whose root wraps the view `build` makes.
 fn open_window(
     placement: Option<Placement>,
@@ -350,7 +422,7 @@ fn open_window(
     cx: &mut App,
     build: impl FnOnce(Placement, &mut Window, &mut Context<WorkspaceWindow>) -> WorkspaceWindow
     + 'static,
-) -> gpui::Task<gpui::Result<WindowHandle<ui::Root>>> {
+) -> OpeningTask {
     session::window_opens(cx);
     // The `systemTitleBar` setting chooses how a window is built when it opens.
     let frame = Frame::chosen(cx);
@@ -363,16 +435,30 @@ fn open_window(
     if let Err(error) = crate::store::drill::point("open-workspace-window") {
         return gpui::Task::ready(Err(error.into()));
     }
-    cx.open_window(options, move |window, cx| {
-        // A quit can also come while the system makes the window.
+    let make = move |window: &mut Window, cx: &mut App| {
         session::window_opens(cx);
+        cx.defer(crate::application::update::window_made);
+        cx.new(|cx| WorkspaceWindow {
+            frame,
+            ..build(initial, window, cx)
+        })
+    };
+    // The claim maps oldest first. Reuse that first window in place and let
+    // the remaining ones open above it, in normal order.
+    if cx.has_global::<FirstWindow>()
+        && let Some(handle) = cx.remove_global::<FirstWindow>().handle
+    {
+        return gpui::Task::ready(handle.update(cx, |_, window, cx| {
+            let workspace = make(window, cx);
+            window.replace_root(cx, |window, cx| ui::root(workspace, window, cx));
+            handle.downcast::<ui::Root>().unwrap()
+        }));
+    }
+    cx.open_window(options, move |window, cx| {
         if activate {
             window.activate_window();
         }
-        let workspace = cx.new(|cx| WorkspaceWindow {
-            frame,
-            ..build(initial, window, cx)
-        });
+        let workspace = make(window, cx);
         cx.new(|cx| ui::root(workspace, window, cx))
     })
 }
@@ -1872,7 +1958,7 @@ impl WorkspaceWindow {
 
     fn reveal_in_folder(&self, tab: &str, cx: &mut App) {
         if let Some(path) = self.tabs.get(tab).and_then(|v| v.read(cx).file(cx)) {
-            let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+            crate::shell::reveal::reveal_in_folder(&path, cx);
         }
     }
 
@@ -2614,7 +2700,7 @@ impl WorkspaceWindow {
             let toasts = self.toasts.downgrade();
             item = item
                 .action(ui::ToastAction::new("show-unproved", show, move |_, cx| {
-                    let _ = crate::shell::reveal::reveal_in_folder(&shown, cx);
+                    crate::shell::reveal::reveal_in_folder(&shown, cx);
                 }))
                 .action(ui::ToastAction::new(
                     "settle-unproved",
@@ -2709,12 +2795,23 @@ impl WorkspaceWindow {
                     "show-old",
                     strings.text("nextImport.showOldFolder").to_owned(),
                     move |window, cx| {
-                        if left
-                            .iter()
-                            .all(|folder| shell::reveal::reveal_in_folder(folder, cx).is_ok())
-                        {
-                            let _ = host.update(cx, |host, cx| host.dismiss(id, window, cx));
-                        }
+                        let left = left.clone();
+                        let host = host.clone();
+                        let handle = window.window_handle();
+                        cx.spawn(async move |cx| {
+                            for folder in &left {
+                                if shell::reveal::reveal_in_folder_async(folder, cx)
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            let _ = cx.update_window(handle, |_, window, cx| {
+                                let _ = host.update(cx, |host, cx| host.dismiss(id, window, cx));
+                            });
+                        })
+                        .detach();
                     },
                 ))
             }
@@ -2781,16 +2878,14 @@ impl WorkspaceWindow {
                             "open-next-folder",
                             strings.text("nextImport.openFolder").to_owned(),
                             move |_, cx| {
-                                if folder.is_dir() {
-                                    let _ = shell::reveal::open_saved_file(&folder, cx);
-                                }
+                                shell::reveal::open_existing_folder(&folder, cx);
                             },
                         )),
                     Some(NextApp::Hidden(path)) => item.action(ui::ToastAction::new(
                         "show-hidden-next",
                         strings.text("nextImport.showInFinder").to_owned(),
                         move |_, cx| {
-                            let _ = shell::reveal::reveal_in_folder(&path, cx);
+                            shell::reveal::reveal_in_folder(&path, cx);
                         },
                     )),
                     Some(NextApp::Installed(_app)) => {
@@ -2799,7 +2894,7 @@ impl WorkspaceWindow {
                             "show-next",
                             strings.text("nextImport.showInFinder").to_owned(),
                             move |_, cx| {
-                                let _ = shell::reveal::reveal_in_folder(&_app, cx);
+                                shell::reveal::reveal_in_folder(&_app, cx);
                             },
                         ));
                         #[cfg(windows)]
@@ -7184,16 +7279,6 @@ impl Render for WorkspaceWindow {
         let root = div()
             .id("workspace")
             .relative()
-            .when(crate::application::update::start_is_open(cx), |root| {
-                root.child(
-                    canvas(
-                        |_, _, _| (),
-                        |_, (), _, cx| crate::application::update::window_painted(cx),
-                    )
-                    .absolute()
-                    .size_0(),
-                )
-            })
             .key_context("Workspace")
             .capture_key_up(
                 cx.listener(|workspace, event, _, cx| workspace.chrome.scan_key_up(event, cx)),

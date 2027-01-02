@@ -2626,6 +2626,7 @@ export default {
         waitsForDraft: 'Redémarrage dès que le message à l’Assistant sera envoyé ou effacé.',
         waitsForFullscreen: 'Redémarrage dès que vous quitterez le plein écran.',
         waitsForCombine: 'Redémarrage dès que la liste à combiner sera vide.',
+        waitsForOptimize: 'Redémarrage dès que la copie optimisée sera enregistrée ou supprimée.',
         waitsForPause: 'Redémarrage après une courte pause.',
         restartNow: 'Redémarrer maintenant',
         readyTitle: 'Mise à jour prête à installer',
@@ -2989,6 +2990,8 @@ export default {
             timeout: 'L’opération OCR a expiré après 30 minutes',
             start: 'Impossible de démarrer l’OCR',
             noPdfData: 'Aucune donnée PDF ou chemin dans la réponse',
+            checkSource: 'Impossible de lire le PDF original pour vérifier la copie. Rétablissez l’accès au fichier et réessayez.',
+            checkCopy: 'La vérification de la nouvelle copie a échoué. Le PDF original est intact. Réessayez.',
             createSearchablePdf: 'Impossible de créer le PDF interrogeable',
             documentChanged: 'Le document a changé pendant l’OCR ; les résultats n’ont donc pas été appliqués. Relancez l’OCR.',
             fileChanged:

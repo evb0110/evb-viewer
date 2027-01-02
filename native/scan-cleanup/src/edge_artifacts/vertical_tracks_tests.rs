@@ -1681,3 +1681,101 @@ fn slanted_divider_cannot_round_outward_onto_unchecked_color() {
     }
     assert!(erased.is_empty(), "erased colored stems at {erased:?}");
 }
+
+/// An open book on a scanner bed: the outline of its leaves runs into a wide
+/// binding bar, which steps aside below the leaves and, with `head`, above.
+fn book_on_a_bar(head: bool) -> Sheet {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(592, 50, 14, 700, 0);
+    sheet.fill(606, 750, 26, 50, 0);
+    if head {
+        sheet.fill(590, 0, 26, 50, 0);
+    }
+    for y in [48, 748] {
+        sheet.fill(60, y, 1080, 2, 0);
+    }
+    for x in [60, 1138] {
+        sheet.fill(x, 48, 2, 702, 0);
+    }
+    sheet
+}
+
+#[test]
+fn a_bar_under_the_book_and_the_edge_of_its_leaves_go_even_as_one_outline() {
+    let (ownership, mask) = book_on_a_bar(true).ownership(&[600.0]);
+    let cut = ownership.cutter_support_mask(WIDTH, HEIGHT);
+    for y in 0..HEIGHT {
+        let bar = match y {
+            0..50 => 592..614,
+            50..750 => 594..604,
+            _ => 608..630,
+        };
+        assert!(bar.clone().all(|x| cut.get(x, y)), "row {y} blocks the cut");
+        // Beside the edges of the leaves the removal may leave a stub.
+        if y.abs_diff(49) > 8 && y.abs_diff(749) > 8 {
+            assert!(bar.clone().all(|x| mask.get(x, y)), "row {y} keeps the bar");
+        }
+    }
+    for (x, y) in [(300, 48), (900, 748), (60, 400), (1138, 400)] {
+        assert!(mask.get(x, y), "the edge of the leaves stays");
+    }
+    assert!(!covers_any(&mask, 100, 80, 391, 620) && !covers_any(&mask, 700, 80, 391, 620));
+
+    // A divided printed frame does not leave the sheet at both ends.
+    let (ownership, mask) = book_on_a_bar(false).ownership(&[600.0]);
+    assert!(!covers_any(&mask, 592, 60, 14, 680));
+    assert!(!covers_any(
+        &ownership.cutter_support_mask(WIDTH, HEIGHT),
+        592,
+        60,
+        14,
+        680
+    ));
+}
+
+#[test]
+fn a_bar_whose_slit_passes_for_a_divider_goes_in_its_whole_width() {
+    let mut sheet = Sheet::new().text_blocks();
+    let bar = |y: usize| {
+        let (left, width) = if (50..750).contains(&y) {
+            (597, 8)
+        } else {
+            (588, 26)
+        };
+        left + y / 40..left + y / 40 + width
+    };
+    for y in 0..HEIGHT {
+        sheet.fill(bar(y).start, y, bar(y).len(), 1, 0);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for y in (0..HEIGHT).filter(|y| y.abs_diff(50) > 8 && y.abs_diff(750) > 8) {
+        assert!(bar(y).all(|x| mask.get(x, y)), "row {y} keeps the bar");
+    }
+    assert!(!covers_any(&mask, 100, 80, 391, 620) && !covers_any(&mask, 700, 80, 391, 620));
+}
+
+#[test]
+fn a_frame_printed_across_a_bar_of_one_width_is_not_the_edge_of_the_leaves() {
+    let mut sheet = book_on_a_bar(true);
+    sheet.fill(588, 0, 30, 48, 255);
+    sheet.fill(604, 750, 30, 50, 255);
+    sheet.fill(592, 0, 14, HEIGHT, 0);
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for (x, y) in [(300, 48), (900, 748), (60, 400), (1138, 400)] {
+        assert!(!mask.get(x, y), "the frame at {x}, {y} was taken");
+    }
+}
+
+#[test]
+fn an_outer_strip_that_leans_out_of_its_corridor_is_owned_to_its_end() {
+    let mut sheet = Sheet::new().text_blocks();
+    let left = |y: usize| 30 + y * 22 / HEIGHT;
+    for y in 0..HEIGHT {
+        sheet.fill(left(y), y, 14, 1, 120);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for y in (10..HEIGHT - 10).step_by(20) {
+        assert!((left(y)..left(y) + 14).all(|x| mask.get(x, y)), "row {y}");
+    }
+    assert!(!covers_any(&mask, 100, 80, 391, 620));
+}

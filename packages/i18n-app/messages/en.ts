@@ -2577,6 +2577,7 @@ export default {
         waitsForDraft: 'Restarts when the Assistant message is sent or cleared.',
         waitsForFullscreen: 'Restarts when you leave full screen.',
         waitsForCombine: 'Restarts when the Combine list is empty.',
+        waitsForOptimize: 'Restarts once the optimized copy is saved or discarded.',
         waitsForPause: 'Restarts after a short pause.',
         restartNow: 'Restart now',
         readyTitle: 'Update ready to install',
@@ -2922,6 +2923,8 @@ export default {
             timeout: 'OCR operation timed out after 30 minutes',
             start: 'Could not start OCR',
             noPdfData: 'No PDF data or path in response',
+            checkSource: 'Could not read the original PDF to check the copy. Make it available and try again.',
+            checkCopy: 'The new copy failed the check. The original PDF is unchanged. Try again.',
             createSearchablePdf: 'Could not create a searchable PDF',
             documentChanged: 'The document changed during OCR, so the results were not applied. Run OCR again.',
             fileChanged:

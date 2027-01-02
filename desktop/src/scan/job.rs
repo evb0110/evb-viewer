@@ -779,12 +779,16 @@ pub fn convert_job(options: &Options, records: &Records, pages: Option<&[u32]>) 
     job
 }
 
+/// The book stages its private input before announcing that a page can run beside it.
+pub type PreparedInput = std::sync::OnceLock<(engine::Scratch, PathBuf)>;
+
 /// What a cleanup reads: the bytes, the choices, the detection records that fit them, and the pages
 /// (every page when none).
 pub struct Cleanup<'a> {
     pub storage: jobs::Storage,
     pub basis: &'a Basis,
     pub output_edits: Option<&'a crate::pilot_edit::OutputEdits>,
+    pub prepared: Option<&'a PreparedInput>,
     pub options: &'a Options,
     pub records: &'a Records,
     pub pages: Option<&'a [u32]>,
@@ -803,6 +807,7 @@ pub fn convert(
         mut storage,
         basis,
         output_edits,
+        prepared,
         options,
         records,
         pages,
@@ -823,32 +828,42 @@ pub fn convert(
         return Err(None);
     }
     let unless_stopped = |error| (!stop.stopped()).then_some(error);
-    if let jobs::Storage::Browsing(_, left) = &mut storage {
+    let local = PreparedInput::new();
+    let staged = prepared.unwrap_or(&local);
+    let mut budget = match &mut storage {
+        jobs::Storage::Browsing(_, left) => Some(left),
+        _ => None,
+    };
+    let private = staged
+        .get()
+        .map(|(_, path)| path)
+        .or_else(|| basis.file_revision.as_ref().map(|_| &basis.input));
+    if let (Some(left), Some(path)) = (budget.as_deref_mut(), private) {
         let deferred = || {
             Some(engine::Error::new(
                 "deferred",
                 "Private copy exceeds scan budget",
             ))
         };
-        // Only speculate when staging has a definite bound. Unsaved PDF edits
-        // can embed arbitrary pictures and require an uncapped private rewrite.
-        if output_edits.is_some_and(|edits| edits.needs_write()) {
-            return Err(deferred());
-        }
-        if basis.file_revision.is_some() {
-            let len = basis.input.metadata().map_err(|_| deferred())?.len();
-            *left = left.checked_sub(len).ok_or_else(deferred)?;
+        let len = path.metadata().map_err(|_| deferred())?.len();
+        *left = left.checked_sub(len).ok_or_else(deferred)?;
+    }
+    if staged.get().is_none() {
+        let (source, input) = basis
+            .conversion_input(stop, progress)
+            .map_err(unless_stopped)?;
+        #[cfg(test)]
+        crate::store::drill::point("scan-input-checked").unwrap();
+        let (edited, input) = match output_edits {
+            Some(edits) => edits.apply(&input, stop, budget).map_err(unless_stopped)?,
+            None => (None, input),
+        };
+        if let Some(copy) = edited.or(source) {
+            staged.get_or_init(|| (copy, input));
         }
     }
-    let (_source, input) = basis
-        .conversion_input(stop, progress)
-        .map_err(unless_stopped)?;
-    #[cfg(test)]
-    crate::store::drill::point("scan-input-checked").unwrap();
-    let (_edited, input) = match output_edits {
-        Some(edits) => edits.apply(&input, stop).map_err(unless_stopped)?,
-        None => (None, input),
-    };
+    // An unchanged leased revision needs no scratch and each job holds its own lease.
+    let input = staged.get().map_or(&basis.input, |(_, path)| path).clone();
     // The reader looks at this one page and waits for it.
     let short = pages.is_some() && matches!(storage, jobs::Storage::Browsing(..));
     let (output, report) = supervisor.run_with_progress_named(
@@ -1030,6 +1045,7 @@ mod tests {
                 storage: jobs::Storage::Resume,
                 basis: &basis,
                 output_edits: None,
+                prepared: None,
                 options: &options,
                 records: &records,
                 pages: None,

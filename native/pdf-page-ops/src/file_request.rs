@@ -129,6 +129,11 @@ pub trait FileRequestIo: Clone {
         Some(bytes)
     }
 
+    /// Memory allowance for this request in MiB, when supplied by the host.
+    fn memory_mb(&self) -> Option<usize> {
+        None
+    }
+
     /// Reports progress `(completed, total)` and returns `Interrupted` if cancelled.
     fn progress(&self, _completed: u32, _total: u32) -> io::Result<()> {
         Ok(())
@@ -1417,6 +1422,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             len,
             pages,
             tail,
+            self.host.memory_mb(),
             |revision| self.append_to_source_file(len, revision),
             self.sink(),
         )?;

@@ -2634,6 +2634,7 @@ export default {
         waitsForDraft: 'Neustart, sobald die Nachricht an den Assistant gesendet oder gelöscht ist.',
         waitsForFullscreen: 'Neustart, sobald Sie den Vollbildmodus verlassen.',
         waitsForCombine: 'Neustart, sobald die Liste zum Zusammenführen leer ist.',
+        waitsForOptimize: 'Neustart, sobald die optimierte Kopie gespeichert oder verworfen ist.',
         waitsForPause: 'Neustart nach einer kurzen Pause.',
         restartNow: 'Jetzt neu starten',
         readyTitle: 'Update bereit zur Installation',
@@ -3014,6 +3015,9 @@ export default {
             timeout: 'OCR-Vorgang nach 30 Minuten abgelaufen',
             start: 'OCR konnte nicht gestartet werden',
             noPdfData: 'Keine PDF-Daten oder kein Pfad in der Antwort',
+            checkSource:
+                'Die Originaldatei war für den Vergleich nicht lesbar. Stellen Sie den Zugriff wieder her und versuchen Sie es erneut.',
+            checkCopy: 'Die neue Kopie hat die Prüfung nicht bestanden. Das Original blieb unverändert. Versuchen Sie es erneut.',
             createSearchablePdf: 'Durchsuchbares PDF konnte nicht erstellt werden',
             documentChanged:
                 'Das Dokument wurde während der OCR geändert, daher wurden die Ergebnisse nicht angewendet. Führen Sie OCR erneut aus.',

@@ -163,6 +163,11 @@ pub(crate) fn analyze_page(
                             &crop_binary(text_mask, analysis_region),
                             &crop_binary(text_vicinity_mask, analysis_region),
                             &picture_mask,
+                            prepared
+                                .written_columns
+                                .as_ref()
+                                .map(|mask| crop_binary(mask, analysis_region))
+                                .as_ref(),
                         )
                     })
             } else {
@@ -540,6 +545,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
         tone_preservation_alpha: analysis.tone_preservation_alpha.clone(),
         text_mask: analysis.text_mask.clone(),
         text_vicinity_mask: analysis.text_vicinity_mask.clone(),
+        written_columns: analysis.written_columns.clone(),
         leaf_kinds: analysis.leaf_kinds.clone(),
         output_mode_recommendation: analysis.output_mode_recommendation,
         preserve_confirmed_photo_tones: analysis.preserve_confirmed_photo_tones,
@@ -781,6 +787,7 @@ struct LeafEvidence {
     spatial_tone_mask: Option<Arc<BinaryImage>>,
     text_mask: Option<Arc<BinaryImage>>,
     text_vicinity_mask: Option<Arc<BinaryImage>>,
+    written_columns: Option<Arc<BinaryImage>>,
     content_picture_mask: Option<Arc<BinaryImage>>,
     picture_mask: Option<Arc<BinaryImage>>,
     tonal_protection_mask: Option<Arc<BinaryImage>>,
@@ -963,6 +970,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         protected_text_blocks,
         text_mask,
         text_vicinity_mask,
+        written_columns,
         trusted_mrc_owned_tone_mask,
     } = prepare_content_text_evidence(ContentTextEvidenceInput {
         half,
@@ -1105,6 +1113,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         spatial_tone_mask,
         text_mask,
         text_vicinity_mask,
+        written_columns,
         content_picture_mask,
         picture_mask,
         tonal_protection_mask,
@@ -1141,6 +1150,7 @@ struct ContentTextEvidenceOutput {
     protected_text_blocks: Vec<ContentBlockEvidence>,
     text_mask: Option<Arc<BinaryImage>>,
     text_vicinity_mask: Option<Arc<BinaryImage>>,
+    written_columns: Option<Arc<BinaryImage>>,
     trusted_mrc_owned_tone_mask: Option<Arc<BinaryImage>>,
 }
 
@@ -1183,16 +1193,23 @@ fn prepare_content_text_evidence(
             Some(resolve_wolf_25(layout_wolf, layout_normalized)),
         )
     });
-    let (text_line_count, median_line_height, protected_text_blocks, text_mask, text_vicinity_mask) =
-        content_evidence.map_or((0, 0, Vec::new(), None, None), |evidence| {
-            (
-                evidence.text_line_count,
-                evidence.median_line_height,
-                evidence.protected_blocks,
-                Some(Arc::new(evidence.text_mask)),
-                Some(Arc::new(evidence.text_vicinity_mask)),
-            )
-        });
+    let (
+        text_line_count,
+        median_line_height,
+        protected_text_blocks,
+        text_mask,
+        text_vicinity_mask,
+        written_columns,
+    ) = content_evidence.map_or((0, 0, Vec::new(), None, None, None), |evidence| {
+        (
+            evidence.text_line_count,
+            evidence.median_line_height,
+            evidence.protected_blocks,
+            Some(Arc::new(evidence.text_mask)),
+            Some(Arc::new(evidence.text_vicinity_mask)),
+            evidence.written_columns.map(Arc::new),
+        )
+    });
     let mut trusted_mrc_owned_tone_mask = None;
     if let Some(trusted_tone) = trusted_mrc_tone_mask {
         let carved = carve_trusted_mrc_tone_owner_for_leaf(
@@ -1218,6 +1235,7 @@ fn prepare_content_text_evidence(
         protected_text_blocks,
         text_mask,
         text_vicinity_mask,
+        written_columns,
         trusted_mrc_owned_tone_mask,
     }
 }
@@ -2915,6 +2933,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             mode.tone_preservation_alpha.as_ref()
         }),
         text_mask: leaf(|leaf| leaf.text_mask.as_ref()),
+        written_columns: leaf(|leaf| leaf.written_columns.as_ref()),
         text_vicinity_mask,
         acquisition_edge_mask,
         perception_outside_mask: perception_outside_unprotected,
