@@ -380,12 +380,147 @@ describe('browser recovery diagnostics', () => {
             (value) => value,
             () => false,
         );
-        expect.soft(outcome, 'true acknowledges a checkpoint whose drafts were never written').toBe(false);
+        expect(outcome, 'true acknowledges a checkpoint whose drafts were never written').toBe(false);
         if (mode === 'rejects') {
             expect.soft(diagnostics()).toContain(ref);
             expect(diagnostics()).toContain('NotReadableError injected durable-entry lookup');
         }
     });
+
+    it('refuses unwritten drafts on a memory-only document so recovery warns the reader while still allowing clears', async () => {
+        const { store, repo, api } = await recovery();
+        vi.spyOn(store.port, 'copyIn').mockRejectedValue(new DOMException('No space left', 'QuotaExceededError'));
+        const sourceRef = await repo.registerFile(new File(['%PDF-1.7'], 'full-disk.pdf', { type: 'application/pdf' }));
+        const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
+        const workingEntry = await repo.requireEntry(workingRef);
+        expect(workingEntry.memoryOnly).toBe(true);
+
+        const { effectScope, ref: vueRef, shallowRef } = await import('vue');
+        const { AnnotationStore } = await import('@app/modules/pdf-viewer/annotations/domain/annotationStore');
+        const { captureCanonicalAnnotationRecovery } = await import('@app/modules/pdf-viewer/annotations/domain/annotationRecovery');
+        const { asAnnotationId } = await import('@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity');
+        const { requirePageIndex } = await import('@contracts/pageNumbers');
+        const { createWorkspaceDocumentRecovery } = await import('@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery');
+        const platformWindowTabs = await import('@app/utils/platformWindowTabs');
+        vi.spyOn(platformWindowTabs, 'getWindowTabsCapability').mockReturnValue({
+            setDocumentDrafts: api.setBrowserDocumentDrafts,
+        } as never);
+        const annotationStore = new AnnotationStore();
+        const reportFailure = vi.fn();
+        const scope = effectScope();
+        try {
+            const snapshot = vueRef({
+                phase: 'presented' as const,
+                identity: {
+                    documentInstanceId: 'memory-only-instance',
+                    workingCopyPath: workingRef,
+                    revisionInfo: { token: repo.tokenOf(workingEntry) },
+                },
+            });
+            const recoveryOwner = scope.run(() =>
+                createWorkspaceDocumentRecovery({
+                    controller: { snapshot } as never,
+                    pdfViewer: () => null,
+                    pdfDocumentAnnotations: {
+                        application: shallowRef({ store: annotationStore }),
+                        textBoxDrafts: new Map(),
+                        captureCanonicalRecovery: () => captureCanonicalAnnotationRecovery(annotationStore),
+                        joinRead: () => null,
+                        commentsStatus: vueRef('ready'),
+                    } as never,
+                    annotations: {
+                        captureAnnotationNoteDrafts: () => [],
+                        getAnnotationNoteDraftsChangeSignature: () => [],
+                        restoreAnnotationNoteDraft: vi.fn(),
+                    } as never,
+                    metadata: {
+                        bookmarkState: { bookmarkItems: vueRef([]) },
+                        pageLabelState: { pageLabelRanges: vueRef([]) },
+                        captureRecovery: () => ({}),
+                    } as never,
+                    reportFailure,
+                }),
+            )!;
+            annotationStore.createTextBox({
+                kind: 'text-box',
+                identity: { id: asAnnotationId('memory-only-box') },
+                pageIndex: requirePageIndex(0),
+                revision: 0,
+                persistedRevision: -1,
+                deleted: false,
+                createdAt: null,
+                modifiedAt: null,
+                author: null,
+                text: 'Unsaved on full disk',
+                rect: {
+                    left: 0.1,
+                    top: 0.1,
+                    width: 0.2,
+                    height: 0.1,
+                },
+                rotation: 0,
+                fontSize: 14,
+                color: null,
+            });
+
+            await expect(recoveryOwner.commitDrafts()).rejects.toThrow('Document drafts could not be stored for the current revision');
+            expect(reportFailure).toHaveBeenCalledOnce();
+            await expect(
+                api.setBrowserDocumentDrafts({
+                    artifactId: 'document-drafts',
+                    documentInstanceId: 'memory-only-instance',
+                    workingCopyRef: workingRef,
+                    workingByteRevision: repo.tokenOf(workingEntry),
+                    annotationMutationGeneration: 2,
+                }),
+            ).resolves.toBe(true);
+        } finally {
+            scope.stop();
+        }
+    });
+
+    it.each([
+        ['chromium', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36', 1],
+        ['firefox', 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0', 0],
+    ] as const)(
+        'requests persistent storage silently once on first unsaved work in %s and never on open',
+        async (_browser, userAgent, expectedCalls) => {
+            const persisted = vi.fn(async () => false);
+            const persist = vi.fn(async () => true);
+            vi.stubGlobal('navigator', {
+                userAgent,
+                storage: {
+                    persisted,
+                    persist,
+                },
+            });
+            try {
+                const { repo, api } = await recovery();
+                const sourceRef = await repo.registerFile(new File(['%PDF-1.7'], 'paper.pdf', { type: 'application/pdf' }));
+                const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
+                const workingEntry = await repo.requireEntry(workingRef);
+                const revision = repo.tokenOf(workingEntry);
+
+                await Promise.resolve();
+                expect(persist).not.toHaveBeenCalled();
+
+                await expect(
+                    api.setBrowserDocumentDrafts(documentDraft('instance-persist', workingRef, revision, 1, 'First edit')),
+                ).resolves.toBe(true);
+                await Promise.resolve();
+                await Promise.resolve();
+                await vi.waitFor(() => expect(persist).toHaveBeenCalledTimes(expectedCalls));
+
+                await expect(
+                    api.setBrowserDocumentDrafts(documentDraft('instance-persist', workingRef, revision, 2, 'Second edit')),
+                ).resolves.toBe(true);
+                await Promise.resolve();
+                expect(persist).toHaveBeenCalledTimes(expectedCalls);
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        },
+    );
 
     async function closedWindowDraft(store: IDocumentStore, layout: unknown = null) {
         const ref = createBrowserDocumentRef('copy.pdf', 'copy-directory');

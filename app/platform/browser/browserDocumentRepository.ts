@@ -1658,8 +1658,35 @@ export class BrowserDocumentStore {
         return entry;
     }
 
+    private persistentStorageRequested = false;
+
+    private requestSilentPersistentStorage() {
+        if (this.persistentStorageRequested || typeof navigator === 'undefined') {
+            return;
+        }
+        const storage = navigator.storage;
+        if (typeof storage?.persist !== 'function') {
+            return;
+        }
+        const ua = navigator.userAgent ?? '';
+        // Firefox/Gecko shows a permission dialog on storage.persist(); only ask where it is silent.
+        if (/Firefox\//iu.test(ua) || (/Gecko\/\d/iu.test(ua) && !/like Gecko/iu.test(ua))) {
+            this.persistentStorageRequested = true;
+            return;
+        }
+        this.persistentStorageRequested = true;
+        void Promise.resolve(typeof storage.persisted === 'function' ? storage.persisted() : false)
+            .catch(() => false)
+            .then((alreadyPersisted) => (alreadyPersisted ? true : storage.persist()))
+            .catch(() => false);
+    }
+
     public async nameEdited(entry: IBrowserDocumentEntry): Promise<boolean> {
-        return Boolean(entry.doc && !entry.memoryOnly && (await this.onDirectoryEdited(entry.doc.id)) !== false);
+        if (!entry.doc || entry.memoryOnly) {
+            return false;
+        }
+        this.requestSilentPersistentStorage();
+        return (await this.onDirectoryEdited(entry.doc.id)) !== false;
     }
 
     private async hold(entry: IBrowserDocumentEntry) {

@@ -338,8 +338,9 @@ export async function setBrowserDocumentDrafts(drafts: IWorkspaceCheckpointAnnot
               return undefined;
           })
         : null;
-    // Unwritten drafts are never acknowledged.
-    if (entry === undefined || (entry === null && drafts.payload !== undefined)) {
+    const clear = drafts.payload === undefined;
+    // Unwritten drafts are never acknowledged, including when storage fell back to memory-only.
+    if (entry === undefined || (!clear && (!entry?.doc || entry.memoryOnly))) {
         return false;
     }
     if (!entry?.doc || entry.memoryOnly) {
@@ -353,7 +354,6 @@ export async function setBrowserDocumentDrafts(drafts: IWorkspaceCheckpointAnnot
     if (state.current?.foreign === 'staged') {
         return false;
     }
-    const clear = drafts.payload === undefined;
     if (clear && state.drafts === undefined) {
         return true;
     }
