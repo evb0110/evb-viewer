@@ -86,6 +86,16 @@ impl TileKey {
             && self.scale == other.scale
             && self.raster == other.raster
     }
+
+    /// Whether `other` is this rectangle, or a part of this row of the same page raster.
+    pub fn holds(&self, other: &Self) -> bool {
+        let [x, y, width, height] = self.rect;
+        let [left, top, part, tall] = other.rect;
+        self.same_raster(other)
+            && (y, height) == (top, tall)
+            && x <= left
+            && left + part <= x + width
+    }
 }
 
 /// One exact, lower-resolution whole-page raster for the existing sharp picture.
@@ -409,16 +419,35 @@ pub struct Counts {
     pub partial_visible_tile_frames: u64,
 }
 
+/// Less than this is one picture at the most: the Mac maps larger buffers afresh each time.
+const ROW_BYTES: u64 = 8 * 1024 * 1024;
+
+/// One request at the reader with the cells its picture fills, from left to right: one, or
+/// the missing neighbours of a row that is read ahead.
 #[derive(Debug)]
 struct InFlight {
-    key: TileKey,
+    cells: VecDeque<Cell>,
     generation: u64,
     base: bool,
+}
+
+#[derive(Debug)]
+struct Cell {
+    key: TileKey,
     /// When `Some`, this decoding request was withdrawn from the reader and
     /// detached from `entries` so returning to `key` can dispatch a fresh
     /// request immediately while this CPU lease stays charged until the
     /// abandoned reply or cancellation arrives.
     abandoned_lease: Option<Lease>,
+}
+
+impl Cell {
+    fn new(key: &TileKey) -> Self {
+        Self {
+            key: key.clone(),
+            abandoned_lease: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -620,8 +649,8 @@ impl<I> Tiles<I> {
         for (_, l, _) in &self.draining {
             pending = pending.saturating_add(lease_bytes(l));
         }
-        for s in &self.in_flight {
-            pending = pending.saturating_add(s.abandoned_lease.as_ref().map_or(0, lease_bytes));
+        for lease in self.abandoned() {
+            pending = pending.saturating_add(lease_bytes(lease));
         }
         if pending > 0 && fits(ledger.pool().total_used().saturating_sub(pending)) {
             for (k, e) in &mut self.entries {
@@ -1134,11 +1163,26 @@ impl<I> Tiles<I> {
 
     /// Tiles given up still hold bytes that a later frame or reply frees.
     fn bytes_coming_back(&self) -> bool {
-        !self.draining.is_empty()
-            || self
-                .in_flight
-                .iter()
-                .any(|slot| slot.abandoned_lease.is_some())
+        !self.draining.is_empty() || self.abandoned().next().is_some()
+    }
+
+    fn cells(&self) -> impl Iterator<Item = &Cell> {
+        self.in_flight.iter().flat_map(|slot| &slot.cells)
+    }
+
+    fn abandoned(&self) -> impl Iterator<Item = &Lease> {
+        self.cells()
+            .filter_map(|cell| cell.abandoned_lease.as_ref())
+    }
+
+    fn sent(&mut self, key: &TileKey, generation: u64, base: bool) {
+        self.entries.get_mut(key).expect("found").state = State::Decoding;
+        self.in_flight.push_back(InFlight {
+            cells: VecDeque::from([Cell::new(key)]),
+            generation,
+            base,
+        });
+        self.counts.requests += 1;
     }
 
     /// Paged mode: admit read-ahead whole-row atomically in strict direction
@@ -1634,51 +1678,38 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
-        self.in_flight.push_back(InFlight {
-            key: key.clone(),
-            generation,
-            base: false,
-            abandoned_lease: None,
-        });
-        self.counts.requests += 1;
+        self.sent(&key, generation, false);
         Some(key)
     }
 
-    /// The area around the tiles of `key`'s page that are still to be drawn
-    /// for the same view, `[x, y, width, height]` from `key`'s corner. `None`
-    /// for the last one and for thumbnails.
+    /// The area around the visible tiles of `key`'s page that are still to be drawn,
+    /// `[x, y, width, height]` from `key`'s corner. `None` for the last one and for
+    /// everything that is not visible.
     pub fn unfinished_area(&self, key: &TileKey) -> Option<[i32; 4]> {
-        let area = |keys: &[TileKey]| {
-            let [mut left, mut top, width, height] = key.rect;
-            let (mut right, mut bottom) = (left + width, top + height);
-            for other in keys.iter().filter(|other| {
-                other.same_raster(key)
-                    && self.entries.get(*other).is_some_and(|entry| {
-                        matches!(entry.state, State::Reserved | State::Decoding)
-                    })
-            }) {
-                let [x, y, width, height] = other.rect;
-                (left, top) = (left.min(x), top.min(y));
-                (right, bottom) = (right.max(x + width), bottom.max(y + height));
-            }
-            [left, top, right - left, bottom - top]
-        };
         let visible = &self.plan[..self.viewport_plan_len];
-        let area = if visible.contains(key) {
-            area(visible)
-        } else if self.ahead.contains(key) {
-            area(&self.ahead)
-        } else {
+        if !visible.contains(key) {
             return None;
-        };
-        let [x, y, width, height] = area;
+        }
+        let [mut left, mut top, width, height] = key.rect;
+        let (mut right, mut bottom) = (left + width, top + height);
+        for other in visible.iter().filter(|other| {
+            other.same_raster(key)
+                && self
+                    .entries
+                    .get(*other)
+                    .is_some_and(|entry| matches!(entry.state, State::Reserved | State::Decoding))
+        }) {
+            let [x, y, width, height] = other.rect;
+            (left, top) = (left.min(x), top.min(y));
+            (right, bottom) = (right.max(x + width), bottom.max(y + height));
+        }
+        let area = [left, top, right - left, bottom - top];
         (area != key.rect).then(|| {
             [
-                x as i32 - key.rect[0] as i32,
-                y as i32 - key.rect[1] as i32,
-                width as i32,
-                height as i32,
+                left as i32 - key.rect[0] as i32,
+                top as i32 - key.rect[1] as i32,
+                area[2] as i32,
+                area[3] as i32,
             ]
         })
     }
@@ -1700,23 +1731,16 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| entry.base && matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
-        self.in_flight.push_back(InFlight {
-            key: key.clone(),
-            generation,
-            base: true,
-            abandoned_lease: None,
-        });
-        self.counts.requests += 1;
+        self.sent(&key, generation, true);
         Some(key)
     }
 
     pub fn defer_base(&mut self, generation: u64) {
         if let Some(position) = self.in_flight.iter().position(|slot| {
-            slot.generation == generation && slot.base && slot.abandoned_lease.is_none()
+            slot.generation == generation && slot.base && slot.cells[0].abandoned_lease.is_none()
         }) {
             let slot = self.in_flight.remove(position).expect("positioned");
-            if let Some(entry) = self.entries.get_mut(&slot.key) {
+            if let Some(entry) = self.entries.get_mut(&slot.cells[0].key) {
                 entry.state = State::Reserved;
             }
             self.counts.requests = self.counts.requests.saturating_sub(1);
@@ -1787,11 +1811,11 @@ impl<I> Tiles<I> {
             .iter()
             .find(|slot| slot.generation == generation)
             && slot.base
-            && slot.abandoned_lease.is_none()
+            && slot.cells[0].abandoned_lease.is_none()
             && !cancelled
-            && self.base_plan.contains(&slot.key)
+            && self.base_plan.contains(&slot.cells[0].key)
         {
-            self.base_failures.insert(slot.key.clone());
+            self.base_failures.insert(slot.cells[0].key.clone());
         }
         self.deliver(generation, false, cancelled, ledger);
     }
@@ -1810,15 +1834,51 @@ impl<I> Tiles<I> {
                     .is_some_and(|entry| matches!(entry.state, State::Reserved))
             })?
             .clone();
-        self.entries.get_mut(&key).expect("found").state = State::Decoding;
-        self.in_flight.push_back(InFlight {
-            key: key.clone(),
-            generation,
-            base: false,
-            abandoned_lease: None,
-        });
-        self.counts.requests += 1;
+        self.sent(&key, generation, false);
         Some(key)
+    }
+
+    /// The missing cells beside `key`, which was just asked for, join its request: a row is
+    /// drawn as one picture. Returns the rectangle of them all.
+    pub fn take_row(&mut self, key: TileKey) -> TileKey {
+        let slot = self.in_flight.back_mut().expect("just sent");
+        let mut row = key;
+        while let Some(next) = self.ahead.iter().find(|next| {
+            let [x, y, width, height] = next.rect;
+            let bytes = u64::from(row.rect[2] + width) * u64::from(height) * 4;
+            next.same_raster(&row)
+                && (y, height) == (row.rect[1], row.rect[3])
+                && (x == row.rect[0] + row.rect[2] || x + width == row.rect[0])
+                && bytes < ROW_BYTES
+                && self
+                    .entries
+                    .get(*next)
+                    .is_some_and(|entry| matches!(entry.state, State::Reserved))
+        }) {
+            self.entries.get_mut(next).expect("found").state = State::Decoding;
+            if next.rect[0] < row.rect[0] {
+                row.rect[0] = next.rect[0];
+                slot.cells.push_front(Cell::new(next));
+            } else {
+                slot.cells.push_back(Cell::new(next));
+            }
+            row.rect[2] += next.rect[2];
+        }
+        row
+    }
+
+    /// Where the cells of a request lie in its picture, `[x, width]` each. None for a
+    /// picture that is one cell.
+    pub fn spans(&self, generation: u64) -> Vec<[u32; 2]> {
+        let slot = |slot: &&InFlight| slot.generation == generation && slot.cells.len() > 1;
+        self.in_flight
+            .iter()
+            .find(slot)
+            .map_or_else(Vec::new, |slot| {
+                let left = slot.cells[0].key.rect[0];
+                let span = |cell: &Cell| [cell.key.rect[0] - left, cell.key.rect[2]];
+                slot.cells.iter().map(span).collect()
+            })
     }
 
     /// The next viewport tile request to send, if the policy allows one more in flight.
@@ -1966,23 +2026,24 @@ impl<I> Tiles<I> {
     /// its reply or cancellation arrives so returning to `key` can dispatch a
     /// fresh decode immediately.
     fn abandon_decoding(&mut self, key: &TileKey) {
-        let Some(slot) = self
+        let Some(cell) = self
             .in_flight
             .iter_mut()
-            .find(|slot| slot.abandoned_lease.is_none() && slot.key == *key)
+            .flat_map(|slot| &mut slot.cells)
+            .find(|cell| cell.abandoned_lease.is_none() && cell.key == *key)
         else {
             return;
         };
         if let Some(entry) = self.entries.remove(key) {
-            slot.abandoned_lease = Some(entry.lease);
+            cell.abandoned_lease = Some(entry.lease);
         }
     }
 
-    fn retire_in_flight(&mut self, slot: InFlight, ledger: &mut Ledger) {
-        if let Some(lease) = slot.abandoned_lease {
+    fn retire_in_flight(&mut self, cell: Cell, ledger: &mut Ledger) {
+        if let Some(lease) = cell.abandoned_lease {
             ledger.release(lease);
         } else {
-            let _ = self.retire(&slot.key, ledger);
+            let _ = self.retire(&cell.key, ledger);
         }
     }
 
@@ -2028,10 +2089,9 @@ impl<I> Tiles<I> {
     /// Only requests already sent need interest renewed. The same admission
     /// decision keeps their leases and accepts their replies.
     pub fn reader_plan(&self) -> Vec<TileKey> {
-        self.in_flight
-            .iter()
-            .filter(|slot| slot.abandoned_lease.is_none())
-            .map(|slot| &slot.key)
+        self.cells()
+            .filter(|cell| cell.abandoned_lease.is_none())
+            .map(|cell| &cell.key)
             .chain(self.rail_in_flight.iter().map(|(key, ..)| key))
             .filter(|key| self.still_wanted(key) && !self.refused(key))
             .cloned()
@@ -2066,12 +2126,17 @@ impl<I> Tiles<I> {
     }
 
     /// The view process replies in send order. A tile reply carries no
-    /// page number, so only its queued request can identify that page.
+    /// page number, so only its queued request can identify that page. Of a row it is a
+    /// cell that is still wanted, if there is one.
     pub fn pending(&self, generation: u64) -> Option<&TileKey> {
         self.in_flight
             .iter()
             .find(|slot| slot.generation == generation)
-            .map(|slot| &slot.key)
+            .and_then(|slot| {
+                let mut keys = slot.cells.iter().map(|cell| &cell.key);
+                let first = keys.clone().next();
+                keys.find(|key| self.still_wanted(key)).or(first)
+            })
             .or_else(|| {
                 self.rail_in_flight
                     .iter()
@@ -2085,7 +2150,7 @@ impl<I> Tiles<I> {
         while let Some(item) = self
             .in_flight
             .iter()
-            .find(|item| item.key.document == document)
+            .find(|item| item.cells[0].key.document == document)
         {
             self.cancelled(item.generation, ledger);
         }
@@ -2116,32 +2181,33 @@ impl<I> Tiles<I> {
             .iter()
             .position(|slot| slot.generation == generation)
         {
-            let slot = self.in_flight.remove(position).expect("positioned");
-            if let Some(lease) = slot.abandoned_lease {
-                self.counts.stale += u64::from(ok);
-                ledger.release(lease);
-                self.replan |= self.held_deferred;
-                if self.ahead_deferred
-                    && self
-                        .in_flight
-                        .iter()
-                        .all(|other| other.abandoned_lease.is_none())
-                {
-                    self.replan = true;
+            // A picture fills one cell after the other. A failure ends them all.
+            let slot = &mut self.in_flight[position];
+            let answered = if ok { 1 } else { slot.cells.len() };
+            let cells: Vec<Cell> = slot.cells.drain(..answered).collect();
+            if slot.cells.is_empty() {
+                self.in_flight.remove(position);
+            }
+            for cell in cells {
+                if let Some(lease) = cell.abandoned_lease {
+                    self.counts.stale += u64::from(ok);
+                    ledger.release(lease);
+                    self.replan |= self.held_deferred
+                        || self.ahead_deferred && self.abandoned().next().is_none();
+                    continue;
                 }
-                return Delivery::Stale;
+                let key = cell.key;
+                if !ok || !self.still_wanted(&key) {
+                    self.counts.stale += u64::from(ok);
+                    let _ = self.retire(&key, ledger);
+                    self.replan |= self.held_deferred;
+                    continue;
+                }
+                self.counts.delivered += 1;
+                self.entries.get_mut(&key).expect("in flight").state = State::CpuReady;
+                return Delivery::Ready(key);
             }
-            let key = slot.key;
-            let wanted = self.entries.get(&key).is_some_and(|entry| entry.wanted);
-            if !ok || !wanted {
-                self.counts.stale += u64::from(ok);
-                let _ = self.retire(&key, ledger);
-                self.replan |= self.held_deferred;
-                return Delivery::Stale;
-            }
-            self.counts.delivered += 1;
-            self.entries.get_mut(&key).expect("in flight").state = State::CpuReady;
-            return Delivery::Ready(key);
+            return Delivery::Stale;
         }
         let Some(position) = self
             .rail_in_flight
@@ -2175,9 +2241,12 @@ impl<I> Tiles<I> {
     pub fn lost_in_flight(&mut self, ledger: &mut Ledger) {
         let had = !self.in_flight.is_empty() || !self.rail_in_flight.is_empty();
         let mut released_abandoned = false;
-        while let Some(slot) = self.in_flight.pop_front() {
-            released_abandoned |= slot.abandoned_lease.is_some();
-            self.retire_in_flight(slot, ledger);
+        for cell in std::mem::take(&mut self.in_flight)
+            .into_iter()
+            .flat_map(|slot| slot.cells)
+        {
+            released_abandoned |= cell.abandoned_lease.is_some();
+            self.retire_in_flight(cell, ledger);
         }
         if released_abandoned && self.ahead_deferred {
             self.replan = true;
@@ -3400,11 +3469,11 @@ impl<I> Tiles<I> {
         if self.held_deferred {
             return false;
         }
-        self.in_flight.iter().all(|slot| {
-            slot.abandoned_lease.is_none()
+        self.cells().all(|cell| {
+            cell.abandoned_lease.is_none()
                 && self
                     .entries
-                    .get(&slot.key)
+                    .get(&cell.key)
                     .is_some_and(|entry| entry.ahead && entry.wanted)
         }) && self.rail_in_flight.iter().all(|(key, _, _)| {
             self.entries
@@ -3428,11 +3497,13 @@ impl<I> Tiles<I> {
         self.in_flight
             .iter()
             .filter(|slot| {
-                slot.abandoned_lease.is_none()
-                    && self
-                        .entries
-                        .get(&slot.key)
-                        .is_some_and(|entry| entry.wanted && !entry.ahead)
+                slot.cells.iter().any(|cell| {
+                    cell.abandoned_lease.is_none()
+                        && self
+                            .entries
+                            .get(&cell.key)
+                            .is_some_and(|entry| entry.wanted && !entry.ahead)
+                })
             })
             .count()
     }
@@ -3456,16 +3527,19 @@ impl<I> Tiles<I> {
     }
 
     pub fn has_in_flight_outside(&self, keep: &[TileKey]) -> bool {
-        self.in_flight
-            .iter()
-            .any(|s| s.abandoned_lease.is_none() && !keep.contains(&s.key))
+        self.cells()
+            .any(|cell| cell.abandoned_lease.is_none() && !keep.contains(&cell.key))
     }
 
     #[cfg(test)]
     pub fn in_flight_entries(&self) -> Vec<(TileKey, u64)> {
         self.in_flight
             .iter()
-            .map(|slot| (slot.key.clone(), slot.generation))
+            .flat_map(|slot| {
+                slot.cells
+                    .iter()
+                    .map(|cell| (cell.key.clone(), slot.generation))
+            })
             .collect()
     }
 
@@ -4012,7 +4086,8 @@ mod tests {
                 Some([-512, 0, 1536, 512]),
                 Some([0, 0, 1536, 512]),
                 None,
-                Some([0, 0, 1024, 512]),
+                // What is read ahead is asked by rows and needs no area.
+                None,
                 None,
             ]
         );

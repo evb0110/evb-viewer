@@ -430,6 +430,7 @@ impl Reader {
                 generation: 0,
                 wanted: true,
                 text_box: None,
+                spans: Vec::new(),
             },
         );
         let _ = self.wake.try_send(());
@@ -515,6 +516,34 @@ pub(super) struct Message {
     pub reply: Result<Reply, Error>,
     pub rejected: Option<String>,
     pub text_box: Option<([f64; 4], u16)>,
+    /// The cells this view wants out of the picture of a row, `[x, width]` each. None when
+    /// the picture is one cell.
+    pub spans: Vec<[u32; 2]>,
+}
+
+impl Message {
+    /// A reply for each cell, in the order the view asked for them.
+    pub fn cells(reply: Result<Reply, Error>, spans: &[[u32; 2]]) -> Vec<Result<Reply, Error>> {
+        let (row, wrap): (_, fn(_) -> _) = match reply {
+            Ok(Reply::Tile(row)) if !spans.is_empty() => (row, Reply::Tile),
+            Ok(Reply::PartialTile(row)) if !spans.is_empty() => (row, Reply::PartialTile),
+            reply => return vec![reply],
+        };
+        let cell = |&[x, width]: &[u32; 2]| {
+            let (from, bytes) = (x as usize * 4, width as usize * 4);
+            let mut pixels = Vec::with_capacity(bytes * row.height as usize);
+            for line in row.pixels.chunks_exact(row.width as usize * 4) {
+                pixels.extend_from_slice(&line[from..from + bytes]);
+            }
+            Ok(wrap(crate::engine::Tile {
+                width,
+                pixels,
+                fonts: row.fonts.clone(),
+                ..row
+            }))
+        };
+        spans.iter().map(cell).collect()
+    }
 }
 
 pub(super) struct Client {
@@ -527,6 +556,7 @@ struct Interest {
     generation: u64,
     wanted: bool,
     text_box: Option<([f64; 4], u16)>,
+    spans: Vec<[u32; 2]>,
 }
 
 enum Work {
@@ -875,7 +905,7 @@ impl Queue {
                     .demand
                     .key
                     .as_ref()
-                    .is_none_or(|key| plan.iter().any(|current| same_tile(current, key)))
+                    .is_none_or(|key| plan.iter().any(|current| asks_for(key, current)))
             {
                 continue;
             }
@@ -898,10 +928,11 @@ impl Queue {
     }
 }
 
-fn same_tile(current: &TileKey, key: &TileKey) -> bool {
+/// A row stays asked for while one of its cells is.
+fn asks_for(key: &TileKey, current: &TileKey) -> bool {
     let mut current = current.clone();
     current.document = 0;
-    current == *key
+    key.holds(&current)
 }
 
 impl Client {
@@ -926,7 +957,7 @@ impl Client {
     }
 
     fn submit(&self, work: Work, key: Option<TileKey>, generation: u64) -> Result<(), Error> {
-        self.submit_work(work, key, generation, false, None)
+        self.submit_work(work, key, generation, false, None, Vec::new())
             .map(|_| ())
     }
 
@@ -937,6 +968,7 @@ impl Client {
         generation: u64,
         optional_base: bool,
         text_box: Option<([f64; 4], u16)>,
+        spans: Vec<[u32; 2]>,
     ) -> Result<bool, Error> {
         // The reader already identifies the document. This field is just
         // the view's local open sequence and can differ across windows.
@@ -958,6 +990,7 @@ impl Client {
             generation,
             wanted: true,
             text_box,
+            spans,
         };
         if optional_base {
             if !queue.try_submit_base(demand, view) {
@@ -979,14 +1012,18 @@ impl Client {
         }
     }
 
+    /// `spans` are the cells of a row, `[x, width]` each, and none for a single tile.
     pub fn render(
         &self,
         key: TileKey,
         tile: TileRequest,
         appearances: Vec<Arc<Appearance>>,
+        spans: Vec<[u32; 2]>,
     ) -> Result<(), Error> {
         let generation = tile.generation;
-        self.submit(Work::Pdf(tile, appearances), Some(key), generation)
+        let work = Work::Pdf(tile, appearances);
+        self.submit_work(work, Some(key), generation, false, None, spans)
+            .map(|_| ())
     }
 
     pub fn render_djvu(&self, key: TileKey, generation: u64, preview: bool) -> Result<(), Error> {
@@ -1006,6 +1043,7 @@ impl Client {
             generation,
             true,
             None,
+            Vec::new(),
         )
     }
 
@@ -1016,6 +1054,7 @@ impl Client {
             generation,
             true,
             None,
+            Vec::new(),
         )
     }
 
@@ -1025,7 +1064,7 @@ impl Client {
         query: Value,
         text_box: Option<([f64; 4], u16)>,
     ) -> Result<(), Error> {
-        self.submit_work(Work::Text(query), None, generation, false, text_box)
+        self.submit_work(Work::Text(query), None, generation, false, text_box, vec![])
             .map(|_| ())
     }
 
@@ -1035,7 +1074,8 @@ impl Client {
         task: Value,
         text_box: Option<([f64; 4], u16)>,
     ) -> Result<(), Error> {
-        self.submit_work(Work::DjvuText(task), None, generation, false, text_box)
+        let work = Work::DjvuText(task);
+        self.submit_work(work, None, generation, false, text_box, vec![])
             .map(|_| ())
     }
 
@@ -1092,6 +1132,7 @@ impl Interest {
             }),
             rejected: None,
             text_box: None,
+            spans: Vec::new(),
         });
     }
 }
@@ -1132,6 +1173,7 @@ fn deliver(
             reply,
             rejected: rejected.clone(),
             text_box: view.text_box,
+            spans: view.spans,
         });
     }
 }
@@ -1818,6 +1860,7 @@ mod tests {
                 generation,
                 wanted: true,
                 text_box: None,
+                spans: Vec::new(),
             },
             receiver,
         )
@@ -1857,6 +1900,95 @@ mod tests {
         assert!(second.try_recv().is_err());
     }
 
+    /// A row is drawn as one picture, but each of its cells is wanted or left on its own.
+    #[test]
+    fn a_row_read_ahead_is_one_request_that_fills_its_cells() {
+        let cell = |document, x, width| TileKey {
+            raster: (3, 1),
+            rect: [x, 0, width, 1],
+            ..key(document)
+        };
+        let ask = || {
+            let mut ask = demand();
+            ask.key = Some(cell(0, 0, 3));
+            ask
+        };
+        let mut ledger = Ledger::new(Policy {
+            read_ahead: true,
+            read_ahead_pages: 1,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u8>::default();
+        let visible = TileKey { page: 2, ..key(1) };
+        let row = [0, 1, 2].map(|x| cell(1, x, 1));
+        tiles.plan_ahead(vec![visible.clone()], row.to_vec(), &mut ledger);
+        assert_eq!(tiles.next_request(1, &ledger), Some(visible.clone()));
+        tiles.delivered(1, true, &mut ledger);
+        tiles.uploaded(&visible, 0, &mut ledger);
+        let first = tiles.next_ahead_request(2, &ledger).unwrap();
+        assert_eq!(tiles.take_row(first), cell(1, 0, 3));
+        assert_eq!(tiles.in_flight_len(), 1);
+
+        let mut queue = Queue::default();
+        let (mut view, replies) = interest(2);
+        view.spans = tiles.spans(2);
+        let sender = view.sender.clone();
+        queue.submit(ask(), view);
+        // Another pane waits for the same row.
+        let (mut other, other_replies) = interest(7);
+        other.spans = tiles.spans(2);
+        queue.submit(ask(), other);
+        assert_eq!(queue.pending.len(), 1);
+        queue.next().unwrap();
+
+        // The middle cell is no longer wanted here.
+        let rest = vec![row[0].clone(), row[2].clone()];
+        tiles.plan_ahead(vec![visible], rest, &mut ledger);
+        queue.withdraw(&sender, Some(&tiles.reader_plan()), None);
+        let batch = queue.active.pop_front().unwrap();
+        assert!(batch.views.iter().all(|view| view.wanted));
+        let picture = Reply::Tile(Tile {
+            generation: 9,
+            width: 3,
+            height: 1,
+            reused: false,
+            fonts: None,
+            pixels: [[1; 4], [2; 4], [3; 4]].concat(),
+        });
+        deliver(batch.demand.work.kind(), batch.views, Ok(picture), None);
+        let cells = |replies: &mpsc::Receiver<Message>| {
+            let message = replies.try_recv().unwrap();
+            Message::cells(message.reply, &message.spans)
+                .into_iter()
+                .map(|reply| match reply {
+                    Ok(Reply::Tile(tile)) => (tile.generation, tile.width, tile.pixels),
+                    _ => panic!(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let row_of = |view| [1, 2, 3].map(|colour| (view, 1, vec![colour; 4]));
+        assert_eq!(cells(&other_replies), row_of(7));
+        let mine = cells(&replies);
+        assert_eq!(mine, row_of(2));
+        let filled: Vec<_> = mine
+            .iter()
+            .map(|_| tiles.delivered(2, true, &mut ledger))
+            .collect();
+        assert_eq!(
+            filled,
+            [
+                Delivery::Ready(row[0].clone()),
+                Delivery::Stale,
+                Delivery::Ready(row[2].clone()),
+            ]
+        );
+        assert_eq!(tiles.in_flight_len(), 0);
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
     #[test]
     fn last_departure_cancels_once_and_reserves_a_fresh_request_on_return() {
         let mut queue = Queue::default();
@@ -1869,7 +2001,7 @@ mod tests {
             let (view, receiver) = interest(local);
             receivers.push((view.sender.clone(), receiver, tiles, local));
             queue.submit(demand(), view);
-            assert!(same_tile(&tile, &key(0)));
+            assert!(asks_for(&key(0), &tile));
         }
         assert_eq!(queue.pending.len(), 1);
         queue.next().unwrap();
@@ -2787,6 +2919,7 @@ mod tests {
                     generation: 5,
                     wanted: true,
                     text_box: None,
+                    spans: Vec::new(),
                 },
             );
         }
@@ -3191,6 +3324,7 @@ mod tests {
                 generation: 1,
                 wanted: true,
                 text_box: None,
+                spans: Vec::new(),
             },
         );
 
@@ -3209,6 +3343,7 @@ mod tests {
                 generation: 1,
                 wanted: true,
                 text_box: None,
+                spans: Vec::new(),
             },
         );
         assert_eq!(
@@ -3222,6 +3357,7 @@ mod tests {
                 generation: 2,
                 wanted: true,
                 text_box: None,
+                spans: Vec::new(),
             },
         );
 
@@ -3403,6 +3539,7 @@ mod tests {
                         generation,
                         wanted: true,
                         text_box: None,
+                        spans: Vec::new(),
                     },
                 );
             }
@@ -3425,6 +3562,7 @@ mod tests {
                         generation,
                         wanted: true,
                         text_box: None,
+                        spans: Vec::new(),
                     },
                 );
             }
@@ -3498,6 +3636,7 @@ mod tests {
                     generation: next_gen,
                     wanted: true,
                     text_box: None,
+                    spans: Vec::new(),
                 },
             );
             let _ = queue.next();

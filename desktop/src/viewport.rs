@@ -2182,6 +2182,7 @@ impl Viewer {
                     mut reply,
                     rejected,
                     text_box,
+                    spans,
                 } in replies
                 {
                     if sender.is_closed() {
@@ -2197,17 +2198,20 @@ impl Viewer {
                     }
                     // Build the inventory off the UI thread after the worker
                     // admitted the envelope and checked its generation.
-                    let text = match &mut reply {
+                    let mut text = match &mut reply {
                         Ok(Reply::Data { data, .. }) if kind != reader::RequestKind::Measure => {
                             data.take()
                                 .and_then(|data| PageData::decode_for_page(data, text_box))
                         }
                         _ => None,
                     };
-                    if sender
-                        .unbounded_send((kind, rejected, reply, text))
-                        .is_err()
-                    {
+                    let sent = reader::Message::cells(reply, &spans)
+                        .into_iter()
+                        .all(|reply| {
+                            let message = (kind, rejected.clone(), reply, text.take());
+                            sender.unbounded_send(message).is_ok()
+                        });
+                    if !sent {
                         break;
                     }
                 }
@@ -4999,7 +5003,7 @@ impl Viewer {
                         continue;
                     };
                     let visible = placed_page.viewport_rect(viewport, sf);
-                    for key in self.page_keys(&placed_page, visible, None) {
+                    for key in self.page_keys(&placed_page, visible, Some(1)) {
                         if seen.insert(key.clone()) {
                             ahead.push(key);
                         }
@@ -5287,7 +5291,7 @@ impl Viewer {
                     request.slice = json!({"intent": "display"});
                     return result
                         .session
-                        .render(key, request, Vec::new())
+                        .render(key, request, Vec::new(), document.tiles.spans(next_id))
                         .map(|_| true)
                         .map_err(|error| error.to_string());
                 }
@@ -5298,7 +5302,12 @@ impl Viewer {
                 } else {
                     document
                         .session
-                        .render(key, request, document.previews.clone())
+                        .render(
+                            key,
+                            request,
+                            document.previews.clone(),
+                            document.tiles.spans(next_id),
+                        )
                         .map(|_| true)
                 }
                 .map_err(|error| error.to_string())
@@ -5353,10 +5362,13 @@ impl Viewer {
         {
             while document.tiles.in_flight_len() < max_in_flight {
                 let next_id = self.tile_request_id.wrapping_add(1);
-                let Some(key) = document.tiles.next_ahead_request(next_id, &self.ledger) else {
+                let Some(mut key) = document.tiles.next_ahead_request(next_id, &self.ledger) else {
                     break;
                 };
                 self.tile_request_id = next_id;
+                if matches!(document.source, Source::Pdf(_)) {
+                    key = document.tiles.take_row(key);
+                }
                 if let Err(error) = send_tile(document, key, next_id) {
                     failed = Some(error);
                     break;
@@ -5594,7 +5606,7 @@ impl Viewer {
         };
         if document
             .session
-            .render(key.clone(), request, Vec::new())
+            .render(key.clone(), request, Vec::new(), Vec::new())
             .is_ok()
         {
             document.idle_preview_in_flight = Some((next_id, key));
