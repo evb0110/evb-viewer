@@ -782,21 +782,10 @@ jobs:
       mac_arm64: &checked_mac_id ${{ needs[format('{0}package_mac', env.JOB_PREFIX)].outputs.mac_arm64 }}
     steps: &check_mac_steps
       - *mac_workflow_checkout
-      - name: Check preinstalled Node
-        id: node_check
-        run: |
-          if command -v node >/dev/null 2>&1 && node -e 'import("node:module").then((m) => process.exit(typeof m.registerHooks === "function" && Boolean(process.features?.typescript) ? 0 : 1))' 2>/dev/null; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "Using preinstalled Node $(node -v)"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install Node
-        if: ${{ steps.node_check.outputs.ready != 'true' }}
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
+          skip-install-scripts: 'true'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: *checked_mac_id
@@ -807,7 +796,7 @@ jobs:
         if: ${{ inputs.native_nightly && inputs.platforms == 'mac' }}
         env:
           EVB_NIGHTLY_CHECK: 'true'
-        run: node scripts/release/rehearsal/nightlyCheck.mjs "$RUNNER_TEMP/signed"
+        run: node --import tsx scripts/release/rehearsal/nightlyCheck.ts "$RUNNER_TEMP/signed"
       - name: Keep the screen of a failed check
         if: ${{ failure() && inputs.native_nightly }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
