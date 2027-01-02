@@ -568,7 +568,10 @@ fn outcome_for(
     strings: &Strings,
     unsaved: bool,
 ) -> (String, bool, Vec<String>) {
-    let follow = |pages| session.map_or(pages, |session| session.follow(pages));
+    let follow = |pages| match session {
+        Some(session) => session.follow(pages),
+        None => pages,
+    };
     let diagnostic = |d: &super::run::Diagnostic| {
         d.key().map(|key| {
             fill(
