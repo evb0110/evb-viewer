@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef } from 'vue';
+import { computed, effectScope, ref, shallowRef } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
 import type { IEditorPaneState, TEditorLayoutNode, TPaneId } from '@contracts/editorPanes';
 import { requirePaneId } from '@contracts/editorPanes';
@@ -545,5 +545,43 @@ describe('createWorkspaceDocumentRecovery', () => {
         await recovery.commitDrafts();
         expect(setDocumentDrafts).toHaveBeenCalledTimes(1);
         setDocumentDrafts.mockRestore();
+    });
+
+    it('retries a failed draft write after 30 s without another edit and stops retrying when its scope disposes', async () => {
+        vi.useFakeTimers();
+        const setDocumentDrafts = vi
+            .spyOn(getWindowTabsCapability(), 'setDocumentDrafts')
+            .mockRejectedValue(new DOMException('Storage full', 'QuotaExceededError'));
+        try {
+            const scope = effectScope();
+            const created = scope.run(() => createRecovery())!;
+            created.store.createNote(typedNote('while-full'));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(setDocumentDrafts).toHaveBeenCalledTimes(1);
+            expect(created.reportFailure).toHaveBeenCalledTimes(1);
+
+            // Still full after 30 s: retries without repeating the same failure toast.
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(setDocumentDrafts).toHaveBeenCalledTimes(2);
+            expect(created.reportFailure).toHaveBeenCalledTimes(1);
+
+            // Storage clears before the next retry: protection resumes with no new edit.
+            setDocumentDrafts.mockResolvedValue(true);
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(setDocumentDrafts).toHaveBeenCalledTimes(3);
+            await expect(created.recovery.commitDrafts()).resolves.toBeUndefined();
+
+            // Disposing the scope cancels a pending retry timer.
+            setDocumentDrafts.mockRejectedValue(new DOMException('Storage full', 'QuotaExceededError'));
+            created.store.createNote(typedNote('before-close'));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(setDocumentDrafts).toHaveBeenCalledTimes(4);
+            scope.stop();
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(setDocumentDrafts).toHaveBeenCalledTimes(4);
+        } finally {
+            setDocumentDrafts.mockRestore();
+            vi.useRealTimers();
+        }
     });
 });
