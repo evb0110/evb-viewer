@@ -1372,7 +1372,7 @@ fn a_result_goes_to_temporary_storage_when_its_folder_cannot_be_made() {
         supervisor.submit(job, tx).unwrap();
         let report = ending(&rx).report;
         let Report::Completed { output, .. } = report else {
-            panic!("{kind} did not run: {report:?}")
+            panic!("{kind} did not run")
         };
         assert!(output.unwrap().path.is_file(), "{kind}");
     }
