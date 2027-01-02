@@ -3960,12 +3960,7 @@ mod tests {
         let drawn = Rc::new(RefCell::new(Vec::new()));
         let (mut event_loop, host, window) = setup_parked_test_window({
             let (handled, drawn) = (handled.clone(), drawn.clone());
-            move |window, _| {
-                drawn.borrow_mut().push(handled.get());
-                window.complete_draw(super::super::DrawOutcome::Presented {
-                    needs_redraw: false,
-                });
-            }
+            move |_, _| drawn.borrow_mut().push(handled.get())
         });
         host.borrow_mut().on_collect = Rc::new(move || handled.set(handled.get() + waiting.take()));
 
