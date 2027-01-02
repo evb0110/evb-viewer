@@ -2374,7 +2374,6 @@ fn run(job: Job, cx: &mut App) {
             };
             let event = updates.finish(completion);
             let cohort = updates.cohort().map(str::to_owned);
-            let state_summary = StateSummary::from(updates.state());
             let offer_tag = match updates.state() {
                 State::Available(offer, _) => Some(offer.tag.clone()),
                 State::Ready(tag) => Some(tag.clone()),
