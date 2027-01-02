@@ -4160,16 +4160,22 @@ fn draw_after_input(this: &AnyObject) {
         return;
     }
     let view_link = view_link.clone();
+    let link = lock.view_link.clone();
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
     drop(lock);
     view_link.clear_pending_wake();
-    callback(RequestFrameOptions {
-        signal_at,
-        signal_source: FrameRequestSource::LocalSchedule,
-        ..Default::default()
-    });
+    frames::frame(
+        || crate::frame_log::tick(link.as_ref()),
+        || {
+            callback(RequestFrameOptions {
+                signal_at,
+                signal_source: FrameRequestSource::LocalSchedule,
+                ..Default::default()
+            })
+        },
+    );
     window_state.lock().request_frame_callback = Some(callback);
     native_views::check_pointer_after_frame(&window_state);
 }

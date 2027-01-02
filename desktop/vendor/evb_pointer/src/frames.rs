@@ -89,16 +89,22 @@ pub struct Records {
     pub dropped: u64,
 }
 
+const SHOWN_CAP: usize = 512;
+
 static ON: AtomicBool = AtomicBool::new(false);
 static RECORDS: Mutex<Records> = Mutex::new(Records {
     kept: Vec::new(),
     dropped: 0,
 });
+static SHOWN: Mutex<std::collections::VecDeque<(u64, Option<f64>)>> =
+    Mutex::new(std::collections::VecDeque::new());
 
 thread_local! {
     static WHEEL: Cell<Option<([f64; 2], bool)>> = const { Cell::new(None) };
     static LAST_WHEEL: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     static FRAME: Cell<Option<Frame>> = const { Cell::new(None) };
+    static CURRENT: Cell<Option<(u64, f64, Option<f64>)>> = const { Cell::new(None) };
+    static WANT_SHOWN: Cell<Option<u64>> = const { Cell::new(None) };
     static NEXT: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -182,31 +188,64 @@ pub fn frame<T>(tick: impl FnOnce() -> Option<Tick>, draw: impl FnOnce() -> T) -
         return draw();
     }
     let started = now();
-    if started - LAST_WHEEL.get() > TAIL {
-        return draw();
-    }
     let id = NEXT.get();
     NEXT.set(id + 1);
-    FRAME.set(Some(Frame {
-        id,
-        tick: tick(),
-        started,
-        painting: None,
-        sending: None,
-        ended: started,
-        waited: None,
-        view: None,
-        limits: None,
-        uploads: 0,
-    }));
+    let tick = tick();
+    let period = tick
+        .map(|t| t.target - t.at)
+        .filter(|&p| p > 0.0 && p < 1.0);
+    CURRENT.set(Some((id, started, period)));
+    WANT_SHOWN.set(None);
+    let record_frame = started - LAST_WHEEL.get() <= TAIL;
+    if record_frame {
+        FRAME.set(Some(Frame {
+            id,
+            tick,
+            started,
+            painting: None,
+            sending: None,
+            ended: started,
+            waited: None,
+            view: None,
+            limits: None,
+            uploads: 0,
+        }));
+    }
     let result = draw();
-    if let Some(frame) = FRAME.take() {
+    CURRENT.set(None);
+    WANT_SHOWN.set(None);
+    if record_frame && let Some(frame) = FRAME.take() {
         keep(Record::Frame(Frame {
             ended: now(),
             ..frame
         }));
     }
     result
+}
+
+/// Active platform frame `(id, started_secs, period_secs)` when inside `frame()`.
+pub fn current() -> Option<(u64, f64, Option<f64>)> {
+    CURRENT.get()
+}
+
+/// Marks the active frame so `drawable` attaches a presentation callback for it.
+pub fn want_shown() -> Option<u64> {
+    let (id, ..) = CURRENT.get()?;
+    WANT_SHOWN.set(Some(id));
+    Some(id)
+}
+
+/// Looks up `(frame_id, presented_at)` entries recorded by the display without removing them,
+/// so two panes in one frame both see the presentation time.
+pub fn fill_shown(targets: &mut [(u64, Option<Option<f64>>)]) {
+    let shown = SHOWN.lock().unwrap();
+    for (id, slot) in targets {
+        if slot.is_none()
+            && let Some(&(_, at)) = shown.iter().rev().find(|&&(sid, _)| sid == *id)
+        {
+            *slot = Some(at);
+        }
+    }
 }
 
 /// Changes the frame being drawn, if the log has one.
@@ -251,10 +290,18 @@ pub fn sending() {
 
 /// The frame being drawn waited this long for its drawable. Returns the frame to report as shown.
 pub fn drawable(waited: f64) -> Option<u64> {
-    update(|frame| frame.waited = Some(waited))
+    let wanted = WANT_SHOWN.take();
+    update(|frame| frame.waited = Some(waited)).or(wanted)
 }
 
 /// From any thread, once the display showed or dropped a frame.
 pub fn shown(id: u64, at: Option<f64>) {
+    if on() {
+        let mut shown = SHOWN.lock().unwrap();
+        if shown.len() >= SHOWN_CAP {
+            shown.pop_front();
+        }
+        shown.push_back((id, at));
+    }
     keep(Record::Shown { id, at });
 }

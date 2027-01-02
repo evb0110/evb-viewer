@@ -145,6 +145,27 @@ fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
     assert_eq!((empty.id, empty.view, empty.waited), (id + 1, None, None));
     assert_eq!((empty.painting, empty.sending), (None, None));
 
+    // Motion frames report their id, period and presentation time without any wheel event.
+    let motion_id = frame(
+        || {
+            Some(Tick {
+                at: 10.0,
+                target: 10.0 + 1.0 / 120.0,
+            })
+        },
+        || {
+            let (cur, _, period) = frames::current().expect("active frame");
+            assert!((period.unwrap() - 1.0 / 120.0).abs() < 1e-9);
+            assert_eq!(frames::want_shown(), Some(cur));
+            assert_eq!(drawable(0.), Some(cur));
+            cur
+        },
+    );
+    shown(motion_id, Some(10.02));
+    let mut found = [(motion_id, None)];
+    frames::fill_shown(&mut found);
+    assert_eq!(found, [(motion_id, Some(Some(10.02)))]);
+
     for id in 0..LIMIT as u64 + 5 {
         shown(id, None);
     }

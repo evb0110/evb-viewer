@@ -2,9 +2,11 @@
 //! never forward the diagnostic trace (it includes queries, labels and paths).
 use super::{Command, Config, FileSink, Identity, OnceLock, Path};
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 pub(super) const FILE: &str = "events.ndjson";
+const REST_MEMORY_INTERVAL_MS: u64 = 10_000;
 static RECORDER: OnceLock<Recorder> = OnceLock::new();
 
 #[derive(Clone, Copy, Serialize)]
@@ -70,6 +72,31 @@ pub(crate) enum Event {
         #[cfg(target_os = "macos")]
         hot: bool,
     },
+    Motion {
+        view: u64,
+        doc: Option<u64>,
+        cause: &'static str,
+        /// 100.0 means every visible page cell of the present zoom and revision was painted sharp for the entire motion.
+        sharp_pct: f32,
+        longest_unsharp_ms: u32,
+        duration_ms: u32,
+        frames: u32,
+        late: u32,
+        dropped: u32,
+        worst_frame_ms: f32,
+        worst_work_ms: f32,
+        clock: &'static str,
+        period_ms: f32,
+        zoom_pct: u32,
+        continuous: bool,
+    },
+    RestMemory {
+        app_kib: u64,
+        readers_kib: u64,
+        readers: u32,
+        metric: &'static str,
+        tier: Option<&'static str>,
+    },
     EngineWork {
         engine: u32,
         task: &'static str,
@@ -110,16 +137,18 @@ pub(crate) enum Event {
 
 #[derive(Serialize)]
 pub(super) struct Record {
-    ts_ms: i64,
-    pid: u32,
-    elapsed_us: u64,
+    pub(super) ts_ms: i64,
+    pub(super) pid: u32,
+    pub(super) elapsed_us: u64,
     #[serde(flatten)]
-    event: Event,
+    pub(super) event: Event,
 }
 
 struct Recorder {
     sink: FileSink,
     start: Instant,
+    /// `elapsed_ms + 1` of the last queued `RestMemory`, or `0` before the first.
+    last_rest_memory_ms: AtomicU64,
 }
 
 impl Recorder {
@@ -132,9 +161,11 @@ impl Recorder {
             max_bytes: 4 * 1024 * 1024,
             ..Config::default_in(logs.join("interactions"))
         })?;
+        evb_pointer::frames::start();
         let recorder = Self {
             sink,
             start: Instant::now(),
+            last_rest_memory_ms: AtomicU64::new(0),
         };
         recorder.push(Event::Start {
             version: crate::version::APP_VERSION,
@@ -154,6 +185,29 @@ impl Recorder {
             event,
         }));
     }
+
+    fn push_rest_memory(&self, reader_pids: Vec<u32>, tier: Option<&'static str>) -> bool {
+        let now_ms = self.start.elapsed().as_millis() as u64 + 1;
+        let last = self.last_rest_memory_ms.load(Ordering::Relaxed);
+        if last != 0 && now_ms.saturating_sub(last) < REST_MEMORY_INTERVAL_MS {
+            return false;
+        }
+        if self
+            .last_rest_memory_ms
+            .compare_exchange(last, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return false;
+        }
+        self.sink.send(Command::RestMemory {
+            ts_ms: jiff::Timestamp::now().as_millisecond(),
+            pid: std::process::id(),
+            elapsed_us: self.start.elapsed().as_micros() as u64,
+            reader_pids,
+            tier,
+        });
+        true
+    }
 }
 
 pub(super) fn init(logs: &Path) {
@@ -171,6 +225,12 @@ pub(crate) fn interactions_enabled() -> bool {
 pub(crate) fn interaction(event: impl FnOnce() -> Event) {
     if let Some(recorder) = RECORDER.get() {
         recorder.push(event());
+    }
+}
+
+pub(crate) fn rest_memory(reader_pids: Vec<u32>, tier: Option<&'static str>) {
+    if let Some(recorder) = RECORDER.get() {
+        recorder.push_rest_memory(reader_pids, tier);
     }
 }
 
@@ -247,6 +307,7 @@ mod tests {
                 dropped: dropped.clone(),
             },
             start: Instant::now(),
+            last_rest_memory_ms: AtomicU64::new(0),
         };
         for doc in 1..=3 {
             recorder.push(Event::SaveRequest {
@@ -296,5 +357,31 @@ mod tests {
                 .unwrap()
                 .contains("busy")
         );
+    }
+
+    #[test]
+    fn rest_memory_reads_off_thread_and_throttles_to_ten_seconds() {
+        let home = tempfile::tempdir().unwrap();
+        let logs = home.path().join("logs");
+        fs::write(home.path().join(".evb-viewer-interactions"), []).unwrap();
+        let recorder = Recorder::open(home.path(), &logs).unwrap();
+        assert!(recorder.push_rest_memory(vec![], Some("large")));
+        assert!(!recorder.push_rest_memory(vec![], Some("large")));
+        assert!(recorder.sink.flush(Duration::from_secs(2)));
+        let rows: Vec<serde_json::Value> = fs::read_to_string(logs.join("interactions").join(FILE))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let mem: Vec<_> = rows
+            .iter()
+            .filter(|row| row["event"] == "rest-memory")
+            .collect();
+        assert_eq!(mem.len(), 1);
+        assert!(mem[0]["app_kib"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(mem[0]["readers_kib"], 0);
+        assert_eq!(mem[0]["readers"], 0);
+        assert_eq!(mem[0]["metric"], crate::task_manager::sys::MEMORY_METRIC);
+        assert_eq!(mem[0]["tier"], "large");
     }
 }

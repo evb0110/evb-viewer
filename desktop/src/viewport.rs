@@ -777,6 +777,8 @@ struct Frame {
     missing: usize,
     /// Exact-row and UI layout/plan counters for this frame.
     counts: FrameCounts,
+    /// Share of visible page area painted sharp (`[0.0, 1.0]`; `0.0` when showing a held old picture).
+    sharp_share: f32,
     /// Missing pages whose picture was suppressed to a neutral sheet this frame.
     suppressed_pages: Vec<usize>,
     /// Merged logical bounds of painted sharp rows for partially revealed sharp pages.
@@ -1200,6 +1202,7 @@ impl PageTurnHold {
         frame.suppressed_pages.clear();
         frame.painted_clips.clear();
         frame.counts.painted_rows = 0;
+        frame.sharp_share = 0.0;
     }
 
     fn zoom_before(&self) -> Option<&HeldBefore> {
@@ -1547,6 +1550,7 @@ impl Viewer {
                     if !v.rested || !v.pane_visible {
                         return None;
                     }
+                    v.observe_rest(cx);
                     v.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
                     v.release_later(false, cx);
                     None
@@ -3176,6 +3180,7 @@ impl Viewer {
     }
 
     fn apply_zoom(&mut self, zoom: Zoom, focus: (f64, f64)) {
+        self.note_motion("zoom");
         self.wheel.glide.settle(&mut self.scroll);
         self.margins.zoom_before = None;
         self.editor.note_tooltip.dismiss_on_viewport_change();
@@ -3327,6 +3332,7 @@ impl Viewer {
     }
 
     fn jump(&mut self, page: usize) {
+        self.note_motion("jump");
         self.clear_quiet();
         self.wheel.fence(&mut self.scroll);
         self.scroll_dir.1 = if page == self.pages().len() { -1 } else { 0 };
@@ -3550,6 +3556,7 @@ impl Viewer {
 
     /// The next or previous row's first page.
     fn turn(&mut self, forward: bool) {
+        self.note_motion("turn");
         self.wheel.fence(&mut self.scroll);
         self.step_row(forward);
     }
@@ -3819,7 +3826,7 @@ impl Viewer {
         self.cancel_reveal();
         self.input(
             "wheel",
-            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.coasting()}),
+            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.coasting(), "stepped": wheel::notches(event.delta).is_some()}),
         );
         match intent {
             wheel::Intent::Zoom { rate } => {
@@ -5749,11 +5756,22 @@ impl Viewer {
             })
             .collect();
         let summaries = document.tiles.summarize_frame(&summary_inputs);
+        let visible_area = |rect: Bounds<Pixels>| -> f64 {
+            let hit = rect.intersect(&bounds);
+            if hit.is_empty() {
+                0.0
+            } else {
+                f64::from(f32::from(hit.size.width)) * f64::from(f32::from(hit.size.height))
+            }
+        };
+        let mut total_area = 0.0f64;
+        let mut sharp_area = 0.0f64;
         let mut all_complete = !page_plans.is_empty() && !document.tiles.held_deferred();
         let mut cannot_draw = false;
         let mut page_bounds_list = Vec::with_capacity(page_plans.len());
         for ((page, probe, _), summary) in page_plans.iter().zip(&summaries) {
             let page_bounds = page.seen(bounds.origin, sf);
+            total_area += visible_area(page_bounds);
             frame.pages.push(page_bounds);
             page_bounds_list.push(page_bounds);
             let Some(probe) = probe else {
@@ -5829,6 +5847,7 @@ impl Viewer {
             };
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             if !live && summary.all_ready {
+                sharp_area += visible_area(page_bounds);
                 if count_rows {
                     frame.counts.painted_rows += summary.ready_rows;
                 }
@@ -5888,6 +5907,7 @@ impl Viewer {
                         frame.images.push((rect, image.clone(), Some(key.clone())));
                     }
                     merge_painted_rects(&mut painted_rects);
+                    sharp_area += painted_rects.iter().map(|r| visible_area(*r)).sum::<f64>();
                     frame.painted_clips.push((page.page, painted_rects));
                 }
                 PageReveal::StandIns(stand_ins) => {
@@ -5949,6 +5969,11 @@ impl Viewer {
                 document.page_settled(probe.page, generation);
             }
         }
+        frame.sharp_share = if total_area > 0.0 {
+            (sharp_area / total_area).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
         if placed.iter().any(|page| page.part.is_some()) {
             let clips = frame.images.iter().map(|(.., key)| {
                 let page = (placed.iter().zip(&frame.pages))
@@ -6962,6 +6987,7 @@ impl Render for Viewer {
                                 cx.stop_propagation();
                             }
                         });
+                        let paint_started = Instant::now();
                         evb_pointer::frames::painting(|| evb_pointer::frames::Limits {
                             low_power: cx.power_mode() == gpui::PowerMode::LowPower,
                             hot: matches!(
@@ -7160,8 +7186,14 @@ impl Render for Viewer {
                                     },
                                     showing_opening,
                                     frame.missing,
+                                    if failures.is_empty() && picture != "strip" {
+                                        frame.sharp_share
+                                    } else {
+                                        0.0
+                                    },
+                                    paint_started.elapsed().as_secs_f64(),
                                     frame.zoom,
-                                    window.is_window_active(),
+                                    window,
                                     cx,
                                 );
                             }

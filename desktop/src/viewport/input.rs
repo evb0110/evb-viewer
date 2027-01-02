@@ -476,6 +476,7 @@ impl Viewer {
                     }
                     Some(Drag::Pan(last, button, start)) => {
                         if event.pressed_button == Some(button) {
+                            viewer.note_motion("hand");
                             let delta = event.position - last;
                             viewer.scroll_by(
                                 -f64::from(f32::from(delta.x)),

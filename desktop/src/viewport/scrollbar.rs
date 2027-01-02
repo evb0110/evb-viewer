@@ -133,6 +133,7 @@ impl Viewer {
         let Some((axis, bar)) = self.scrollbar_at(position) else {
             return false;
         };
+        self.note_motion("scrollbar");
         match bar.press(position) {
             Press::Thumb(grip) => {
                 // What a zoom left unused is not part of the range it is taken in.
@@ -154,6 +155,7 @@ impl Viewer {
 
     pub(super) fn drag_thumb(&mut self, position: Point<Pixels>, axis: Axis, grab: Grip) {
         if let Some(bar) = self.scrollbar(axis) {
+            self.note_motion("scrollbar");
             let to = bar.drag(position, grab);
             let held = self.scroll.slack;
             match axis {

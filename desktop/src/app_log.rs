@@ -4,7 +4,7 @@
 //! profile. Diagnostic and test runs that claim no profile write no file.
 
 mod interactions;
-pub(crate) use interactions::{Event, View, interaction, interactions_enabled, job};
+pub(crate) use interactions::{Event, View, interaction, interactions_enabled, job, rest_memory};
 
 use crate::{store::fsio, version::Identity};
 use regex::Regex;
@@ -89,7 +89,17 @@ impl Config {
 
 enum Command {
     Interaction(interactions::Record),
-    Line { text: String, immediate: bool },
+    RestMemory {
+        ts_ms: i64,
+        pid: u32,
+        elapsed_us: u64,
+        reader_pids: Vec<u32>,
+        tier: Option<&'static str>,
+    },
+    Line {
+        text: String,
+        immediate: bool,
+    },
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -1345,6 +1355,42 @@ fn run_writer(config: Config, rx: mpsc::Receiver<Command>, dropped: Arc<AtomicUs
 
         match command {
             Command::Interaction(record) => {
+                if let Ok(line) = serde_json::to_string(&record) {
+                    buffer.push_str(&line);
+                    buffer.push('\n');
+                }
+                if buffer.len() >= LOG_WRITE_FLUSH_BYTES {
+                    flush_buffer(&mut buffer, &mut last_prune);
+                }
+            }
+            Command::RestMemory {
+                ts_ms,
+                pid,
+                elapsed_us,
+                reader_pids,
+                tier,
+            } => {
+                let app_kib = crate::task_manager::sys::memory(pid).unwrap_or(0) / 1024;
+                let mut readers_bytes = 0u64;
+                let mut readers = 0u32;
+                for reader_pid in reader_pids {
+                    if let Some(bytes) = crate::task_manager::sys::memory(reader_pid) {
+                        readers_bytes = readers_bytes.saturating_add(bytes);
+                        readers += 1;
+                    }
+                }
+                let record = interactions::Record {
+                    ts_ms,
+                    pid,
+                    elapsed_us,
+                    event: Event::RestMemory {
+                        app_kib,
+                        readers_kib: readers_bytes / 1024,
+                        readers,
+                        metric: crate::task_manager::sys::MEMORY_METRIC,
+                        tier,
+                    },
+                };
                 if let Ok(line) = serde_json::to_string(&record) {
                     buffer.push_str(&line);
                     buffer.push('\n');
