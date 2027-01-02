@@ -9,17 +9,17 @@ interface IReviewChange {
 function change(paragraph: IReviewParagraph): IReviewChange {
     return { index: paragraph.id, text: paragraph.text, direction: paragraph.direction };
 }
+function isDirty(paragraphs: readonly IReviewParagraph[]) {
+    return paragraphs.some((p) => p.text !== p.source || p.direction !== 'auto');
+}
 export function useTextReview(documentKey: Readonly<Ref<string | null>>) {
     const drafts = shallowReactive(new Map<string, ReturnType<typeof createDraft>>());
     watch(documentKey, () => drafts.clear(), { flush: 'sync' });
-    const hasDirtyDrafts = computed(() => {
-        for (const draft of drafts.values()) {
-            if (draft.paragraphs.some((p) => p.text !== p.source || p.direction !== 'auto')) {
-                return true;
-            }
-        }
-        return false;
-    });
+    const hasDirtyDrafts = computed(() => Array.from(drafts.values()).some((draft) => isDirty(draft.paragraphs)));
+    const retained = (pageNumber: number, currentDigest: string | null) =>
+        Array.from(drafts.values()).find(
+            (draft) => draft.pageNumber === pageNumber && draft.contentDigest !== currentDigest && isDirty(draft.paragraphs),
+        ) ?? null;
 
     function createDraft(page: IDocumentTextCatalogPage) {
         const { paragraphs, regions } = reactive(createReviewLayout(page));
@@ -38,11 +38,16 @@ export function useTextReview(documentKey: Readonly<Ref<string | null>>) {
             paragraph.direction = next.direction;
         }
         const draft = {
+            pageNumber: page.pageNumber,
+            contentDigest: page.contentDigest,
             paragraphs,
             regions,
             undo,
             redo,
             edit(paragraph: IReviewParagraph, text: string, direction = paragraph.direction) {
+                if (retained(draft.pageNumber, draft.contentDigest)) {
+                    return;
+                }
                 drafts.set(page.contentDigest, draft);
                 set({ index: paragraph.id, text, direction });
                 redo.length = 0;
@@ -58,7 +63,13 @@ export function useTextReview(documentKey: Readonly<Ref<string | null>>) {
     }
     return {
         hasDirtyDrafts,
-        draft: (page: IDocumentTextCatalogPage) => drafts.get(page.contentDigest) ?? createDraft(page),
+        retained,
+        discardRetained: (contentDigest: string) => drafts.delete(contentDigest),
+        draft(page: IDocumentTextCatalogPage) {
+            const current = drafts.get(page.contentDigest) ?? createDraft(page);
+            current.pageNumber = page.pageNumber;
+            return current;
+        },
         committed(page: IDocumentTextCatalogPage, updated: IDocumentTextCatalogPage | null) {
             // Undoing the PDF mutation must show the original text again.
             const previous = drafts.get(page.contentDigest);
@@ -81,7 +92,7 @@ export function useTextReview(documentKey: Readonly<Ref<string | null>>) {
             const pages = new Map(Array.from(drafts, ([key, draft]) => [key, draft.paragraphs.map((p) => ({ ...p }))]));
             return (page: IDocumentTextCatalogPage) => {
                 const paragraphs = pages.get(page.contentDigest);
-                return paragraphs?.some((p) => p.text !== p.source || p.direction !== 'auto') ? reviewedPage(page, paragraphs) : page;
+                return paragraphs && isDirty(paragraphs) ? reviewedPage(page, paragraphs) : page;
             };
         },
     };
