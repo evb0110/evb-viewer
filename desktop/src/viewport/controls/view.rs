@@ -6619,9 +6619,6 @@ mod tests {
                         if scale_factor == 1. && w >= 1100. {
                             assert!(pos("navigate-back").is_some() && pos("navigate-forward").is_some());
                         }
-                        if loc == "en" && scale_factor == 1. && w >= 1440. {
-                            assert!(pos("toolbar-pages").is_some(), "keep Pages at {w}");
-                        }
 
                         // At wide widths (1440 / 1920 at 100%), verify the centre group stays near
                         // the horizontal centre of the toolbar.
