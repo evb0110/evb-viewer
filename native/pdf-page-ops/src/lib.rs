@@ -28,6 +28,7 @@ use std::{
 };
 
 mod annotation_identity;
+#[cfg(not(target_family = "wasm"))]
 mod annotation_index;
 mod annotation_parse;
 mod annotation_recovery;
@@ -83,6 +84,7 @@ mod shapes;
 mod split_catalog;
 mod split_navigation;
 mod split_output;
+#[cfg(not(target_family = "wasm"))]
 mod split_pages;
 pub mod structure;
 mod synthesized_appearance;
@@ -104,6 +106,7 @@ fn read_json_sidecar<T: DeserializeOwned>(path: &std::path::Path, label: &str) -
 }
 
 pub(crate) use annotation_identity::*;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use annotation_index::*;
 pub(crate) use annotation_parse::*;
 pub(crate) use annotation_recovery::*;
@@ -159,6 +162,7 @@ pub(crate) use shape_index::*;
 pub(crate) use shapes::*;
 pub(crate) use split_catalog::*;
 pub(crate) use split_navigation::*;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use split_pages::*;
 pub(crate) use synthesized_appearance::*;
 pub(crate) use terminal_xref::*;

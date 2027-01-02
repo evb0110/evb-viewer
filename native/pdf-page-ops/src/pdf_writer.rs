@@ -68,13 +68,16 @@ pub(crate) fn assign_page_structure_file_id(
     page_count: u32,
 ) -> Result<()> {
     let mut material = Vec::new();
-    let (tag, previous): (u8, Option<&Document>) = match edit {
-        PageStructureEdit::Delete(pages) | PageStructureEdit::DeleteAndPruneBookmarks(pages) => {
-            for &page in pages {
-                material.extend_from_slice(&page.to_le_bytes());
-            }
-            (1, Some(primary))
+    let mut push_deleted = |pages: &[u32]| {
+        for &page in pages {
+            material.extend_from_slice(&page.to_le_bytes());
         }
+        (1u8, Some(primary))
+    };
+    let (tag, previous): (u8, Option<&Document>) = match edit {
+        PageStructureEdit::Delete(pages) => push_deleted(pages),
+        #[cfg(not(target_family = "wasm"))]
+        PageStructureEdit::DeleteAndPruneBookmarks(pages) => push_deleted(pages),
         PageStructureEdit::Reorder(pages) => {
             for &page in pages {
                 material.extend_from_slice(&page.to_le_bytes());

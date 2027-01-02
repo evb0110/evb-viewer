@@ -731,6 +731,7 @@ pub(crate) fn catalog_xfa_form(document: &Document) -> Option<&'static str> {
 
 /// Whether `/ViewerPreferences` asks for right-to-left reading (`/Direction /R2L`). An absent or
 /// unreadable entry is the PDF default, left to right.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn catalog_reads_right_to_left(document: &Document) -> bool {
     let read = || {
         let catalog = document.catalog().ok()?;

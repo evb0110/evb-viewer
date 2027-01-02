@@ -1,7 +1,10 @@
 use super::*;
+#[cfg(not(target_family = "wasm"))]
 use crate::annotation_parse::{annotation_subtype_name, for_each_tolerant_page, TolerantPageSlot};
 use crate::internal_destinations::walk_name_tree;
+#[cfg(not(target_family = "wasm"))]
 use crate::terminal_xref::ByteSourceReadSeek;
+#[cfg(not(target_family = "wasm"))]
 use std::io::{self, Read};
 
 /// A name tree entry: the name and its file specification.
@@ -156,6 +159,7 @@ fn attached_files<'a>(
 }
 
 /// A file attached to the document. Name and size are what the document says.
+#[cfg(not(target_family = "wasm"))]
 #[derive(serde::Serialize)]
 pub(crate) struct AttachedFile {
     name: String,
@@ -168,6 +172,7 @@ pub(crate) struct AttachedFile {
 
 /// The files attached to the document, then those only a page's paper clip holds, and whether some
 /// of the list is damaged. Without `pages`, the document's own files alone.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn listed_attachments(
     source: &Document,
     pages: bool,
@@ -240,6 +245,7 @@ pub(crate) fn listed_attachments(
 }
 
 /// The file that a specification embeds. Without /EF it only names a file elsewhere.
+#[cfg(not(target_family = "wasm"))]
 fn listed_file(source: &Document, key: Option<&Object>, file: &Object) -> Option<AttachedFile> {
     let specification = deref_local(source, file)?.as_dict().ok()?;
     let streams = action_dictionary(source, specification, b"EF")?;
@@ -265,6 +271,7 @@ fn listed_file(source: &Document, key: Option<&Object>, file: &Object) -> Option
 
 /// The key of the attached file that a link goes to. Another file (/F), or one inside the attached
 /// file (/T), is none of this document.
+#[cfg(not(target_family = "wasm"))]
 fn embedded_target(source: &Document, link: &Dictionary) -> Option<String> {
     let action = action_dictionary(source, link, b"A")?;
     let target = action_dictionary(source, action, b"T")?;
@@ -279,6 +286,7 @@ fn embedded_target(source: &Document, link: &Dictionary) -> Option<String> {
 
 /// Hands the content of `file` to `write` in blocks. `false`: it is damaged, and what was written is no
 /// file. The usual encoding is decoded as it is read; any other one within a limit.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn write_attachment<S: ByteSource>(
     pdf: &SourcePdf<S>,
     file: &AttachedFile,

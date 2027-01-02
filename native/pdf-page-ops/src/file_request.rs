@@ -17,9 +17,11 @@ pub enum FileOperation {
     SaveMutationsReported,
     OcrTextLayer,
     ParseAnnotationsToSink,
+    #[cfg(not(target_family = "wasm"))]
     AnnotationNameIndex,
     /// Lists the files attached to the document. With `pages`, writes the files at
     /// those places of the list, counted from one, behind each other.
+    #[cfg(not(target_family = "wasm"))]
     AttachedFiles,
     ReadPageSizesSidecar,
     DecryptFile,
@@ -30,6 +32,7 @@ pub enum FileOperation {
     PrintLayoutFile,
     PlacedImageSource,
     EqualizePageSizes,
+    #[cfg(not(target_family = "wasm"))]
     SplitPagesInTwo,
     RepairPageTreeFile,
     ReadPageDisplayList,
@@ -41,6 +44,7 @@ pub enum FileOperation {
     ExtractMrcDecodedFile,
     GetPageGeometry,
     ReadCatalog,
+    #[cfg(not(target_family = "wasm"))]
     ReadOpeningCatalog,
     Conformance,
     OcrTextVisibility,
@@ -49,6 +53,7 @@ pub enum FileOperation {
     InspectScanCleanupPdfFile,
     InspectPdfOptimize,
     DeletePages,
+    #[cfg(not(target_family = "wasm"))]
     DeletePagesAndPruneBookmarks,
     ExtractPages,
     ReorderPages,
@@ -423,9 +428,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             ParseAnnotationsToSink => {
                 return self.parse_annotations_to_sink(pages, tail, source_count)
             }
+            #[cfg(not(target_family = "wasm"))]
             AnnotationNameIndex => {
                 return self.annotation_name_index_to_sink(pages, tail, source_count)
             }
+            #[cfg(not(target_family = "wasm"))]
             AttachedFiles => return self.attached_files(pages, tail, source_count),
             ReadPageSizesSidecar => {
                 return self.read_page_sizes_sidecar_to_sink(
@@ -447,6 +454,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 return self.placed_image_source_to_sink(pages, tail, source_count)
             }
             EqualizePageSizes => return self.equalize_page_sizes_file(pages, tail, source_count),
+            #[cfg(not(target_family = "wasm"))]
             SplitPagesInTwo => return self.split_pages_in_two_file(pages, tail, source_count),
             RepairPageTreeFile => return self.repair_page_tree_file(pages, tail, source_count),
             #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
@@ -722,9 +730,12 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             ExtractMrcDecodedFile => {
                 return self.extract_mrc_decoded_file(pages, tail, source_count)
             }
+            #[cfg(not(target_family = "wasm"))]
+            ReadOpeningCatalog => {
+                return self.read_source(operation, after_page, pages, tail, source_count)
+            }
             GetPageGeometry
             | ReadCatalog
-            | ReadOpeningCatalog
             | Conformance
             | OcrTextVisibility
             | ReadPageSizes
@@ -742,6 +753,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let edit = match operation {
             DeletePages => PageStructureEdit::Delete(pages),
+            #[cfg(not(target_family = "wasm"))]
             DeletePagesAndPruneBookmarks => PageStructureEdit::DeleteAndPruneBookmarks(pages),
             ExtractPages => {
                 let options = if tail.is_empty() {
@@ -860,46 +872,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 };
                 FileReport::json(serde_json::to_vec(&append_admission_json(admission))?)
             }
-            ReadCatalog | ReadOpeningCatalog => {
-                let include_bookmarks = operation == ReadCatalog;
-                let source = &if include_bookmarks {
-                    SourcePdf::open_catalog_projection(self.source(0), len, true)?.document
-                } else {
-                    SourcePdf::open_catalog_projection(opening_source(), len, false)?.document
-                };
-                let catalog = if tail.is_empty() {
-                    let mut catalog = read_pdf_document_catalog_with_opening_page(source);
-                    if let (ReadOpeningCatalog, Some(fields)) = (operation, catalog.as_object_mut())
-                    {
-                        fields.remove("bookmarks");
-                        if catalog_reads_right_to_left(source) {
-                            fields.insert("rightToLeft".into(), true.into());
-                        }
-                    }
-                    if let Some(kind) = catalog_xfa_form(source) {
-                        catalog["xfaForm"] = kind.into();
-                    }
-                    match catalog_extras(source) {
-                        Ok((files, metadata)) => {
-                            if files {
-                                catalog["hasAttachments"] = true.into();
-                            }
-                            if metadata {
-                                catalog["hasMetadata"] = true.into();
-                            }
-                        }
-                        Err(_) => catalog["extrasUnknown"] = true.into(),
-                    }
-                    catalog
-                } else {
-                    let mutations: NativeMutationsFile =
-                        parse_json_sidecar_bytes(tail, "native mutations")?;
-                    let mut bookmarks = mutations.bookmarks.ok_or("Missing bookmarks")?;
-                    outline::names::resolve_bookmark_source_targets(source, &mut bookmarks.items)?;
-                    serde_json::json!({ "bookmarks": bookmarks.items })
-                };
-                FileReport::json(serde_json::to_vec(&catalog)?)
-            }
+            ReadCatalog => self.read_catalog_source(len, tail, false),
+            #[cfg(not(target_family = "wasm"))]
+            ReadOpeningCatalog => self.read_catalog_source(len, tail, true),
             Conformance if after_page == 8 => FileReport::json(serde_json::to_vec(
                 &serde_json::json!({"isSigned": signature_only(&self.source(0), len)?}),
             )?),
@@ -982,6 +957,60 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
     }
 
+    fn read_catalog_source(&self, len: u64, tail: &[u8], opening: bool) -> Result<FileReport> {
+        #[cfg(not(target_family = "wasm"))]
+        let pdf = if opening {
+            let source = OpeningSource {
+                source: self.source(0),
+                len,
+                window: Default::default(),
+            };
+            SourcePdf::open_catalog_projection(source, len, false)?
+        } else {
+            SourcePdf::open_catalog_projection(self.source(0), len, true)?
+        };
+        #[cfg(target_family = "wasm")]
+        let pdf = {
+            let _ = opening;
+            SourcePdf::open_catalog_projection(self.source(0), len, true)?
+        };
+        let source = &pdf.document;
+        let catalog = if tail.is_empty() {
+            let mut catalog = read_pdf_document_catalog_with_opening_page(source);
+            #[cfg(not(target_family = "wasm"))]
+            if opening {
+                if let Some(fields) = catalog.as_object_mut() {
+                    fields.remove("bookmarks");
+                    if catalog_reads_right_to_left(source) {
+                        fields.insert("rightToLeft".into(), true.into());
+                    }
+                }
+            }
+            if let Some(kind) = catalog_xfa_form(source) {
+                catalog["xfaForm"] = kind.into();
+            }
+            match catalog_extras(source) {
+                Ok((files, metadata)) => {
+                    if files {
+                        catalog["hasAttachments"] = true.into();
+                    }
+                    if metadata {
+                        catalog["hasMetadata"] = true.into();
+                    }
+                }
+                Err(_) => catalog["extrasUnknown"] = true.into(),
+            }
+            catalog
+        } else {
+            let mutations: NativeMutationsFile =
+                parse_json_sidecar_bytes(tail, "native mutations")?;
+            let mut bookmarks = mutations.bookmarks.ok_or("Missing bookmarks")?;
+            outline::names::resolve_bookmark_source_targets(source, &mut bookmarks.items)?;
+            serde_json::json!({ "bookmarks": bookmarks.items })
+        };
+        FileReport::json(serde_json::to_vec(&catalog)?)
+    }
+
     fn parse_annotations_to_sink(
         &self,
         pages: &[u32],
@@ -1015,6 +1044,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         Ok(response)
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn annotation_name_index_to_sink(
         &self,
         pages: &[u32],
@@ -1032,6 +1062,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         Ok(written_response(page_count))
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn attached_files(&self, places: &[u32], tail: &[u8], sources: u32) -> Result<FileReport> {
         if sources != 1 || !tail.is_empty() {
             return Err("Attached files take one source and no payload".into());
@@ -1300,6 +1331,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         Ok(response)
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn split_pages_in_two_file(
         &self,
         pages: &[u32],
