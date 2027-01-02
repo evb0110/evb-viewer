@@ -147,7 +147,7 @@ export const POOR_SCAN_OCR_RECOGNITION_OPTIONS = {
 } as const satisfies IOcrSearchablePdfOptions;
 
 export type TOcrProgressPhase =
-    'preparing' | 'model-prep' | 'pdf-prep' | 'dpi-inspection' | 'page-size-probing' | 'processing' | 'merging' | 'indexing';
+    'preparing' | 'model-prep' | 'pdf-prep' | 'dpi-inspection' | 'page-size-probing' | 'processing' | 'stopping' | 'merging' | 'indexing';
 
 export interface IOcrModelDownloadProgress {
     languageCode: TOcrModelCode;
@@ -183,6 +183,7 @@ export interface IOcrJobStartResult {
 
 export interface IOcrCancelResult {
     canceled: boolean;
+    stopping?: boolean;
     reason?: 'invalid-request' | 'not-found' | 'failed';
     error?: string;
     errorEnvelope?: IOcrErrorEnvelope;
@@ -216,6 +217,7 @@ export type IOcrCompleteResult =
           resultSha256: string;
           requiresCleanupAck: boolean;
           errors: string[];
+          stopped?: { done: number; total: number };
           outcome?: TOcrCompletionOutcome;
           diagnostics?: IOcrDiagnostic[];
           omittedCount?: number;

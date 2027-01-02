@@ -254,6 +254,10 @@ export const useOcr = () => {
             return;
         }
 
+        if (response.success && response.stopped) {
+            toast.add({ color: 'info', title: t('ocr.stopped', response.stopped) });
+        }
+
         // A page whose own text the run kept is not a recognized one; say how many there were.
         const keptPages = countKeptExistingTextPages(response.diagnostics);
         if (response.success && keptPages > 0) {
@@ -520,12 +524,12 @@ export const useOcr = () => {
         }
     }
 
-    function cancelOcr(): Promise<IOcrCancelResult> {
-        if (cancelRequest !== null) {
+    function cancelOcr(discard = false): Promise<IOcrCancelResult> {
+        if (cancelRequest !== null && !discard) {
             return cancelRequest;
         }
         const run = activeRun;
-        activeRun = null;
+        activeRun = discard ? null : activeRun;
         pendingRunToken = null;
         if (!run) {
             resetRunProgress();
@@ -538,7 +542,7 @@ export const useOcr = () => {
         BrowserLogger.info('ocr', 'Cancelling OCR');
         progress.value.status = 'cancel-requested';
         const request = run
-            .cancel()
+            .cancel(discard ? undefined : (result) => result.stopping === true)
             .then(
                 (cancelResult): IOcrCancelResult =>
                     cancelResult ?? {
@@ -552,13 +556,17 @@ export const useOcr = () => {
                 }),
             )
             .then((cancelResult) => {
+                if (!discard && cancelResult.stopping) {
+                    return cancelResult;
+                }
+                activeRun = activeRun === run ? null : activeRun;
                 error.value =
                     !cancelResult.canceled && cancelResult.reason === 'failed' ? (cancelResult.error ?? t('errors.ocr.cancel')) : null;
                 resetRunProgress('cancelled');
                 return cancelResult;
             })
             .finally(() => {
-                cancelRequest = null;
+                cancelRequest = cancelRequest === request ? null : cancelRequest;
             });
         cancelRequest = request;
         return request;
@@ -566,7 +574,7 @@ export const useOcr = () => {
 
     onScopeDispose(() => {
         disposed = true;
-        void cancelOcr();
+        void cancelOcr(true);
     });
 
     function clearResults() {

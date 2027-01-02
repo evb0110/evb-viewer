@@ -38,7 +38,7 @@ export interface IRunJobOptions<TProgress, TResult> {
 export interface IJobRun<TResult, TCancelResult> {
     readonly result: Promise<TResult>;
     /** Rejects `result` now and asks main to stop; resolves with main's answer. */
-    cancel(): Promise<TCancelResult | null>;
+    cancel(keepResult?: (result: TCancelResult) => boolean): Promise<TCancelResult | null>;
 }
 
 const LATE_RESULT_GRACE_MS = 60_000;
@@ -128,6 +128,15 @@ export function runJob<TProgress extends IJobEvent, TResult extends IJobEvent, T
 
     return {
         result,
-        cancel: () => cancelWith(new JobCanceledError()),
+        async cancel(keepResult) {
+            if (!keepResult) {
+                return cancelWith(new JobCanceledError());
+            }
+            const answer = settled ? null : await channel.cancel(options.requestId);
+            if (answer !== null && !keepResult(answer)) {
+                stopWaiting(new JobCanceledError());
+            }
+            return answer;
+        },
     };
 }

@@ -21,6 +21,7 @@ interface IBrowserOptions extends IEngineOptions {
     outputPath?: string | undefined;
     /** Asks a host that keeps finished results to keep this one until `hold` is released. */
     hold?: boolean | undefined;
+    onCheckpoint?: ((page: number, blob: Blob) => void) | undefined;
 }
 
 const ENGINE_STAGE_DIR = 'engine-stage';
@@ -369,6 +370,8 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOpt
                     reject(engineReplyError(data));
                 } else if (data.type === 'progress') {
                     options.onProgress?.(data.completed, data.total);
+                } else if (data.type === 'checkpoint') {
+                    options.onCheckpoint?.(data.page, data.blob);
                 } else {
                     resolve({
                         output: wrapTransferredOutput(data.output, data.outputBytes),

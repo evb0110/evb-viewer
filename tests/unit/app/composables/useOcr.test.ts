@@ -476,4 +476,37 @@ describe('useOcr run state', () => {
         expect(state.error.value).toBeTruthy();
         expect(ocr.capability.createSearchablePdf).not.toHaveBeenCalled();
     });
+
+    it('keeps waiting for a partial result when cancel reports stopping and announces the stopped page count', async () => {
+        ocr.capability.cancel.mockResolvedValueOnce({ canceled: true, stopping: true } as { canceled: boolean });
+        const state = mountOcr();
+        const { run, requestId } = await startRun(state);
+
+        const cancelResult = await state.cancelOcr();
+        expect(cancelResult).toEqual({ canceled: true, stopping: true });
+        expect(state.progress.value.isRunning).toBe(true);
+        expect(state.progress.value.status).toBe('cancel-requested');
+
+        emitProgress({ requestId, phase: 'stopping', status: 'running', currentPage: 0, processedCount: 1, totalPages: 3 });
+        expect(state.progress.value.phase).toBe('stopping');
+
+        emitComplete({
+            requestId,
+            success: true,
+            pdfPath: requireDocumentRef('browser://documents/ocr/book.pdf#ocr-result=stopped'),
+            sourceDocumentRevisionToken: requireDocumentRevisionToken('drt1:browser:doc:1'),
+            resultSha256: 'e'.repeat(64),
+            requiresCleanupAck: true,
+            errors: [],
+            stopped: { done: 1, total: 3 },
+        });
+        await run;
+
+        expect(state.results.value.searchablePdfResult?.pdfPath).toBe('browser://documents/ocr/book.pdf#ocr-result=stopped');
+        expect(toastAdd).toHaveBeenCalledWith({
+            color: 'info',
+            title: 'ocr.stopped:{"done":1,"total":3}',
+        });
+        expect(state.progress.value.isRunning).toBe(false);
+    });
 });

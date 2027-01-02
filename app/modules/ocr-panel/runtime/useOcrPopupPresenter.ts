@@ -70,6 +70,7 @@ const ocrProgressStageKeys = {
     'pdf-prep': 'ocr.progressStage.pdfPrep',
     'dpi-inspection': 'ocr.progressStage.dpiInspection',
     'page-size-probing': 'ocr.progressStage.pageSizeProbing',
+    stopping: 'ocr.stopping',
     merging: 'ocr.progressStage.merging',
     indexing: 'ocr.progressStage.indexing',
 } as const satisfies Record<Exclude<TOcrProgressPhase, 'processing'>, TTranslationKey>;
@@ -393,6 +394,9 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
 
     async function handleCancel() {
         const cancelResult = await cancelOcr();
+        if (cancelResult.stopping) {
+            return;
+        }
         if (cancelResult.canceled || cancelResult.reason !== 'failed') {
             isUiRunActive = false;
             clearActiveOcrSource();
@@ -503,7 +507,7 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
             return;
         }
         if (progress.value.isRunning) {
-            void cancelOcr();
+            void cancelOcr(true);
         }
         isUiRunActive = false;
         unseenOutcome.value = null;

@@ -37,6 +37,8 @@ export interface IBrowserOcrJobInput {
     selection: TOcrSearchablePdfPages;
     options: IOcrSearchablePdfOptions;
     signal: AbortSignal;
+    closeSignal?: AbortSignal;
+    onFinishedPage?: () => void;
     emit: (progress: Omit<IOcrProgress, 'requestId'>) => void;
 }
 
@@ -64,6 +66,7 @@ export type TBrowserOcrJobOutcome =
           diagnostics: IOcrDiagnostic[];
           /** Errors and diagnostics dropped past the job's collector bound. */
           omittedCount: number;
+          stopped?: { done: number; total: number };
       }
     | {
           kind: 'nothing-written';
@@ -436,33 +439,62 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
 
     stage('processing');
     const runOptions = buildEngineOcrOptions(input.selection, input.options, readyModels);
-    const { output, report, hold } = await pinnedSource.withBlob(
-        (source) =>
-            runBrowserEngine<'ocr'>({ kind: 'ocr', options: runOptions }, androidNative ? [source] : [source, ...modelBlobs], {
-                signal,
-                hold: true,
-                onProgress: (completed, total) => {
-                    const effectiveTotal = total > 0 ? total : totalPages;
-                    totalPages = effectiveTotal;
-                    processedCount = Math.min(Math.max(0, completed), effectiveTotal);
-                    emit({
-                        currentPage: processedCount,
-                        processedCount,
-                        totalPages: effectiveTotal,
-                        phase: 'processing',
-                        ...(effectiveTotal > 0 ? { phaseProgress: Math.round((processedCount / effectiveTotal) * 100) } : {}),
-                        status: 'running',
-                    });
-                },
-            }),
-        signal,
-    );
+    const checkpoints = new Map<number, Blob>();
+    let stopped = false;
+    let writeSignal = signal;
+    const onCheckpoint = androidNative
+        ? undefined
+        : (page: number, blob: Blob) => {
+              checkpoints.set(page, blob);
+              input.onFinishedPage?.();
+          };
+    const { output, report, hold } = await pinnedSource
+        .withBlob(
+            (source) =>
+                runBrowserEngine<'ocr'>({ kind: 'ocr', options: runOptions }, androidNative ? [source] : [source, ...modelBlobs], {
+                    signal,
+                    hold: true,
+                    onCheckpoint,
+                    onProgress: (completed, total) => {
+                        const effectiveTotal = total > 0 ? total : totalPages;
+                        totalPages = effectiveTotal;
+                        processedCount = Math.min(Math.max(0, completed), effectiveTotal);
+                        emit({
+                            currentPage: processedCount,
+                            processedCount,
+                            totalPages: effectiveTotal,
+                            phase: 'processing',
+                            ...(effectiveTotal > 0 ? { phaseProgress: Math.round((processedCount / effectiveTotal) * 100) } : {}),
+                            status: 'running',
+                        });
+                    },
+                }),
+            signal,
+        )
+        .catch(async (error: unknown) => {
+            if (androidNative || !(signal.aborted || isAbortError(error)) || input.closeSignal?.aborted || checkpoints.size === 0) {
+                throw error;
+            }
+            stopped = true;
+            stage('stopping');
+            const finished = [...checkpoints].sort(([a], [b]) => a - b);
+            writeSignal = input.closeSignal ?? new AbortController().signal;
+            const options = { pages: finished.map(([p]) => p), supersessionPolicy: runOptions.supersessionPolicy ?? 'missing-only' };
+            return pinnedSource.withBlob(
+                (source) =>
+                    runBrowserEngine<'ocr-write'>({ kind: 'ocr-write', options }, [source, ...finished.map(([, b]) => b)], {
+                        signal: writeSignal,
+                        hold: true,
+                    }),
+                writeSignal,
+            );
+        });
     if (report.outcome !== 'written') {
         await hold?.release('discard');
     }
     // The document may have changed since: the result then fits only the old version, and its host offers it separately.
-    return storeEngineResult(hold, signal, async (): Promise<TBrowserOcrJobOutcome> => {
-        throwIfAborted(signal);
+    return storeEngineResult(hold, writeSignal, async (): Promise<TBrowserOcrJobOutcome> => {
+        throwIfAborted(writeSignal);
         await pinnedSource.assertCurrent();
 
         const diagnostics = toOcrDiagnostics(report.diagnostics);
@@ -500,12 +532,23 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     throw new Error('OCR engine did not return a searchable PDF');
                 }
                 stage('merging');
-                throwIfAborted(signal);
-                const sha256 = parseValidOcrSha256(report.resultSha256) ?? (await sha256OfBlob(output, signal));
-                throwIfAborted(signal);
+                throwIfAborted(writeSignal);
+                const sha256 = parseValidOcrSha256(report.resultSha256) ?? (await sha256OfBlob(output, writeSignal));
+                throwIfAborted(writeSignal);
+                const written = (stageOutput: TBrowserOcrStagedOutput): TBrowserOcrJobOutcome => ({
+                    kind: 'written',
+                    stage: stageOutput,
+                    hold,
+                    sha256,
+                    sourceRevisionToken: pinnedSource.token,
+                    errors: [...report.errors],
+                    diagnostics,
+                    omittedCount: report.omittedCount,
+                    ...(stopped ? { stopped: { done: report.recognizedPages, total: totalPages } } : {}),
+                });
 
-                const incremental = await isIncrementalAppendOnSource(pinnedSource.getBlob(), output, signal);
-                throwIfAborted(signal);
+                const incremental = await isIncrementalAppendOnSource(pinnedSource.getBlob(), output, writeSignal);
+                throwIfAborted(writeSignal);
 
                 if (incremental) {
                     const expectedBase = pinnedSource.size;
@@ -514,32 +557,23 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                             return null;
                         }
                         for (let offset = base; offset < output.size; offset += BROWSER_DOCUMENT_CHUNK_SIZE) {
-                            throwIfAborted(signal);
+                            throwIfAborted(writeSignal);
                             const end = Math.min(offset + BROWSER_DOCUMENT_CHUNK_SIZE, output.size);
-                            const chunk = new Uint8Array(await awaitWithAbort(output.slice(offset, end).arrayBuffer(), signal));
-                            throwIfAborted(signal);
+                            const chunk = new Uint8Array(await awaitWithAbort(output.slice(offset, end).arrayBuffer(), writeSignal));
+                            throwIfAborted(writeSignal);
                             await file.writeAt(offset, chunk);
                         }
-                        throwIfAborted(signal);
+                        throwIfAborted(writeSignal);
                         return output.size;
                     });
-                    if (signal.aborted) {
+                    if (writeSignal.aborted) {
                         if (lease !== null) {
                             await browserDocumentStore.discardAppend(input.sourceRef, lease).catch(() => undefined);
                         }
-                        throwIfAborted(signal);
+                        throwIfAborted(writeSignal);
                     }
                     if (lease !== null) {
-                        return {
-                            kind: 'written',
-                            stage: { kind: 'append', lease },
-                            hold,
-                            sha256,
-                            sourceRevisionToken: pinnedSource.token,
-                            errors: [...report.errors],
-                            diagnostics,
-                            omittedCount: report.omittedCount,
-                        };
+                        return written({ kind: 'append', lease });
                     }
                 }
 
@@ -547,20 +581,11 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     ...TRANSIENT_OCR_PDF_OUTPUT,
                     memoryFallback: !(await browserDocumentStore.keepsFiles()),
                 });
-                if (signal.aborted) {
+                if (writeSignal.aborted) {
                     await browserDocumentStore.remove(stagedRef).catch(() => undefined);
-                    throwIfAborted(signal);
+                    throwIfAborted(writeSignal);
                 }
-                return {
-                    kind: 'written',
-                    stage: { kind: 'document', stagedRef },
-                    hold,
-                    sha256,
-                    sourceRevisionToken: pinnedSource.token,
-                    errors: [...report.errors],
-                    diagnostics,
-                    omittedCount: report.omittedCount,
-                };
+                return written({ kind: 'document', stagedRef });
             }
             default:
                 return assertNever(report.outcome);

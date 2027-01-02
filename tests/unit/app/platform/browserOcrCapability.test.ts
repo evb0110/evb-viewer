@@ -558,4 +558,57 @@ describe('browser OCR lifecycle, staging, revision guards, and admission', () =>
             stop();
         }
     });
+
+    it('reports stopping and keeps a stopped partial result when pages already finished', async () => {
+        const discardAppend = vi.fn(async () => undefined);
+        vi.doMock('@app/platform/browserDocumentStore', () => ({
+            browserDocumentStore: {
+                commitAppend: vi.fn(),
+                discardAppend,
+                remove: vi.fn(async () => undefined),
+            },
+        }));
+        const runBrowserOcrJob = vi.fn();
+        vi.doMock('@app/platform/browser-api/browserOcrJob', () => ({ runBrowserOcrJob }));
+
+        const { browserOcrCapability } = await import('@app/platform/browser-api/browserOcrCapability');
+        const completed: IOcrCompleteResult[] = [];
+        const stop = browserOcrCapability.onComplete((result) => completed.push(result));
+        try {
+            runBrowserOcrJob.mockImplementationOnce(
+                async ({ signal, onFinishedPage }: { signal: AbortSignal; onFinishedPage?: () => void }) => {
+                    onFinishedPage?.();
+                    await new Promise<void>((resolve) => {
+                        signal.addEventListener('abort', () => resolve(), { once: true });
+                    });
+                    return {
+                        kind: 'written',
+                        stage: { kind: 'append', lease: 'lease-stopped' },
+                        sha256: 'd'.repeat(64),
+                        sourceRevisionToken: rev1,
+                        errors: [],
+                        diagnostics: [],
+                        omittedCount: 0,
+                        stopped: { done: 1, total: 3 },
+                    };
+                },
+            );
+
+            const reqId = requireRequestId('ocr-stop-keeps');
+            await browserOcrCapability.createSearchablePdf(docRef, { kind: 'all', pageCount: 3, languages: ['eng'] }, reqId);
+            await vi.waitFor(() => expect(runBrowserOcrJob).toHaveBeenCalledTimes(1));
+            await expect(browserOcrCapability.cancel(reqId)).resolves.toEqual({ canceled: true, stopping: true });
+            await vi.waitFor(() => expect(completed).toHaveLength(1));
+            expect(completed[0]).toMatchObject({
+                success: true,
+                stopped: { done: 1, total: 3 },
+            });
+            expect(discardAppend).not.toHaveBeenCalled();
+            if (completed[0]?.success) {
+                await browserOcrCapability.acknowledgeResultFile(reqId, completed[0].pdfPath, docRef);
+            }
+        } finally {
+            stop();
+        }
+    });
 });

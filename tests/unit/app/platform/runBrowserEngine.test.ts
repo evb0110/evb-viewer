@@ -754,4 +754,107 @@ describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6
         expect(readSlices).toHaveLength(2);
         expect(discards).toHaveBeenCalledTimes(1);
     });
+
+    it('forwards OCR page-N.json checkpoints from engine.worker to runBrowserEngine onCheckpoint', async () => {
+        const memory = new WebAssembly.Memory({ initial: 1 });
+        let evbHost: Record<string, (...args: number[]) => number> | undefined;
+
+        vi.doMock('@app/platform/browser/loadWasmWithDeadline', () => ({
+            flushPrecompiledWasmModuleReports: () => Promise.resolve(),
+            handlePrecompiledWasmModuleMessage: () => false,
+            postPrecompiledWasmModules: () => undefined,
+            wasmMemoryHighWaterBytes: () => 0,
+        }));
+        vi.doMock('@app/platform/browser/nativeWasmTool', () => ({
+            createNativeWasmToolLoader: (desc: {
+                imports: (getMem: () => WebAssembly.Memory) => { evb_host: Record<string, (...args: number[]) => number> };
+            }) => {
+                evbHost = desc.imports(() => memory).evb_host;
+                return {
+                    load: async () => ({ memory }),
+                    callLoaded: () => {
+                        const writeStr = (offset: number, value: string) => {
+                            const bytes = new TextEncoder().encode(value);
+                            new Uint8Array(memory.buffer, offset, bytes.length).set(bytes);
+                            return bytes.length;
+                        };
+                        const partLen = writeStr(0, 'page-2.json.part');
+                        const finalLen = writeStr(64, 'page-2.json');
+                        const bodyLen = writeStr(128, '{"pageNumber":2}');
+                        const handle = evbHost!.evb_host_open!(0, partLen, 1);
+                        expect(evbHost!.evb_host_write!(handle, 128, bodyLen)).toBe(0);
+                        expect(evbHost!.evb_host_move!(0, partLen, 64, finalLen)).toBe(0);
+                        return {
+                            status: 'ok',
+                            output: new TextEncoder().encode(
+                                JSON.stringify({
+                                    type: 'result',
+                                    result: {
+                                        output: null,
+                                        kind: 'ocr',
+                                        report: {
+                                            outcome: 'no-text-recognized',
+                                            pageCount: 2,
+                                            requestedPages: 2,
+                                            recognizedPages: 0,
+                                            neededModels: [],
+                                            optionalModels: [],
+                                            errors: [],
+                                            diagnostics: [],
+                                            omittedCount: 0,
+                                        },
+                                    },
+                                }),
+                            ),
+                        };
+                    },
+                    discard: () => undefined,
+                };
+            },
+        }));
+
+        const workerListeners: Array<(e: MessageEvent) => void> = [];
+        let deliverToParent: ((e: MessageEvent) => void) | null = null;
+        vi.stubGlobal('self', {
+            crossOriginIsolated: false,
+            addEventListener: (type: string, fn: (e: MessageEvent) => void) => {
+                if (type === 'message') {
+                    workerListeners.push(fn);
+                }
+            },
+            postMessage: (data: unknown) => {
+                queueMicrotask(() => deliverToParent?.({ data } as MessageEvent));
+            },
+        });
+        vi.stubGlobal('FileReaderSync', class {});
+        await import('@app/platform/browser-api/engine.worker');
+
+        class BridgedWorker {
+            public onerror: ((e: ErrorEvent) => void) | null = null;
+            public onmessageerror: (() => void) | null = null;
+            public set onmessage(handler: ((e: MessageEvent) => void) | null) {
+                deliverToParent = handler;
+            }
+            public postMessage(data: unknown) {
+                for (const fn of workerListeners) {
+                    fn({ data } as MessageEvent);
+                }
+            }
+            public terminate() {}
+        }
+        vi.stubGlobal('Worker', BridgedWorker);
+
+        const checkpoints: Array<{ page: number; text: string }> = [];
+        const { runBrowserEngine } = await import('@app/platform/browser-api/runBrowserEngine');
+        await runBrowserEngine(
+            { kind: 'ocr', options: { pages: { kind: 'all', languages: ['eng'] }, models: ['eng'] } },
+            [new Blob(['%PDF-1.7'])],
+            {
+                onCheckpoint: (page, blob) => {
+                    void blob.text().then((text) => checkpoints.push({ page, text }));
+                },
+            },
+        );
+        await vi.waitFor(() => expect(checkpoints).toEqual([{ page: 2, text: '{"pageNumber":2}' }]));
+    });
 });

@@ -619,4 +619,124 @@ describe('browser document text catalog requests', () => {
             },
         ]);
     });
+
+    it('writes finished page checkpoints with ocr-write when stopped on web, and skips ocr-write on close or zero pages', async () => {
+        const stopController = new AbortController();
+        const closeController = new AbortController();
+        const engineJobs: Array<{ kind: string; options: Record<string, unknown>; inputCount: number }> = [];
+        const phases: string[] = [];
+        let finishedCallbackCalls = 0;
+
+        const runBrowserEngine = vi.fn(
+            async (
+                job: { kind: string; options: Record<string, unknown> },
+                inputs: readonly Blob[],
+                engineOptions?: { signal?: AbortSignal; onCheckpoint?: (page: number, blob: Blob) => void },
+            ) => {
+                engineJobs.push({ kind: job.kind, options: job.options, inputCount: inputs.length });
+                if (job.kind === 'ocr' && job.options.selectOnly) {
+                    return {
+                        output: null,
+                        report: {
+                            outcome: 'selected',
+                            pageCount: 3,
+                            requestedPages: 3,
+                            recognizedPages: 0,
+                            neededModels: ['eng'],
+                            optionalModels: [],
+                            errors: [],
+                            diagnostics: [],
+                            omittedCount: 0,
+                        },
+                    };
+                }
+                if (job.kind === 'ocr') {
+                    engineOptions?.onCheckpoint?.(2, new Blob(['{"pageNumber":2}']));
+                    engineOptions?.onCheckpoint?.(1, new Blob(['{"pageNumber":1}']));
+                    stopController.abort(new DOMException('OCR was canceled', 'AbortError'));
+                    throw stopController.signal.reason;
+                }
+                return {
+                    output: makeIncrementalOutput(),
+                    report: {
+                        outcome: 'written',
+                        pageCount: 3,
+                        requestedPages: 2,
+                        recognizedPages: 2,
+                        neededModels: [],
+                        optionalModels: [],
+                        errors: [],
+                        diagnostics: [],
+                        omittedCount: 0,
+                        resultSha256: 'b'.repeat(64),
+                    },
+                };
+            },
+        );
+        mockBrowserOcrHost();
+        vi.doMock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine }));
+
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/stop/book.pdf'),
+            selection: { kind: 'all', pageCount: 3, languages: ['eng'] },
+            options: { supersessionPolicy: 'replace-evb' },
+            signal: stopController.signal,
+            closeSignal: closeController.signal,
+            onFinishedPage: () => {
+                finishedCallbackCalls += 1;
+            },
+            emit: (progress) => {
+                if (progress.phase) {
+                    phases.push(progress.phase);
+                }
+            },
+        });
+
+        expect(finishedCallbackCalls).toBe(2);
+        expect(phases).toContain('stopping');
+        expect(engineJobs.at(-1)).toEqual({
+            kind: 'ocr-write',
+            options: { pages: [1, 2], supersessionPolicy: 'replace-evb' },
+            inputCount: 3,
+        });
+        expect(outcome).toMatchObject({
+            kind: 'written',
+            stopped: { done: 2, total: 3 },
+        });
+
+        // Closing the document aborts without writing a partial output.
+        const closeStop = new AbortController();
+        const closeAbort = new AbortController();
+        closeAbort.abort(new DOMException('OCR was canceled', 'AbortError'));
+        runBrowserEngine.mockImplementationOnce(async () => ({
+            output: null,
+            report: {
+                outcome: 'selected',
+                pageCount: 3,
+                requestedPages: 3,
+                recognizedPages: 0,
+                neededModels: ['eng'],
+                optionalModels: [],
+                errors: [],
+                diagnostics: [],
+                omittedCount: 0,
+            },
+        }));
+        runBrowserEngine.mockImplementationOnce(async (_job, _inputs, opts) => {
+            opts?.onCheckpoint?.(1, new Blob(['{"pageNumber":1}']));
+            closeStop.abort(new DOMException('OCR was canceled', 'AbortError'));
+            throw closeStop.signal.reason;
+        });
+        await expect(
+            runBrowserOcrJob({
+                sourceRef: requireDocumentRef('browser://documents/stop/book.pdf'),
+                selection: { kind: 'all', pageCount: 3, languages: ['eng'] },
+                options: { supersessionPolicy: 'replace-evb' },
+                signal: closeStop.signal,
+                closeSignal: closeAbort.signal,
+                emit: () => undefined,
+            }),
+        ).rejects.toThrow('OCR was canceled');
+    });
 });

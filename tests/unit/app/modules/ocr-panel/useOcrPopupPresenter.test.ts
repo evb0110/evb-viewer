@@ -493,6 +493,29 @@ describe('useOcrPopupPresenter', () => {
         }
     });
 
+    it('keeps source tracking when cancel is stopping so finished pages are applied', async () => {
+        const harness = createPresenterHarness();
+        harness.ocr.cancelOcr.mockResolvedValueOnce({ canceled: true, stopping: true });
+
+        try {
+            harness.presenter.handleRunOcr();
+            await harness.presenter.handleCancel();
+            setSearchableResult(harness.ocr, 'req-stopped', '/tmp/stopped.pdf');
+            await nextTick();
+
+            expect(harness.events.onOcrComplete).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    requestId: 'req-stopped',
+                    pdfPath: '/tmp/stopped.pdf',
+                    sourceWorkingCopyPath: '/tmp/source.pdf',
+                    sourcePageToRestore: 3,
+                }),
+            );
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
     it('cancels and clears on source changes, then preserves applied results across document reload', async () => {
         const harness = createPresenterHarness();
 

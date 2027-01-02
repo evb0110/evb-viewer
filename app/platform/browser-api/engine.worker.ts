@@ -41,6 +41,7 @@ export interface IEngineWorkerRequest {
 
 export type TEngineWorkerReply =
     | { requestId?: number | undefined; type: 'thread'; port: MessagePort }
+    | { requestId?: number | undefined; type: 'checkpoint'; page: number; blob: Blob }
     | {
           requestId?: number | undefined;
           type: 'result';
@@ -157,6 +158,7 @@ function createFiles(
         requestId?: number | undefined;
         blockCache?: ISourceBlockCache | null | undefined;
         sourceCacheKey?: string | undefined;
+        onCheckpoint?: ((page: number, blob: Blob) => void) | undefined;
     } = {},
 ) {
     const reader = new FileReaderSync();
@@ -333,6 +335,11 @@ function createFiles(
                     files.delete(previous);
                 }
                 handles.set(dest, index);
+                const page = options.onCheckpoint ? /(?:^|\/)page-(\d+)\.json$/.exec(dest)?.[1] : undefined;
+                const chunks = page !== undefined ? files.get(index)?.byteChunks : undefined;
+                if (chunks) {
+                    options.onCheckpoint!(Number(page), new Blob(chunks as BlobPart[]));
+                }
                 // A job may build its result under another name. Only the stage reaches the output file.
                 if (stage && index !== stageIndex && dest.endsWith('/output')) {
                     const file = getBlob(index);
@@ -511,7 +518,12 @@ async function run({
         await runPersistent({ requestId, keepAlive, sourceCacheKey, preferBuffer, inputs, scratch, job });
         return;
     }
-    const files = createFiles(inputs, { requestId, blockCache: job.kind === 'optimize' ? persistentBlockCache : null });
+    const replyBase = requestId === undefined ? {} : { requestId };
+    const onCheckpoint =
+        job.kind === 'ocr' && !job.options.selectOnly
+            ? (page: number, blob: Blob) => send({ ...replyBase, type: 'checkpoint', page, blob })
+            : undefined;
+    const files = createFiles(inputs, { requestId, blockCache: job.kind === 'optimize' ? persistentBlockCache : null, onCheckpoint });
     const cores = navigator.hardwareConcurrency || 1;
     const threaded =
         allowThreads !== false &&
@@ -544,7 +556,6 @@ async function run({
         });
     let loader = createLoader(threaded);
     let effectiveCores = threaded ? cores : 1;
-    const replyBase = requestId === undefined ? {} : { requestId };
     try {
         let tool: Awaited<ReturnType<typeof loader.load>>;
         try {
