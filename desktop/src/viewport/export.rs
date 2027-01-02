@@ -2368,6 +2368,7 @@ mod tests {
                 );
                 cx.simulate_keystrokes("enter");
                 cx.run_until_parked();
+                assert!(!stop.stopped(), "{label}: pre-enddoc {scope:?}");
             }
             assert_eq!(
                 close(cx, Scope::UpdateRestart, false, &Confirmations::default()),
@@ -2383,6 +2384,7 @@ mod tests {
                 assert!(viewer.holds_close_visibly(), "{label}");
                 assert!(!viewer.can_restart(cx), "{label}");
                 viewer.cancel_export(cx);
+                assert!(!stop.stopped(), "{label}: cancel during finishing");
                 let toast = viewer
                     .export_toast("tab-1", &cx.entity(), cx)
                     .expect("finishing");
