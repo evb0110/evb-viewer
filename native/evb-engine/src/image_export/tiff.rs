@@ -145,7 +145,7 @@ impl StripEncoder {
             pending: Vec::new(),
             scratch: Vec::new(),
             gray_bytes: 0,
-            gray_limit: w as usize * h.min(size.height.max(1)) as usize * 2,
+            gray_limit: w as usize * h.min(size.height.max(1)) as usize * 4,
         }
     }
 
@@ -157,7 +157,7 @@ impl StripEncoder {
         }
         let width = self.size.width as usize;
         let rows = rgba.len() / (width * 4);
-        // Keep Binary as 1-bit rows and Gray as raw bytes (bounded by half an RGBA drawing strip)
+        // Keep Binary as 1-bit rows and Gray as raw bytes (bounded by one RGBA drawing strip)
         // so later widening never round-trips through G4 or Gray Deflate.
         if self.samples == Samples::Binary {
             if let Some(bitmap) = pack_binary(width, rows, rgba) {
