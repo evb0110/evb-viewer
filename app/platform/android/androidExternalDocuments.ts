@@ -25,6 +25,7 @@ import { destinationFileName, sourceChunks } from '@app/platform/browser/browser
 import { installExternalDocuments, type IExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
+import { getDocumentKindFromPath } from '@app/utils/supportedDocumentPaths';
 
 type TSource = Awaited<ReturnType<typeof evbShell.pickDocuments>>['files'][number];
 
@@ -162,13 +163,8 @@ async function importSources(files: TSource[], route: 'intent' | 'saf') {
             if (!isSupportedBrowserOpenFileName(file.name)) {
                 throw new Error('Unsupported document type');
             }
-            const ref = await storeHostLaunch(
-                file.name,
-                file.mime,
-                await fetchSource(file, route),
-                false,
-                route === 'intent' ? { soleCopy: true } : undefined,
-            );
+            const unsavedSoleImage = route === 'intent' && getDocumentKindFromPath(file.name) === 'image';
+            const ref = await storeHostLaunch(file.name, file.mime, await fetchSource(file, route), false, undefined, unsavedSoleImage);
             refs.push(ref);
             if (file.ownedUri) {
                 try {
@@ -329,7 +325,7 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
         const ref = createBrowserDocumentRef('EVB.pdf', `engine-${jobId}`);
         // A failed hydration is not permission to create over an existing directory.
         if (!(await browserDocumentStore.ensureEntry(ref))) {
-            await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false, { ref, unsaved: true });
+            await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false, ref, true);
         }
         // Startup can restore a damaged manifest as a working tab. Read the entire committed
         // revision before releasing the service's only copy, including after a fresh import.

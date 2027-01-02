@@ -8,7 +8,8 @@ export async function storeHostLaunch(
     mimeType: string,
     stream: ReadableStream<Uint8Array>,
     memoryFallback = true,
-    options?: { ref?: TDocumentRef; unsaved?: boolean; soleCopy?: boolean },
+    ref?: TDocumentRef,
+    unsaved = false,
 ) {
     try {
         return await browserDocumentStore.createStoredDocument(name, stream, {
@@ -16,9 +17,8 @@ export async function storeHostLaunch(
             retention: 'durable',
             mimeType,
             memoryFallback,
-            unsaved: options?.unsaved ?? false,
-            ...(options?.ref ? { ref: options.ref } : {}),
-            ...(options?.soleCopy ? { soleCopy: true } : {}),
+            unsaved,
+            ...(ref ? { ref } : {}),
         });
     } catch (error) {
         await stream.cancel().catch(() => undefined);

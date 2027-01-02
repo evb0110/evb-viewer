@@ -359,6 +359,19 @@ describe('browser working-copy decryption', () => {
         expect(await durable.port.list('documents')).toEqual([]);
         expect(rawImageId).not.toBe(originalId);
 
+        // 1b. After a crash before touchRecentFile (recordRecent: false), the clean made PDF is removed on next startup.
+        const crashImageRef = await browserDocumentStore.registerFile(
+            new File([new Uint8Array([0xff, 0xd8, 0xff])], 'crash-before-recent.jpg', { type: 'image/jpeg' }),
+        );
+        const openedWithoutRecent = await openDocumentPaths([crashImageRef], undefined, { recordRecent: false });
+        if (openedWithoutRecent?.kind !== 'pdf') {
+            throw new Error('Expected an opened PDF');
+        }
+        await browserDocumentStore.release(openedWithoutRecent.workingPath);
+        const afterCrash = await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName);
+        expect(afterCrash.unsaved).toEqual([]);
+        expect(await durable.port.list('documents')).toEqual([]);
+
         // 2. Editing an opened single picture still marks it dirty and keeps it for recovery across restart.
         const secondImageRef = await browserDocumentStore.registerFile(
             new File([new Uint8Array([0xff, 0xd8, 0xff])], 'edited.jpg', { type: 'image/jpeg' }),
@@ -381,11 +394,14 @@ describe('browser working-copy decryption', () => {
         await expect(browserDocumentStore.read(openedEdited.workingPath)).resolves.toEqual(editedBytes);
         await browserDocumentStore.remove(openedEdited.workingPath);
 
-        // 3. A sole-copy single picture (web-page drop, Android share or "open with") must still open unsaved and recoverable.
+        // 3. A sole-copy single picture (web-page drop, Android share or "open with") persists unsaved across reload and still opens unsaved and recoverable.
         const soleCopyRef = await browserDocumentStore.registerFile(
             new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shared.png', { type: 'image/png' }),
-            { soleCopy: true },
+            { unsaved: true },
         );
+        const soleCopySourceId = browserDocumentRefId(soleCopyRef);
+        // Simulate a reload between registering the sole-copy image and opening it: ensureEntry must hydrate unsaved from disk.
+        await browserDocumentStore.release(soleCopyRef);
         const openedSoleCopy = await openDocumentPaths([soleCopyRef]);
         if (openedSoleCopy?.kind !== 'pdf') {
             throw new Error('Expected an opened PDF');
@@ -398,10 +414,37 @@ describe('browser working-copy decryption', () => {
         });
         const soleWorkingId = browserDocumentRefId(openedSoleCopy.workingPath);
         await browserDocumentStore.release(openedSoleCopy.workingPath);
-        expect((await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName)).unsaved).toEqual([soleWorkingId]);
+        const soleCollected = await collectOrInspectBrowserDocuments(durable, new Set(), browserDocumentLockName);
+        expect(soleCollected.unsaved).toEqual([soleWorkingId]);
+        expect(soleCollected.unsaved).not.toContain(soleCopySourceId);
         await browserDocumentStore.remove(openedSoleCopy.workingPath);
 
-        // 4. Opening multiple pictures together stays generated/unsaved.
+        // 4. Two drops of the same File: file first then web page becomes unsaved; web page first then file stays unsaved.
+        const sameFileA = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'same-a.jpg', { type: 'image/jpeg' });
+        const fileFirst = await browserDocumentStore.registerFileWithOwnership(sameFileA);
+        const webSecond = await browserDocumentStore.registerFileWithOwnership(sameFileA, { unsaved: true });
+        expect(webSecond.created).toBe(true);
+        expect(webSecond.ref).not.toBe(fileFirst.ref);
+        expect((await browserDocumentStore.requireEntry(webSecond.ref)).doc?.state().dirty).toBe(true);
+        const openedFileThenWeb = await openDocumentPaths([webSecond.ref]);
+        expect(openedFileThenWeb).toMatchObject({ kind: 'pdf', isGenerated: true });
+        if (openedFileThenWeb?.kind === 'pdf') {
+            await browserDocumentStore.remove(openedFileThenWeb.workingPath);
+        }
+        await browserDocumentStore.remove(fileFirst.ref);
+
+        const sameFileB = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'same-b.jpg', { type: 'image/jpeg' });
+        const webFirst = await browserDocumentStore.registerFileWithOwnership(sameFileB, { unsaved: true });
+        const fileSecond = await browserDocumentStore.registerFileWithOwnership(sameFileB);
+        expect(fileSecond).toEqual({ ref: webFirst.ref, created: false });
+        expect((await browserDocumentStore.requireEntry(fileSecond.ref)).doc?.state().dirty).toBe(true);
+        const openedWebThenFile = await openDocumentPaths([fileSecond.ref]);
+        expect(openedWebThenFile).toMatchObject({ kind: 'pdf', isGenerated: true });
+        if (openedWebThenFile?.kind === 'pdf') {
+            await browserDocumentStore.remove(openedWebThenFile.workingPath);
+        }
+
+        // 5. Opening multiple pictures together stays generated/unsaved.
         const multiA = await browserDocumentStore.registerFile(new File([new Uint8Array([1])], 'a.jpg', { type: 'image/jpeg' }));
         const multiB = await browserDocumentStore.registerFile(new File([new Uint8Array([2])], 'b.jpg', { type: 'image/jpeg' }));
         const openedMulti = await openDocumentPaths([multiA, multiB]);

@@ -196,7 +196,7 @@ export async function openDocumentPaths(
     const { createCombinedPdfFromPaths } = await import('@app/platform/browser-api/createCombinedPdfFromPaths');
     const isSingleImage = normalizedPaths.length === 1;
     const singleSource = isSingleImage ? await browserDocumentStore.ensureEntry(firstPath).catch(() => null) : null;
-    const keepUnsaved = !isSingleImage || singleSource?.soleCopy === true;
+    const keepUnsaved = !isSingleImage || singleSource?.doc?.state().dirty === true;
     const generatedName = isSingleImage
         ? ensurePdfExtension(firstFileName.replace(/\.[^.]+$/u, ''))
         : ensurePdfExtension(`combined-${Date.now()}`);
@@ -219,6 +219,10 @@ export async function openDocumentPaths(
     await touchRecentFileForOpen(originalPath, request);
     browserDocumentStore.unload(originalPath);
     for (const inputPath of normalizedPaths) {
+        const inputName = getBrowserDocumentFileName(inputPath);
+        if (!isPdfFileName(inputName) && !isDjvuFileName(inputName)) {
+            await browserDocumentStore.handOver(inputPath);
+        }
         browserDocumentStore.unload(inputPath);
     }
 

@@ -215,7 +215,6 @@ export interface IBrowserDocumentEntry {
     saveName: string;
     saveHandle: FileSystemFileHandle | null;
     sourceRef?: TDocumentRef;
-    soleCopy?: boolean;
     memoryOnly: boolean;
     fileSize: number;
     updatedAt: number;
@@ -240,12 +239,13 @@ interface IEntryOptions {
     retention?: TRetention;
     saveKind?: TSaveKind;
     sourceRef?: string;
-    soleCopy?: boolean;
     saveHandle?: FileSystemFileHandle | null;
 }
 
 export interface IRegisterFileOptions extends IEntryOptions {
     ref?: TDocumentRef;
+    /** A sole-copy input no file holds on disk: persisted unsaved until `handOver`, surviving reload. */
+    unsaved?: boolean;
 }
 
 export interface ICreateStoredDocumentOptions extends IEntryOptions {
@@ -287,7 +287,6 @@ const entryMeta = (options: IEntryOptions, extra: TEntryMeta = {}): TEntryMeta =
         retention: options.retention ?? (kind === 'working' ? 'transient' : 'durable'),
         ...(options.saveKind ? { saveKind: options.saveKind } : {}),
         ...(options.sourceRef ? { sourceRef: parseDocumentRef(options.sourceRef) ?? undefined } : {}),
-        ...(options.soleCopy ? { soleCopy: true } : {}),
         ...extra,
     };
 };
@@ -549,26 +548,25 @@ export class BrowserDocumentStore {
         const known = this.fileRefs.get(file);
         const knownEntry = known ? this.entries.get(known) : undefined;
         const meta = entryMeta(options);
+        const knownUnsaved = knownEntry?.doc?.state().dirty === true;
         const needsMore =
             (options.saveHandle && !knownEntry?.saveHandle) ||
-            (meta.retention === 'durable' && !knownEntry?.doc && !knownEntry?.saveHandle);
+            (meta.retention === 'durable' && !knownEntry?.doc && !knownEntry?.saveHandle) ||
+            (options.unsaved === true && !knownUnsaved);
         if (known && knownEntry && !needsMore) {
-            if (options.soleCopy) {
-                knownEntry.soleCopy = true;
-            }
             return { ref: known, created: false };
         }
-        const ref = options.ref ?? known ?? createBrowserDocumentRef(file.name);
+        const ref = options.ref ?? (options.unsaved && !knownUnsaved ? undefined : known) ?? createBrowserDocumentRef(file.name);
         if (options.saveHandle) {
             await this.attachHandleSource(ref, options.saveHandle, file, meta);
-        } else if (meta.retention === 'transient') {
+        } else if (meta.retention === 'transient' && !options.unsaved) {
             this.attach(
                 this.baseEntry(ref, { ...meta, fileName: file.name, mimeType: file.type || undefined }, { file, fileSize: file.size }),
             );
         } else {
             await this.createEntry(
                 ref,
-                { source: file, imported: true },
+                { source: file, imported: !options.unsaved },
                 { ...meta, fileName: file.name, mimeType: file.type || 'application/octet-stream' },
             );
         }
@@ -1697,7 +1695,6 @@ export class BrowserDocumentStore {
             saveName: fileName,
             saveHandle: null,
             ...(meta.sourceRef ? { sourceRef: meta.sourceRef } : {}),
-            ...(meta.soleCopy ? { soleCopy: true } : {}),
             memoryOnly: false,
             fileSize: 0,
             updatedAt: Date.now(),

@@ -2,7 +2,7 @@ import { useEventListener } from '@vueuse/core';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { classifyDocumentOpenError } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 import { getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
-import { isSupportedWorkspaceDocumentPath } from '@app/utils/supportedDocumentPaths';
+import { getDocumentKindFromPath, isSupportedWorkspaceDocumentPath } from '@app/utils/supportedDocumentPaths';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { useFailureToast } from '@app/composables/useFailureToast';
@@ -80,8 +80,13 @@ async function getDroppedDocumentPaths(
         }>;
         try {
             const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
-            const registered = soleCopy
-                ? await browserDocumentStore.registerFileWithOwnership(file, { soleCopy: true })
+            const kind = getDocumentKindFromPath(file.name);
+            const unsavedSoleImage =
+                soleCopy &&
+                (kind === 'image' ||
+                    (kind === 'document' && file.type.startsWith('image/') && !file.type.toLocaleLowerCase().includes('djvu')));
+            const registered = unsavedSoleImage
+                ? await browserDocumentStore.registerFileWithOwnership(file, { unsaved: true })
                 : await browserDocumentStore.registerFileWithOwnership(file);
             droppedPaths = [
                 {
