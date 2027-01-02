@@ -11,12 +11,16 @@ export interface IBrowserProtectedSignedOriginal {
     readonly sourceRef: TDocumentRef | null;
     readonly handleKey: string | null;
     readonly handle: FileSystemFileHandle | null;
+    readonly signed: boolean;
+    readonly incomplete: boolean;
 }
 
 interface IPersistedBrowserProtectedSignedOriginal {
     readonly version: 1;
     readonly sourceRef: TDocumentRef | null;
     readonly handleKey: string | null;
+    readonly signed?: boolean;
+    readonly incomplete?: boolean;
 }
 
 const browserProtectedSignedOriginals = new Map<string, IBrowserProtectedSignedOriginal>();
@@ -62,7 +66,20 @@ function decodePersistedRecord(value: unknown): IPersistedBrowserProtectedSigned
     if (value.handleKey !== null && handleKey === null) {
         return null;
     }
-    return { version: 1, sourceRef, handleKey };
+    if (value.signed !== undefined && typeof value.signed !== 'boolean') {
+        return null;
+    }
+    if (value.incomplete !== undefined && typeof value.incomplete !== 'boolean') {
+        return null;
+    }
+    return {
+        version: 1,
+        sourceRef,
+        handleKey,
+        // Old persisted entries without `signed` came from signed-original protection.
+        signed: value.signed ?? true,
+        incomplete: value.incomplete ?? false,
+    };
 }
 
 export async function readPersistedBrowserProtectedSignedOriginal(
@@ -85,6 +102,40 @@ export function getBrowserProtectedSignedOriginal(workingPath: string): IBrowser
     return browserProtectedSignedOriginals.get(workingPath) ?? null;
 }
 
+/** Whether `workingPath` protects a signed original (not merely an unsigned incomplete copy). */
+export function isBrowserProtectedSignedOriginal(workingPath: string): boolean {
+    return browserProtectedSignedOriginals.get(workingPath)?.signed === true;
+}
+
+/** Whether `workingPath` is an incomplete repaired copy that may be missing pages from the original. */
+export function isBrowserProtectedIncompleteOriginal(workingPath: string): boolean {
+    return browserProtectedSignedOriginals.get(workingPath)?.incomplete === true;
+}
+
+/** Copies any protection record from a parent working copy or its source onto a forked working copy. */
+export async function inheritBrowserProtectedOriginal(
+    workingPath: string,
+    sourcePath?: string | null,
+    sourceRef?: TDocumentRef | null,
+): Promise<void> {
+    let protectedOriginal = sourcePath ? (browserProtectedSignedOriginals.get(sourcePath) ?? null) : null;
+    if (protectedOriginal === null && sourceRef) {
+        for (const candidate of browserProtectedSignedOriginals.values()) {
+            if (candidate.sourceRef === sourceRef) {
+                protectedOriginal = candidate;
+                break;
+            }
+        }
+    }
+    if (protectedOriginal !== null) {
+        await registerBrowserProtectedSignedOriginal(workingPath, {
+            fallbackSourceRef: protectedOriginal.sourceRef,
+            signed: protectedOriginal.signed,
+            incomplete: protectedOriginal.incomplete,
+        });
+    }
+}
+
 export function resetInMemoryBrowserProtectedSignedOriginalsForTests(): void {
     browserProtectedSignedOriginals.clear();
 }
@@ -95,16 +146,22 @@ export async function registerBrowserProtectedSignedOriginal(
         fallbackSourceRef?: TDocumentRef | null;
         directoryId?: string | null;
         port?: IStorePort | null;
+        signed?: boolean;
+        incomplete?: boolean;
     },
 ): Promise<void> {
     const entry = await browserDocumentStore.ensureEntry(workingPath).catch(() => null);
     const sourceRef = entry?.sourceRef ?? options?.fallbackSourceRef ?? null;
     const handleKey = handleKeyOf(entry?.doc?.state().destination ?? null);
     const handle = await resolveProtectedHandle(entry, handleKey, sourceRef);
+    const signed = options?.signed ?? true;
+    const incomplete = options?.incomplete ?? false;
     browserProtectedSignedOriginals.set(workingPath, {
         sourceRef,
         handleKey,
         handle,
+        signed,
+        incomplete,
     });
     const directoryId = options?.directoryId ?? entry?.doc?.id ?? tryBrowserDocumentRefId(workingPath);
     const path = directoryId ? signedOriginalRecordPath(directoryId) : null;
@@ -114,7 +171,16 @@ export async function registerBrowserProtectedSignedOriginal(
     const port = await getDurablePort(options?.port);
     if (port) {
         await port
-            .writeAtomic(path, encodeJson({ version: 1, sourceRef, handleKey } satisfies IPersistedBrowserProtectedSignedOriginal))
+            .writeAtomic(
+                path,
+                encodeJson({
+                    version: 1,
+                    sourceRef,
+                    handleKey,
+                    signed,
+                    incomplete,
+                } satisfies IPersistedBrowserProtectedSignedOriginal),
+            )
             .catch(() => undefined);
     }
 }
@@ -136,6 +202,8 @@ export async function restoreBrowserProtectedSignedOriginal(
             sourceRef,
             handleKey,
             handle,
+            signed: persisted.signed ?? true,
+            incomplete: persisted.incomplete ?? false,
         });
         return true;
     }

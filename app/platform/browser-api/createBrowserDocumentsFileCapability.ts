@@ -8,6 +8,7 @@ import type { IDocxExportFileCapability } from '@contracts/docxExport';
 import { browserDocumentStore, getBrowserDocumentFileName, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
 import { syncBrowserWindowTitle } from '@app/platform/browserWindowTabs';
 import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
+import { inheritBrowserProtectedOriginal } from '@app/platform/browser/browserSignedOriginalProtection';
 import { ensureDocxExtension, isDjvuFileName } from '@app/platform/browser-api/browserFileName';
 import { browserOptimizeMethods } from '@app/platform/browser-api/browserOptimizeMethods';
 import {
@@ -648,6 +649,9 @@ export function createBrowserDocumentsFileCapability(
                     try {
                         const opened = sourceEntry.kind !== 'working';
                         assertBrowserWorkingCopyDecrypted(await decryptBrowserWorkingCopy(workingPath, password, opened ? {} : undefined));
+                        if (!opened) {
+                            await inheritBrowserProtectedOriginal(workingPath, sourcePath, sourceRef);
+                        }
                         if (opened) {
                             browserDocumentStore.unload(sourcePath);
                         }
