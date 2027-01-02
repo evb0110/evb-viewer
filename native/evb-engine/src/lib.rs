@@ -281,7 +281,9 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
     };
     host.files.prepare(&id)?;
     #[cfg(not(target_family = "wasm"))]
-    if matches!(request.job, Job::ScanConvert(_)) {
+    if matches!(request.job, Job::ScanConvert(_))
+        || matches!(&request.job, Job::PdfOperation(op) if op.operation == evb_pdf_page_ops::FileOperation::SaveMutations)
+    {
         if let Some(limit) = request.scratch_limit {
             host.files.limit_writes(limit)?;
         }

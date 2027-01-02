@@ -4123,6 +4123,7 @@ fn shape_label(
         std::iter::once((&mut editor, note)),
         |_| Some(page),
         &scratch,
+        None,
     )?;
     let mut input = json!({"textBox": editor});
     if let Some(source) = note.fields.get("source")
@@ -4911,9 +4912,18 @@ fn run_engine(
     scratch: &Scratch,
     job: Value,
     stop: Option<&Stop>,
+    limit: Option<u64>,
 ) -> Result<engine::Outcome, Error> {
     match stop {
-        Some(stop) => engine::run_cancellable(inputs, scratch, job, &|| stop.stopped(), |_, _| ()),
+        Some(stop) => engine::run_cancellable_typed(
+            &engine::engine_path()?,
+            inputs,
+            scratch,
+            job,
+            limit,
+            &|| stop.stopped(),
+            |_| (),
+        ),
         None => engine::run(inputs, scratch, job),
     }
 }
@@ -4928,35 +4938,45 @@ fn write(
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     slot: Option<(&Slot, &DocumentHistory)>,
-    stop: Option<&Stop>,
+    job: Option<(&Stop, Option<&mut u64>)>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    let (stop, budget) = job.map_or((None, None), |(stop, budget)| (Some(stop), budget));
     let stopped = || stop.is_some_and(Stop::stopped);
-    write_all(input, deletes, written, metadata, pages, slot, stop)
-        .or_else(|error| {
-            // A stopped copy says nothing about its pictures.
-            if stopped() {
-                return Err(error);
-            }
-            let error = match with_own_pictures(written) {
-                Some(copies) => {
-                    match write_all(input, deletes, &copies, metadata, pages, slot, stop) {
-                        Ok(saved) => return Ok(saved),
-                        Err(cancelled) if stopped() => return Err(cancelled),
-                        Err(_) => error,
-                    }
+    let speculative = budget.is_some();
+    write_all(
+        input,
+        deletes,
+        written,
+        metadata,
+        pages,
+        slot,
+        (stop, budget),
+    )
+    .or_else(|error| {
+        // A stopped or quota-limited copy says nothing about its pictures.
+        if speculative || stopped() {
+            return Err(error);
+        }
+        let error = match with_own_pictures(written) {
+            Some(copies) => {
+                match write_all(input, deletes, &copies, metadata, pages, slot, (stop, None)) {
+                    Ok(saved) => return Ok(saved),
+                    Err(cancelled) if stopped() => return Err(cancelled),
+                    Err(_) => error,
                 }
-                None => error,
-            };
-            Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
-        })
-        .map_err(|error| match slot {
-            // A copy needs scratch space, but the engine also reads the original.
-            Some(_) if error.user_reason.is_none() && !stopped() => {
-                let needed = std::fs::metadata(input).map_or(0, |file| file.len());
-                name_full_disk(error, &std::env::temp_dir(), needed)
             }
-            _ => error,
-        })
+            None => error,
+        };
+        Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
+    })
+    .map_err(|error| match slot {
+        // A copy needs scratch space, but the engine also reads the original.
+        Some(_) if error.user_reason.is_none() && !stopped() => {
+            let needed = std::fs::metadata(input).map_or(0, |file| file.len());
+            name_full_disk(error, &std::env::temp_dir(), needed)
+        }
+        _ => error,
+    })
 }
 
 /// Only the system's own refusal proves a full disk. Less room than the `needed` bytes is a hint beside
@@ -5022,7 +5042,7 @@ fn lost_picture(
     let takes = |picture: &Entity| {
         let alone = std::slice::from_ref(picture);
         let metadata = serde_json::Map::new();
-        write_all(input, &[], alone, &metadata, pages, None, stop).is_ok()
+        write_all(input, &[], alone, &metadata, pages, None, (stop, None)).is_ok()
     };
     let lost = written.iter().find(|entity| {
         if !is_restored_picture(entity) || entity.image_data.is_some() || takes(entity) {
@@ -5084,7 +5104,7 @@ fn write_all(
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     slot: Option<(&Slot, &DocumentHistory)>,
-    stop: Option<&Stop>,
+    (stop, mut budget): (Option<&Stop>, Option<&mut u64>),
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let named = |error: Error, written: &[Entity]| match stop {
         Some(stop) if stop.stopped() => error,
@@ -5095,22 +5115,26 @@ fn write_all(
     let first = batches
         .next()
         .ok_or_else(|| Error::new("save", "There are no pending edits to save"))?;
-    let mut payload = kinds::payload(first.written, first.deletes, pages)?;
-    if let Value::Object(map) = &mut payload {
-        map.extend(first.metadata);
-    }
-    let (mut scratch, mut output, mut bindings) =
-        write_batch(input, first.written, payload, pages, slot, stop)
-            .map_err(|error| named(error, first.written))?;
-    // Each append reads its predecessor's private PDF. Only the last one reaches
-    // the store, after every batch has returned its new object references.
-    for batch in batches {
+    let mut append = |base: &Path, batch: kinds::Batch<'_>| {
         let mut payload = kinds::payload(batch.written, batch.deletes, pages)?;
         if let Value::Object(map) = &mut payload {
             map.extend(batch.metadata);
         }
-        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot, stop)
-            .map_err(|error| named(error, batch.written))?;
+        write_batch(
+            base,
+            batch.written,
+            payload,
+            pages,
+            slot,
+            (stop, budget.as_deref_mut()),
+        )
+        .map_err(|error| named(error, batch.written))
+    };
+    let (mut scratch, mut output, mut bindings) = append(input, first)?;
+    // Each append reads its predecessor's private PDF. Only the last one reaches
+    // the store, after every batch has returned its new object references.
+    for batch in batches {
+        let (next, path, created) = append(&output, batch)?;
         scratch = next;
         output = path;
         bindings.extend(created);
@@ -5157,7 +5181,7 @@ fn write_batch(
     mut payload: Value,
     pages: &[PageBox],
     slot: Option<(&Slot, &DocumentHistory)>,
-    stop: Option<&Stop>,
+    (stop, mut budget): (Option<&Stop>, Option<&mut u64>),
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let scratch = Scratch::create()?;
     let source = match (
@@ -5171,6 +5195,7 @@ fn write_batch(
                 .zip(written.iter().filter(|e| e.kind == Kind::TextBox)),
             |index| pages.get(index as usize).copied(),
             &scratch,
+            budget.as_deref_mut(),
         )?,
         _ => None,
     };
@@ -5180,13 +5205,18 @@ fn write_batch(
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});
-    let result = run_engine(&inputs, &scratch, job, stop)?;
+    let result = run_engine(&inputs, &scratch, job, stop, budget.as_deref().copied())?;
     let output = result
         .output
         .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
     let bytes = File::open(&output)?.metadata()?.len();
     if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
         return Err(Error::new("protocol", "Incomplete PDF save result"));
+    }
+    if let Some(left) = budget {
+        *left = left
+            .checked_sub(bytes)
+            .ok_or_else(|| Error::new("deferred", "Private copy exceeds scan budget"))?;
     }
     let bindings = bindings(&result.report["data"], written)?;
     Ok((scratch, output, bindings))
@@ -5390,7 +5420,7 @@ fn resolve_targets(
     }
     let job = json!({"kind": "pdf-operation", "options": {"operation": "annotationNameIndex"}});
     let scratch = Scratch::create()?;
-    let result = run_engine(&[source], &scratch, job, stop)?;
+    let result = run_engine(&[source], &scratch, job, stop, None)?;
     let index = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation index"))?;

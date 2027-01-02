@@ -45,6 +45,7 @@ impl Slot {
         boxes: impl IntoIterator<Item = (&'a mut Value, &'a Entity)>,
         page: impl Fn(u32) -> Option<PageBox>,
         scratch: &Scratch,
+        budget: Option<&mut u64>,
     ) -> Result<Option<PathBuf>, Error> {
         let originals = self.originals.get();
         let mut restore = false;
@@ -72,7 +73,16 @@ impl Slot {
         // to the file we opened. Only materialize it for this restoration.
         let mut file = self.opened_bytes()?;
         let path = scratch.path().join("original-labels.pdf");
-        std::io::copy(&mut *file, &mut File::create_new(&path)?)?;
+        if let Some(left) = budget {
+            use std::io::Read;
+            let len = file.metadata()?.len();
+            *left = left
+                .checked_sub(len)
+                .ok_or_else(|| Error::new("deferred", "Private copy exceeds scan budget"))?;
+            std::io::copy(&mut (&mut *file).take(len), &mut File::create_new(&path)?)?;
+        } else {
+            std::io::copy(&mut *file, &mut File::create_new(&path)?)?;
+        }
         Ok(Some(path))
     }
 }

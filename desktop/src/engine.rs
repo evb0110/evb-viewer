@@ -169,6 +169,7 @@ pub fn read_page_sizes_cancellable(
         &[pdf],
         &scratch,
         job,
+        None,
         stopped,
         |_| {},
     )?
@@ -298,7 +299,15 @@ pub fn run_reporting(
     stopped: &dyn Fn() -> bool,
     on_progress: impl FnMut(Progress),
 ) -> Result<Outcome, Error> {
-    run_cancellable_typed(&engine_path()?, inputs, scratch, job, stopped, on_progress)
+    run_cancellable_typed(
+        &engine_path()?,
+        inputs,
+        scratch,
+        job,
+        None,
+        stopped,
+        on_progress,
+    )
 }
 
 /// The same cancellable process, with a typed report decoded directly from its pipe.
@@ -307,6 +316,7 @@ pub(crate) fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     inputs: &[&Path],
     scratch: &Scratch,
     job: Value,
+    scratch_limit: Option<u64>,
     stopped: &dyn Fn() -> bool,
     mut on_progress: impl FnMut(Progress),
 ) -> Result<Outcome<R>, Error> {
@@ -320,7 +330,7 @@ pub(crate) fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         scratch,
         &job,
         run_budget(1),
-        None,
+        scratch_limit,
         move |event| {
             let _ = sender.send(event);
         },
@@ -1786,6 +1796,7 @@ mod tests {
                     &[],
                     &Scratch::create().unwrap(),
                     json!({"kind":"search", "options":options}),
+                    None,
                     &|| false,
                     |_| {},
                 )

@@ -492,11 +492,12 @@ impl PilotEdit {
 }
 
 impl OutputEdits {
-    pub(crate) fn needs_write(&self) -> bool {
-        !self.deletes.is_empty() || !self.written.is_empty() || !self.metadata.is_empty()
-    }
-
-    pub fn apply(&self, input: &Path, stop: &Stop) -> Result<(Option<Scratch>, PathBuf), Error> {
+    pub fn apply(
+        &self,
+        input: &Path,
+        stop: &Stop,
+        budget: Option<&mut u64>,
+    ) -> Result<(Option<Scratch>, PathBuf), Error> {
         with_edits(
             (&self.document, &self.history),
             input,
@@ -504,7 +505,7 @@ impl OutputEdits {
             &self.written,
             &self.metadata,
             &self.pages,
-            stop,
+            (stop, budget),
         )
     }
 }
@@ -518,13 +519,20 @@ fn with_edits(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    stop: &Stop,
+    job: (&Stop, Option<&mut u64>),
 ) -> Result<(Option<Scratch>, PathBuf), Error> {
     if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (slot, stop) = (Some(slot), Some(stop));
-    let (scratch, output, _) = write(input, deletes, written, metadata, pages, slot, stop)?;
+    let (scratch, output, _) = write(
+        input,
+        deletes,
+        written,
+        metadata,
+        pages,
+        Some(slot),
+        Some(job),
+    )?;
     Ok((Some(scratch), output))
 }
 
@@ -780,7 +788,7 @@ impl PageTicket {
                 &written,
                 &metadata,
                 &pages,
-                stop,
+                (stop, None),
             )
         };
         // An append can succeed and leave the bad index for the first page operation.

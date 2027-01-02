@@ -732,6 +732,7 @@ impl Worker<'_> {
             inputs,
             &scratch,
             job,
+            None,
             &|| self.cancelled(),
             |_| {},
         )?;

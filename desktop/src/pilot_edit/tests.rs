@@ -622,6 +622,7 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
                     std::iter::once((&mut request, label)),
                     |_| Some(page()),
                     &scratch,
+                    None,
                 )
                 .unwrap();
             assert_eq!(input.is_some(), restore && !inline);

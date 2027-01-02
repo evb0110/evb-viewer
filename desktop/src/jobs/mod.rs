@@ -585,6 +585,7 @@ impl Supervisor {
             inputs,
             &scratch,
             job,
+            None,
             &cancel,
             |_| {},
         );

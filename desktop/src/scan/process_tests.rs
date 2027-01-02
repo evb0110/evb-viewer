@@ -188,6 +188,7 @@ fn converting_a_blank_scan_reports_no_output_pages() {
             storage: jobs::Storage::Resume,
             basis: &basis,
             output_edits: None,
+            prepared: None,
             options: &options,
             records: &records,
             pages: None,
@@ -381,6 +382,7 @@ fn cleanup(
             storage: jobs::Storage::Resume,
             basis,
             output_edits: None,
+            prepared: None,
             options,
             records,
             pages,
@@ -490,6 +492,7 @@ fn cleanup_keeps_the_checked_scan_when_its_path_is_replaced() {
             storage: jobs::Storage::Resume,
             basis: &basis,
             output_edits: Some(&edits),
+            prepared: None,
             options: &options,
             records: &records,
             pages: None,
@@ -538,6 +541,7 @@ fn a_stopped_cleanup_leaves_nothing() {
             storage: jobs::Storage::Resume,
             basis: &basis,
             output_edits: None,
+            prepared: None,
             options: &options,
             records: &records,
             pages: None,
@@ -1623,7 +1627,7 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
     edit.accept_sticky(note).unwrap();
     let (_scratch, seeded) = edit
         .output_edits([page].into())
-        .apply(&basis.input, &crate::jobs::Stop::default())
+        .apply(&basis.input, &crate::jobs::Stop::default(), None)
         .unwrap();
     let original = std::fs::read(seeded).unwrap();
     std::fs::write(&basis.input, &original).unwrap();
@@ -1646,26 +1650,52 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
     let notes = PilotEdit::read_annotations(&before.output.path).unwrap();
     assert_eq!(notes[0].fields["contents"], "Saved scan note");
 
-    let output = job::convert(
-        &jobs::app().unwrap(),
-        1,
-        job::Cleanup {
-            storage: jobs::Storage::Resume,
-            basis: &basis,
-            output_edits: Some(&edit.output_edits([page].into())),
-            options: &options,
-            records: &records,
-            pages: None,
-        },
-        &Stop::default(),
-        &mut |_| {},
-    )
-    .unwrap();
-    assert!(
-        PilotEdit::read_annotations(&output.output.path)
-            .unwrap()
-            .is_empty()
-    );
+    let edits = edit.output_edits([page].into());
+    let input = &job::PreparedInput::new();
+    let browsing = || jobs::Storage::Browsing(None, 1 << 30);
+    for (storage, prepared, output_edits, pages) in [
+        (jobs::Storage::Resume, None, Some(&edits), None),
+        (browsing(), Some(input), Some(&edits), None),
+        (browsing(), Some(input), None, Some(&[1][..])),
+    ] {
+        let output = job::convert(
+            &jobs::app().unwrap(),
+            1,
+            job::Cleanup {
+                storage,
+                basis: &basis,
+                output_edits,
+                prepared,
+                options: &options,
+                records: &records,
+                pages,
+            },
+            &Stop::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(
+            PilotEdit::read_annotations(&output.output.path)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let stop = Stop::default();
+    assert!(edits.apply(&basis.input, &stop, Some(&mut 0)).is_err());
+    // The 17th picture needs a second append. Enough room for the final PDF
+    // alone must not let both private copies consume the same allowance.
+    let png = crate::pilot_edit::recovery::tests::tiny_png();
+    for _ in 0..17 {
+        edit.accept_image(PilotEdit::image_draft(0, page, &png).unwrap())
+            .unwrap();
+    }
+    let pictures = edit.output_edits([page].into());
+    let write = |limit: &mut u64| pictures.apply(&basis.input, &stop, Some(limit));
+    let (_scratch, pdf) = write(&mut (1 << 30)).unwrap();
+    let room = pdf.metadata().unwrap().len() + 4096;
+    let mut limit = room;
+    assert!(write(&mut limit).is_err());
+    assert!(limit < room, "the first batch must fit");
     assert_eq!(std::fs::read(&basis.input).unwrap(), original);
 }
 
@@ -1712,6 +1742,7 @@ fn finished_scan_restarts_once() {
                 ),
                 basis: &basis,
                 output_edits: None,
+                prepared: None,
                 options: &options,
                 records: &records,
                 pages: None,
