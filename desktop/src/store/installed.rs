@@ -267,7 +267,7 @@ impl Chosen {
     }
 }
 
-pub(super) fn prepare(profile: &Path, chosen: Chosen) -> io::Result<Prepared> {
+pub(super) fn prepare(profile: &Path, chosen: Chosen) -> io::Result<super::Start<Prepared>> {
     let build = ReleaseTag::this_build()
         .ok_or_else(|| fsio::invalid("missing installed release version"))?;
     prepare_in(profile, chosen, &build, space::available)
@@ -338,7 +338,7 @@ fn prepare_in(
     chosen: Chosen,
     build: &ReleaseTag,
     free: fn(&Path) -> io::Result<u64>,
-) -> io::Result<Prepared> {
+) -> io::Result<super::Start<Prepared>> {
     let mut exposed = Vec::new();
     prepare_store(profile, chosen, build, free, &mut exposed)
         .map_err(|error| left_out::with_exposed(error, exposed))
@@ -351,7 +351,7 @@ fn prepare_store(
     build: &ReleaseTag,
     free: fn(&Path) -> io::Result<u64>,
     exposed: &mut Vec<PathBuf>,
-) -> io::Result<Prepared> {
+) -> io::Result<super::Start<Prepared>> {
     let root = chosen.root.clone();
     let namespace = root.parent().expect("namespace contains document-store");
     // An error without a folder is about the profile.
@@ -389,7 +389,7 @@ fn prepare_store(
         }
     };
     let (returned, still_aside) = left_out::take_back(&root);
-    let mut checked = inspection::inspect(&root);
+    let mut checked = inspection::local(&root);
     checked.still_aside = still_aside;
     if returned {
         checked.settle_unclaimed();
@@ -416,7 +416,7 @@ fn prepare_store(
         store_format: 1,
         exclusive: true,
         free_bytes,
-        documents_checked: checked.documents,
+        documents_checked: checked.documents.len(),
         checkpoints_checked: checked.checkpoints,
         restored_documents: None,
     });
@@ -441,15 +441,22 @@ fn prepare_store(
     drill::point("profile-prepared")?;
     let activation = (written.is_ok() && receipt.restored_documents.is_none())
         .then_some(Activation { path, receipt });
-    // The intent is on disk and everything was inspected, so records may move now.
-    let (refused, unrecorded) = left_out::keep(&root, checked, chosen.aside.as_deref());
-    Ok(Prepared {
-        root,
-        refused,
-        unrecorded,
-        activation,
-        lock: chosen.lock,
-    })
+    let first = checked.first.take().and_then(|(_, placement)| placement);
+    Ok((
+        first,
+        Box::new(move || {
+            // The lock stays held while the worker finishes the inspection. Only then may records move.
+            let checked = checked.on_drives(&root);
+            let (refused, unrecorded) = left_out::keep(&root, checked, chosen.aside.as_deref());
+            Prepared {
+                root,
+                refused,
+                unrecorded,
+                activation,
+                lock: chosen.lock,
+            }
+        }),
+    ))
 }
 
 #[cfg(test)]

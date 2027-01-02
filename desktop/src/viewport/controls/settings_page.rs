@@ -40,14 +40,12 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
     rgba, svg,
 };
-use icu_normalizer::DecomposingNormalizerBorrowed;
 use settings_legal::{LICENSE, NOTICES, PRIVACY};
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
 };
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 const UI_SCALE_KEYS: [&str; 5] = [
     "settings.uiScaleAuto",
@@ -561,19 +559,10 @@ impl SettingsPage {
     }
 }
 
-/// Lowercase without accents, as Stable's `matchUiLabels` folds both sides.
-fn fold_label(text: &str) -> String {
-    DecomposingNormalizerBorrowed::new_nfd()
-        .normalize(&text.to_lowercase())
-        .chars()
-        .filter(|c| c.general_category_group() != GeneralCategoryGroup::Mark)
-        .collect()
-}
-
 /// Every query word appears somewhere in the section or shortcut labels.
 pub(super) fn matches_query(query: &str, haystacks: &[&str]) -> bool {
-    let text = fold_label(&haystacks.join(" "));
-    fold_label(query)
+    let text = evb_ui::fold(&haystacks.join(" "));
+    evb_ui::fold(query)
         .split_whitespace()
         .all(|word| text.contains(word))
 }
@@ -2605,6 +2594,8 @@ mod tests {
         assert!(matches_query("theme", &["Thème"]));
         assert!(matches_query("francais", &["Langue", "Français"]));
         assert!(matches_query("Thème", &["theme"]));
+        assert!(matches_query("café", &["Cafe\u{0301}"]));
+        assert!(matches_query("й", &["И\u{0306}"]));
         assert!(matches_query(
             "size comfortable",
             &["Interface Size", "Comfortable"]
