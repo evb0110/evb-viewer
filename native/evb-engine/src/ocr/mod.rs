@@ -581,7 +581,7 @@ pub(crate) fn recognize(host: &impl Host, options: &OcrOptions, writes: bool) ->
                     severity: OcrDiagnosticSeverity::Info,
                     page_number: Some(page.page_number),
                     message: format!(
-                        "First rendered at {requested_page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
+                        "Requested {requested_page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
                     ),
                 });
             }
