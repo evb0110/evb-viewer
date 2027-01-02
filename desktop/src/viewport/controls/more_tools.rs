@@ -1973,6 +1973,7 @@ mod tests {
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
+        let history = ["undo", "redo"].map(|id| (id, cx.debug_bounds(id).is_some()));
         cx.read(|cx| {
             let viewer = view.read(cx);
             assert!(viewer.menu_opened_by("menu", cx));
@@ -1986,11 +1987,11 @@ mod tests {
                 !labels.iter().any(|l| l == "Scan & OCR >"),
                 "Scan & OCR stays on the toolbar at 760 px: {labels:?}"
             );
-            let edit = labels.iter().any(|l| l == "Edit >");
-            for command in ["undo", "redo"] {
+            let choices = viewer.controls.choices(cx);
+            for (command, on_bar) in history {
                 assert_ne!(
-                    viewer.buttons.iter().any(|(id, _)| *id == command),
-                    edit,
+                    on_bar,
+                    choices.contains(&command),
                     "{command} must be on the bar or in Edit exactly once: {labels:?}"
                 );
             }
