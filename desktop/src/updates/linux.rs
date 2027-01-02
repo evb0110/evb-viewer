@@ -569,6 +569,6 @@ impl Installer for Linux {
             stdin,
             _stage: stage,
         };
-        Ok(Box::new(move || Ok(prepared.commit()?)))
+        Ok(Box::new(move |_| Ok(prepared.commit()?)))
     }
 }
