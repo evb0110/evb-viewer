@@ -56,6 +56,7 @@ impl Viewer {
         // Between the foot of one row and the head of the next, the nearer wins.
         let gap = geometry.viewport_height / geometry.content_height.max(1.0);
         let row = ((at + gap / 2.0).floor().max(0.0) as usize).min(rows.saturating_sub(1));
+        self.last_input = std::time::Instant::now();
         self.wheel.fence(&mut self.scroll);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
@@ -70,7 +71,8 @@ impl Viewer {
         let geometry = self.layout(self.viewport, self.scale_factor);
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
         let top = ((at - row as f64) * geometry.content_height).clamp(0.0, max_top);
-        if (top - self.scroll.top).abs() > 0.5 {
+        let moved = (top - self.scroll.top).abs() > 0.5;
+        if moved {
             self.scroll.top = top;
             self.scroll.slack.y = 0.0;
             self.resize_anchor = None;
@@ -80,6 +82,7 @@ impl Viewer {
                 self.clear_page_turn_hold();
             }
         }
+        self.quiet.scrolled |= changed || moved;
     }
 
     fn scrollbar(&self, axis: Axis) -> Option<Scrollbar> {
@@ -138,10 +141,13 @@ impl Viewer {
                 }
                 self.drag = Some(Drag::Thumb(axis, grip));
             }
-            Press::Page(to) => match axis {
-                Axis::Vertical => self.scroll_bar_to(to, bar.offset()),
-                Axis::Horizontal => self.scroll_by(to - bar.offset(), 0.),
-            },
+            Press::Page(to) => {
+                match axis {
+                    Axis::Vertical => self.scroll_bar_to(to, bar.offset()),
+                    Axis::Horizontal => self.scroll_by(to - bar.offset(), 0.),
+                }
+                self.quiet.scrolled = false;
+            }
         }
         true
     }
@@ -173,7 +179,7 @@ impl Viewer {
     /// Localized label beside the thumb while the central strip is not shown.
     pub(super) fn scrollbar_bubble(&self, cx: &App) -> Option<(String, f32)> {
         // A fast drag shows the number once, in the middle of the pages.
-        if !self.thumb_owns_page() || self.capture.active() || self.quiet.card {
+        if !self.thumb_owns_page() || self.capture.active() || self.quiet.card.is_some() {
             return None;
         }
         let bar = self.scrollbar(Axis::Vertical)?;
