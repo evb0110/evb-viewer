@@ -1805,7 +1805,7 @@ describe('changed-area classifier', () => {
                 expect(expandDesktopNativeMatrix(false, true)).toEqual([]);
                 expect(jobs.desktop_native_linux_build?.needs).toBe('changed_areas');
                 expect(jobs.desktop_native_linux_tests?.needs).toBe('changed_areas');
-                expect(jobs.desktop_native_linux_tests?.strategy?.matrix.tests).toEqual(['1-2/5', '3-4/5', '5/5']);
+                expect(jobs.desktop_native_linux_tests?.strategy?.matrix.tests).toEqual(['1/5', '2-3/5', '4-5/5']);
                 expect(gate.steps.some(({ name }) => name === 'Verify desktop test accounting')).toBe(true);
                 expect(jobs.desktop_native_linux_roundtrip?.needs).toEqual(['changed_areas', 'desktop_native_linux_build']);
                 expect(jobs.desktop_native_parts?.needs).toBe('changed_areas');

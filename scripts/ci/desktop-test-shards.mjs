@@ -15,20 +15,29 @@ const DEFAULT_TEST_MS = 180;
 /** @type {Readonly<Record<string, number>>} */
 const WEIGHTS_MS = Object.freeze({
     'evb-updater:test:macos_handoff': 3_800,
-    'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 34_700,
-    'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one': 27_200,
+    'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one': 52_500,
+    'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 49_900,
+    'viewport::controls::a11y_tests::every_document_screen_names_its_controls': 30_300,
+    'workspace::session::tests::channel_switch_quiet::a_ready_update_restarts_by_itself_or_says_what_it_waits_for': 27_200,
     'store::installed::tests::a_store_whose_folder_or_owner_record_is_refused_does_not_stop_the_start': 16_000,
+    'workspace::window::same_place::a_split_shows_the_same_place_twice_and_joining_brings_it_back': 15_900,
     'workspace::window::same_place::closing_a_pane_and_moving_a_divider_keep_the_place': 15_900,
     'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area': 15_500,
+    'viewport::editor::note::tests::typing_keeps_new_and_dragged_notes_above_the_bottom': 15_100,
+    'pilot_edit::tests::work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent': 12_200,
     'svg::tests::a_picture_inside_is_drawn_and_a_file_it_names_is_not_opened': 11_300,
     'viewport::scan::tests::scan_progress_throttles_repaints_skips_shared_reprojection_and_cancels_immediately': 10_300,
     'assistant::chat::tests::a_codex_error_without_a_completion_ends_its_turn_and_no_later_one': 10_200,
     'store::installed::tests::of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start': 10_000,
+    'output::capture::tests::a_region_whose_png_is_too_large_is_copied_smaller': 9_500,
+    'viewport::wheel::tests::every_refresh_of_a_precise_scroll_moves_the_page_evenly': 8_500,
+    'jobs::tests::stalled_job_times_out_and_reaps_child_while_active_progress_resets_timer': 7_000,
     'workspace::session::tests::recovery::quit_ends_the_app_beside_a_save_that_never_ends': 6_900,
     'selection::tests::untagged_and_very_long_tagged_pages_stay_fast_and_bounded': 6_500,
-    'ui::sash::tests::all_real_edges_share_one_look_and_behaviour': 6_100,
+    'svg::tests::a_picture_with_html_labels_is_refused_and_one_that_loses_nothing_is_drawn': 6_100,
     'print::raster::tests::a_marked_line_makes_only_its_own_strips_coloured': 6_100,
     'store::reach::tests::slow_work_on_a_drive_that_delivers_has_as_long_as_it_needs': 6_000,
+    'ui::sash_tests::all_real_edges_share_one_look_and_behaviour': 5_400,
     'pilot_edit::tests::a_recovery_that_goes_on_late_leaves_the_work_the_app_uses_now': 5_300,
     'viewport::scan::foot_tests::the_foot_keeps_its_place_in_every_state_language_and_size': 5_200,
     'svg::tests::a_small_picture_is_drawn_sharp_and_a_huge_one_within_the_limit': 5_100,
@@ -179,7 +188,7 @@ async function cmdPart([receipt = '']) {
     const listed = list(exe, cwd);
     const skipped = new Set(list(exe, cwd, '--ignored'));
     // Every part has the helpers that tests start by name. The first one runs them.
-    const own = listed.filter((n) => !n.endsWith(ELSEWHERE) && (!n.endsWith('_child') || process.env.EVB_TESTS?.startsWith('1-')));
+    const own = listed.filter((n) => !n.endsWith(ELSEWHERE) && (!n.endsWith('_child') || /^1[-/]/u.test(process.env.EVB_TESTS ?? '')));
     const [active, ignored] = [own.filter((n) => !skipped.has(n)), own.filter((n) => skipped.has(n))];
     const passed = await runTests(exe, MAIN_BIN_ID, active, cwd);
     wr(path.resolve(receipt), JSON.stringify({ all: listed.map((n) => n.replace(ELSEWHERE, '')).sort(), passed, ignored }));
