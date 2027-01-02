@@ -49,7 +49,15 @@ fn lines_per_notch() -> Option<f64> {
 pub(super) fn notches(delta: ScrollDelta) -> Option<f64> {
     match delta {
         ScrollDelta::Lines(lines) => Some(of_lines(f64::from(lines.y), lines_per_notch())),
-        ScrollDelta::Pixels(_) => SCREEN_NOTCHES.get().map(|notches| f64::from(notches.abs())),
+        ScrollDelta::Pixels(_) => screen_notches(delta).map(f64::abs),
+    }
+}
+
+/// The notches in a delta where the system moves a screen for each, signed as the delta is.
+pub(super) fn screen_notches(delta: ScrollDelta) -> Option<f64> {
+    match delta {
+        ScrollDelta::Lines(_) => None,
+        ScrollDelta::Pixels(_) => SCREEN_NOTCHES.get().map(f64::from),
     }
 }
 
@@ -716,8 +724,10 @@ mod tests {
             let doc = viewer.document.as_mut().unwrap();
             doc.pages = vec![super::super::tab::tests::PAGE; 120];
             doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.zoom = super::super::Zoom::Manual(2.);
             cx.notify();
         });
+        let window = cx.update(|window, _| f32::from(window.viewport_size().height));
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.executor().advance_clock(Duration::from_millis(20));
             cx.update(|window, cx| {
@@ -729,7 +739,7 @@ mod tests {
             SCREEN_NOTCHES.set(Some(-notches));
             cx.simulate_event(ScrollEvent {
                 position: point(px(400.), px(400.)),
-                ..packet(-notches * 900., TouchPhase::Moved)
+                ..packet(-notches * window, TouchPhase::Moved)
             });
             SCREEN_NOTCHES.set(None);
         };
@@ -737,7 +747,19 @@ mod tests {
             cx.read(|cx| (view.read(cx).scroll.top, view.read(cx).page))
         };
         draw(cx);
+        // A notch goes as far as Space, which keeps the last lines of the page area in sight.
+        let (top, screen) = cx.read(|cx| (view.read(cx).scroll.top, view.read(cx).viewport.1));
+        view.update(cx, |viewer, cx| {
+            viewer.scroll_screen(true);
+            cx.notify();
+        });
+        draw(cx);
         let mut sum = place(cx).0;
+        let step = sum - top;
+        assert!(
+            step > screen * 0.8 && step < screen && screen < f64::from(window),
+            "{step} of {screen} in {window}"
+        );
         for notches in [
             &[1.][..],
             &[1., 1.],
@@ -747,7 +769,7 @@ mod tests {
         ] {
             for &notch in notches {
                 roll(notch, cx);
-                sum += f64::from(notch) * 900.;
+                sum += f64::from(notch) * step;
                 for _ in 0..2 {
                     draw(cx);
                     assert!((place(cx).0 - sum).abs() < 0.01, "{notches:?}");
@@ -770,16 +792,41 @@ mod tests {
             (0..2).for_each(|_| draw(cx));
             assert_eq!(place(cx).1, page);
         }
-        // Sideways it turns none.
-        SCREEN_NOTCHES.set(Some(-1.));
-        cx.simulate_event(ScrollEvent {
-            position: point(px(400.), px(400.)),
-            delta: ScrollDelta::Pixels(point(px(-900.), px(0.))),
-            ..Default::default()
+        // Sideways it turns none and goes by the width, with Shift too.
+        view.update(cx, |viewer, cx| {
+            viewer.zoom_to(super::super::Zoom::Manual(8.), viewer.centre());
+            viewer.scroll.left = 0.;
+            cx.notify();
         });
-        SCREEN_NOTCHES.set(None);
-        (0..2).for_each(|_| draw(cx));
-        assert_eq!(place(cx).1, 8);
+        draw(cx);
+        let side = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| (view.read(cx).scroll.left, view.read(cx).scroll.top))
+        };
+        let step = super::super::screen_step(cx.read(|cx| view.read(cx).viewport.0));
+        let (left, top) = side(cx);
+        for (notch, sum, shift, way) in [
+            (-1., 1., false, point(px(-900.), px(0.))),
+            (1., 0., true, point(px(0.), px(900.))),
+        ] {
+            SCREEN_NOTCHES.set(Some(notch));
+            cx.simulate_event(ScrollEvent {
+                position: point(px(400.), px(400.)),
+                delta: ScrollDelta::Pixels(way),
+                modifiers: Modifiers {
+                    shift,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            SCREEN_NOTCHES.set(None);
+            (0..2).for_each(|_| draw(cx));
+            let now = side(cx);
+            assert!(
+                (now.0 - left - sum * step).abs() < 0.01 && now.1 == top,
+                "{sum}: {now:?}"
+            );
+            assert_eq!(place(cx).1, 8);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
