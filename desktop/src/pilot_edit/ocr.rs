@@ -175,6 +175,25 @@ impl OcrBasis {
 }
 
 impl PilotEdit {
+    fn working_basis(&self, id: u64, lease: ReadLease) -> OcrBasis {
+        OcrBasis {
+            stop: Default::default(),
+            pinned: Default::default(),
+            opened: self.document.clone(),
+            input: lease.path.clone(),
+            expected: Some(id),
+            admitted: None,
+            file_revision: None,
+            lease: Some(lease),
+        }
+    }
+
+    /// Current working-copy basis without locking the store or touching disk.
+    pub(crate) fn ocr_working_basis(&self) -> Option<OcrBasis> {
+        let (id, lease) = self.current_lease()?;
+        Some(self.working_basis(id, lease))
+    }
+
     /// The bytes an OCR run reads now: what the views show.
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
         let slot = self.document.hold();
@@ -183,16 +202,7 @@ impl PilotEdit {
             && let Some(current) = document.state().current
             && let Some(lease) = document.lease_current()
         {
-            return Ok(OcrBasis {
-                stop: Default::default(),
-                pinned: Default::default(),
-                opened: self.document.clone(),
-                input: lease.path.clone(),
-                expected: Some(current.id),
-                admitted: None,
-                file_revision: None,
-                lease: Some(lease),
-            });
+            return Ok(self.working_basis(current.id, lease));
         }
         let input = document
             .and_then(|document| document.state().destination)

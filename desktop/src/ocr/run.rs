@@ -236,7 +236,7 @@ pub struct Request {
 #[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
-    job: jobs::Stop,
+    pub(crate) job: jobs::Stop,
     pub(super) recognition: jobs::Stop,
 }
 
@@ -358,6 +358,25 @@ pub(crate) fn can_unwind() -> bool {
     RECOVERING.try_with(|flag| flag.get()).unwrap_or(false)
 }
 
+#[cfg(test)]
+pub(crate) struct TestHook(bool, Option<(Candidate, Outline)>);
+#[cfg(not(test))]
+pub(crate) struct TestHook;
+
+impl TestHook {
+    pub(crate) fn take() -> Self {
+        #[cfg(test)]
+        {
+            Self(
+                HOLD_UNTIL_CANCELLED.take(),
+                NEXT_WRITTEN.with(|slot| slot.borrow_mut().take()),
+            )
+        }
+        #[cfg(not(test))]
+        Self
+    }
+}
+
 /// Starts the run on its own thread; `events` hears its phases and then exactly one `Finished`.
 pub fn start(
     request: Request,
@@ -369,17 +388,35 @@ pub fn start(
         job: request.basis.stop.clone(),
         ..Default::default()
     };
-    let run = handle.clone();
+    start_with(
+        request,
+        handle.clone(),
+        TestHook::take(),
+        models,
+        supervisor,
+        events,
+    )?;
+    Ok(handle)
+}
+
+pub(crate) fn start_with(
+    request: Request,
+    run: Handle,
+    #[cfg_attr(not(test), allow(unused_variables))] hook: TestHook,
+    models: Models,
+    supervisor: Supervisor,
+    events: impl Fn(Event) + Send + 'static,
+) -> std::io::Result<()> {
     #[cfg(test)]
-    let held = HOLD_UNTIL_CANCELLED.take();
+    let TestHook(held, written) = hook;
     #[cfg(test)]
-    if let Some((candidate, outline)) = NEXT_WRITTEN.with(|slot| slot.borrow_mut().take()) {
+    if let Some((candidate, outline)) = written {
         // Deliver the scripted reply before GPUI polls the receiver.
         events(Event::Finished(Finish::Written(
             Box::new(candidate),
             outline,
         )));
-        return Ok(handle);
+        return Ok(());
     }
     thread::Builder::new()
         .name("evb-ocr".into())
@@ -401,7 +438,7 @@ pub fn start(
             };
             events(Event::Finished(finish));
         })?;
-    Ok(handle)
+    Ok(())
 }
 
 fn engine_failed(fallback: &str, error: Option<engine::Error>) -> Finish {

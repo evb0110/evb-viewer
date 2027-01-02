@@ -1005,7 +1005,11 @@ impl Default for Stop {
 }
 
 /// Whether work has been stopped, and the job running now.
-type StopSlot = (bool, Option<(Supervisor, JobId)>, Option<files::Cancel>);
+type StopSlot = (
+    bool,
+    Option<(Supervisor, JobId)>,
+    Option<(files::Cancel, futures::channel::oneshot::Sender<()>)>,
+);
 
 impl Stop {
     fn lock(&self) -> MutexGuard<'_, StopSlot> {
@@ -1021,8 +1025,9 @@ impl Stop {
     pub(crate) fn interrupt(&self, keep_checkpoint: bool) {
         let mut slot = self.lock();
         slot.0 = true;
-        if let Some(queued) = slot.2.take() {
+        if let Some((queued, wake)) = slot.2.take() {
             queued.cancel();
+            let _ = wake.send(());
         }
         if let Some((supervisor, id)) = &slot.1 {
             supervisor
@@ -1031,18 +1036,35 @@ impl Stop {
         }
     }
 
-    pub(crate) async fn file<T>(&self, answer: files::Answer<T>) -> Option<T> {
+    pub(crate) fn file<T>(
+        &self,
+        answer: files::Answer<T>,
+    ) -> impl std::future::Future<Output = Option<T>> + use<T> {
         let (cancel, work) = answer.cancellable();
-        {
-            let mut slot = self.lock();
-            if slot.0 {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let slot = self.slot.clone();
+        let live = {
+            let mut guard = self.lock();
+            if guard.0 {
+                cancel.cancel();
+                false
+            } else {
+                guard.2 = Some((cancel, tx));
+                true
+            }
+        };
+        async move {
+            if !live {
                 return None;
             }
-            slot.2 = Some(cancel);
+            let result = match futures::future::select(work, rx).await {
+                futures::future::Either::Left((got, _)) => got,
+                futures::future::Either::Right(_) => None,
+            };
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            guard.2 = None;
+            if guard.0 { None } else { result }
         }
-        let result = work.await;
-        self.lock().2 = None;
-        result
     }
 
     pub fn stopped(&self) -> bool {

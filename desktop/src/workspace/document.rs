@@ -139,6 +139,13 @@ impl SaveIntent {
     }
 }
 
+pub(super) struct PendingCorrection {
+    pub attempt: u64,
+    pub cancel: files::Cancel,
+    pub checking: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub abort: Option<futures::channel::oneshot::Sender<()>>,
+}
+
 struct CardOwner {
     tab: String,
     view: gpui::EntityId,
@@ -234,7 +241,7 @@ pub struct SharedDocument {
     pub review: crate::ocr::review::Drafts,
     /// A review's corrections are being written.
     pub correcting: bool,
-    pub(super) correction: Option<(u64, files::Cancel)>,
+    pub(super) correction: Option<PendingCorrection>,
     pub(super) correction_seq: u64,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,

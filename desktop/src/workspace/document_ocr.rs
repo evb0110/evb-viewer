@@ -2,7 +2,7 @@
 //! it goes on while its tab is in the background and every view shows it. Its validated result is
 //! committed once, through the store, on a worker that holds the document's directory as a Save
 //! does; a Save of the document waits while it applies.
-use super::{SharedDocument, session};
+use super::{PendingCorrection, SharedDocument, session};
 use crate::{
     history::pages::PageMap,
     jobs::{self, files},
@@ -13,10 +13,17 @@ use crate::{
     },
     pilot_edit::{Committed, DuringSave, OcrBasis, PilotEdit},
 };
-use futures::StreamExt;
+use futures::{
+    StreamExt,
+    channel::oneshot,
+    future::{Either, select},
+};
 use gpui::{AppContext as _, Context};
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
@@ -64,6 +71,34 @@ fn on_mains() -> bool {
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn on_mains() -> bool {
     false
+}
+
+struct MovedTarget {
+    edits: PilotEdit,
+    ready: Option<OcrBasis>,
+    target: u64,
+    moved: PageMap,
+    lane: files::Lane,
+    expected: Option<String>,
+}
+
+fn request_ocr_basis(
+    edits: PilotEdit,
+    lane: files::Lane,
+    stop: &jobs::Stop,
+) -> impl std::future::Future<Output = Option<Result<OcrBasis, crate::engine::Error>>> + use<> {
+    let basis_stop = stop.clone();
+    stop.file(files::with_reply(lane, move || {
+        let mut basis = edits.ocr_basis()?;
+        basis.stop = basis_stop;
+        Ok(basis)
+    }))
+}
+
+fn basis_changed(expected: Option<&str>, basis: &OcrBasis) -> bool {
+    expected
+        .zip(basis.file_revision.as_deref())
+        .is_some_and(|(want, got)| want != got)
 }
 
 impl SharedDocument {
@@ -183,11 +218,7 @@ impl SharedDocument {
         if self.changing_bytes() || self.ocr_save.is_some() {
             return Err("errors.ocr.disabled");
         }
-        let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
-        let basis = edits.ocr_basis().map_err(|error| {
-            crate::app_log::error(&format!("cannot start OCR (document basis): {error}"));
-            "errors.ocr.noDocument"
-        })?;
+        let edits = self.edits.clone().ok_or("errors.ocr.noDocument")?;
         let supervisor = jobs::app().map_err(|error| {
             crate::app_log::error(&format!("cannot start OCR (job supervisor): {error}"));
             "errors.ocr.start"
@@ -198,21 +229,18 @@ impl SharedDocument {
         if changed && let ocr_session::Origin::Suggested(previous) = &self.ocr.origin {
             settings.languages.clone_from(previous);
         }
-        let basis = Arc::new(basis);
-        let request = Request {
-            basis: basis.clone(),
-            pages: pages.clone(),
-            settings,
-            owner: self.key,
+        let hook = run::TestHook::take();
+        let handle = run::Handle::default();
+        let basis = match edits.ocr_working_basis() {
+            Some(mut basis) => {
+                basis.stop = handle.job.clone();
+                Ok(basis)
+            }
+            None => Err((
+                request_ocr_basis(edits, self.work_lane(false), &handle.job),
+                self.expected_file_revision(),
+            )),
         };
-        let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let handle = run::start(request, models, supervisor.clone(), move |event| {
-            let _ = tx.unbounded_send(event);
-        })
-        .map_err(|error| {
-            crate::app_log::error(&format!("cannot start OCR worker: {error}"));
-            "errors.ocr.start"
-        })?;
         if changed {
             self.ocr.revised();
         }
@@ -234,9 +262,80 @@ impl SharedDocument {
             json!({"event": "ocr-started", "languages": self.ocr.settings.languages}),
             cx,
         );
-        let read = basis.revision();
         let started = self.generation;
+        let owner = self.key;
         cx.spawn(async move |this, cx| {
+            let resolved = match basis {
+                Ok(_) if handle.cancelled() => Err(Outcome::Cancelled),
+                Ok(basis) => Ok(basis),
+                Err((wait, expected)) => match wait.await {
+                    None => Err(Outcome::Cancelled),
+                    Some(Err(error)) => {
+                        crate::app_log::error(&format!(
+                            "cannot start OCR (document basis): {error}"
+                        ));
+                        Err(Outcome::Failed {
+                            code: "no-document".into(),
+                            outline: Default::default(),
+                        })
+                    }
+                    Some(Ok(basis)) if basis_changed(expected.as_deref(), &basis) => {
+                        Err(Outcome::FileChanged)
+                    }
+                    Some(Ok(basis))
+                        if !this
+                            .read_with(cx, |doc, _| {
+                                doc.generation == started
+                                    && doc
+                                        .edits
+                                        .as_ref()
+                                        .is_some_and(|e| e.file_revision() == basis.revision())
+                            })
+                            .unwrap_or(false) =>
+                    {
+                        Err(Outcome::Changed)
+                    }
+                    Some(Ok(basis)) => Ok(basis),
+                },
+            };
+            let basis = match resolved {
+                Ok(basis) => Arc::new(basis),
+                Err(outcome) => {
+                    let _ = this.update(cx, |doc, cx| doc.finish_ocr(&run, outcome, cx));
+                    return;
+                }
+            };
+            let (tx, mut rx) = futures::channel::mpsc::unbounded();
+            let request = Request {
+                basis: basis.clone(),
+                pages: run.pages.clone(),
+                settings,
+                owner,
+            };
+            if let Err(error) = run::start_with(
+                request,
+                handle.clone(),
+                hook,
+                models,
+                supervisor.clone(),
+                move |event| {
+                    let _ = tx.unbounded_send(event);
+                },
+            ) {
+                crate::app_log::error(&format!("cannot start OCR worker: {error}"));
+                let _ = this.update(cx, |doc, cx| {
+                    doc.finish_ocr(
+                        &run,
+                        Outcome::Failed {
+                            code: "start".into(),
+                            outline: Default::default(),
+                        },
+                        cx,
+                    )
+                });
+                return;
+            }
+            let read = basis.revision();
             while let Some(event) = rx.next().await {
                 let finish = match event {
                     Event::Phase(phase) => {
@@ -304,16 +403,48 @@ impl SharedDocument {
                 loop {
                     Self::settled_for_ocr(&this, &handle, cx).await;
                     let next = this.update(cx, |document, cx| {
-                        let (next, moved) = document.moved_basis(&basis, started)?;
+                        let target = document.moved_target(&basis, started)?;
                         if document.ocr.status == Status::Running(run::Phase::FinishPicture) {
                             document.ocr.status = Status::Running(run::Phase::Validating);
                             cx.notify();
                         }
-                        (!handle.cancelled()).then_some((next, moved, document.key))
+                        (!handle.cancelled()).then_some((target, document.key))
                     });
-                    let Ok(Some((next, moved, owner))) = next else {
+                    let Ok(Some((
+                        MovedTarget {
+                            edits,
+                            ready,
+                            target,
+                            moved,
+                            lane,
+                            expected,
+                        },
+                        owner,
+                    ))) = next
+                    else {
                         break;
                     };
+                    let mut next = match ready {
+                        Some(next) => next,
+                        None => {
+                            let Some(Ok(next)) =
+                                request_ocr_basis(edits, lane, &handle.job).await
+                            else {
+                                break;
+                            };
+                            if basis_changed(expected.as_deref(), &next) {
+                                let _ = this.update(cx, |document, cx| {
+                                    document.finish_ocr(&run, Outcome::FileChanged, cx)
+                                });
+                                return;
+                            }
+                            next
+                        }
+                    };
+                    if next.revision() != target {
+                        break;
+                    }
+                    next.stop = handle.job.clone();
                     basis = Arc::new(next);
                     let request = Request {
                         basis: basis.clone(),
@@ -450,14 +581,26 @@ impl SharedDocument {
 
     /// The bytes that replaced those of `basis`, and where the pages of generation `started` went.
     /// The text is written again onto them.
-    fn moved_basis(&self, basis: &OcrBasis, started: u64) -> Option<(OcrBasis, PageMap)> {
+    fn moved_target(&self, basis: &OcrBasis, started: u64) -> Option<MovedTarget> {
         let edits = self.edits.as_ref()?;
-        if edits.file_revision() == basis.revision() {
+        let target = edits.file_revision();
+        if target == basis.revision() {
             return None;
         }
         let moved = self.kept_since(started).ok()?;
-        let next = edits.ocr_basis().ok()?;
-        (next.revision() == edits.file_revision()).then_some((next, moved))
+        let ready = edits.ocr_working_basis();
+        let expected = ready
+            .is_none()
+            .then(|| self.expected_file_revision())
+            .flatten();
+        Some(MovedTarget {
+            edits: edits.clone(),
+            ready,
+            target,
+            moved,
+            lane: self.work_lane(false),
+            expected,
+        })
     }
 
     /// Answer only the worker that still owns this adoption.
@@ -501,15 +644,38 @@ impl SharedDocument {
         }
         let mut edits = self.edits.clone()?;
         edits.review = self.review.snapshot();
-        let basis = edits.ocr_basis().ok()?;
+        let basis = edits.ocr_working_basis();
+        let expected = basis
+            .is_none()
+            .then(|| self.expected_file_revision())
+            .flatten();
         self.correction_seq += 1;
         let attempt = self.correction_seq;
         self.correcting = true;
         cx.notify();
         let revision = self.revision.clone();
-        let place = self.work_lane(basis.file_revision.is_none() && self.directory.is_some());
+        let place = self.work_lane(basis.is_some() && self.directory.is_some());
+        let checking = Arc::new(AtomicBool::new(basis.is_none()));
+        let check = checking.clone();
+        let (abort_tx, abort_rx) = oneshot::channel();
         let during = Self::ocr_handover(cx, move |doc| doc.correction_attempt() == Some(attempt));
         let (cancel, committed) = files::with_reply(place, move || {
+            let basis = match basis {
+                Some(basis) => basis,
+                None => {
+                    let basis = edits.ocr_basis()?;
+                    if !check.swap(false, Ordering::AcqRel) {
+                        return Err(crate::engine::Error::new("cancelled", "Cancelled"));
+                    }
+                    if basis_changed(expected.as_deref(), &basis) {
+                        return Err(crate::engine::Error::new(
+                            "file-changed",
+                            "The file changed before applying corrections.",
+                        ));
+                    }
+                    basis
+                }
+            };
             let (_scratch, output) = edits.correct_ocr(&basis, &page, &correction)?;
             let adopted = edits.apply_ocr(
                 &basis,
@@ -522,10 +688,16 @@ impl SharedDocument {
             Ok::<_, crate::engine::Error>((adopted, edits.review))
         })
         .cancellable();
-        self.correction = Some((attempt, cancel));
+        self.correction = Some(PendingCorrection {
+            attempt,
+            cancel,
+            checking,
+            abort: Some(abort_tx),
+        });
         Some(cx.spawn(async move |this, cx| {
-            let Some(committed) = committed.await else {
-                return Err("cancelled".into());
+            let committed = match select(committed, abort_rx).await {
+                Either::Left((Some(committed), _)) => committed,
+                _ => return Err("cancelled".into()),
             };
             this.update(cx, |document, cx| {
                 if document.correction_attempt() != Some(attempt) {
@@ -590,17 +762,27 @@ impl SharedDocument {
     }
 
     pub fn correction_attempt(&self) -> Option<u64> {
-        self.correction.map(|(attempt, _)| attempt)
+        self.correction.as_ref().map(|pending| pending.attempt)
     }
 
     pub fn correction_queued(&self) -> bool {
-        self.correction.is_some_and(|(_, c)| c.is_queued())
+        self.correction
+            .as_ref()
+            .is_some_and(|p| p.cancel.is_queued() || p.checking.load(Ordering::Acquire))
     }
 
     pub fn cancel_correction(&mut self, cx: &mut Context<Self>) -> bool {
-        let cancelled = self.correction.is_some_and(|(_, c)| c.cancel());
+        let cancelled = self
+            .correction
+            .as_ref()
+            .is_some_and(|p| p.cancel.cancel() || p.checking.swap(false, Ordering::AcqRel));
         if cancelled {
-            self.correction = None;
+            if let Some(PendingCorrection {
+                abort: Some(abort), ..
+            }) = self.correction.take()
+            {
+                let _ = abort.send(());
+            }
             self.correcting = false;
             cx.notify();
         }
@@ -1226,6 +1408,192 @@ mod tests {
             ),
             "covering the remaining page closes the offer"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn ocr_start_does_not_block_and_refuses_file_changed_while_drive_waits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ocr::{catalog, layout};
+        use std::{cell::RefCell, rc::Rc};
+
+        cx.executor().allow_parking();
+        let root = crate::store::testing::scratch("ocr-start-off-window-thread");
+        let pdf = root.join("book.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7 original\n%%EOF\n").unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let store = crate::store::Store::open(&root.join("store")).unwrap();
+        let edits = PilotEdit::new(pdf.clone(), Some(store));
+        let document = cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            let options = crate::viewport::Options {
+                pilot: false,
+                file: None,
+                tile: 512,
+                log: None,
+                cycles: None,
+                script: Vec::new(),
+                pause: Duration::ZERO,
+                edits: None,
+                memory: None,
+            };
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options,
+                (800., 600.),
+                cx,
+            );
+            cx.new(|cx| {
+                let mut doc = SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx);
+                doc.attach_tab("tab-1");
+                doc
+            })
+        });
+
+        let mut guard = files::testing::Guard::new(4, Duration::from_secs(3600));
+        for n in 1..=3 {
+            guard.hold(root.join(format!("hold-{n}.pdf")));
+        }
+
+        // Start returns immediately, shows Preparing, rejects a duplicate press, and Stop cancels.
+        let run1 = document.update(cx, |doc, cx| {
+            let run = doc.start_ocr(Pages::All { count: 1 }, cx).unwrap();
+            assert_eq!(doc.ocr.status, Status::Running(run::Phase::Preparing));
+            assert_eq!(
+                doc.start_ocr(Pages::All { count: 1 }, cx).err(),
+                Some("errors.ocr.alreadyRunning")
+            );
+            run
+        });
+        assert_eq!(guard.waiting_count(), 1);
+        document.update(cx, |doc, cx| doc.stop_ocr(cx));
+        assert_eq!(guard.waiting_count(), 0);
+        cx.run_until_parked();
+        assert_eq!(run1.outcome(), Some(&Outcome::Cancelled));
+        assert_eq!(
+            cx.read(|cx| document.read(cx).ocr.status.clone()),
+            Status::Finished(Outcome::Cancelled)
+        );
+
+        // If the file changes while the drive waits, OCR refuses without writing anything.
+        let run2 = document.update(cx, |doc, cx| {
+            doc.start_ocr(Pages::All { count: 1 }, cx).unwrap()
+        });
+        assert_eq!(guard.waiting_count(), 1);
+        let replaced = b"%PDF-1.7 replaced while drive waited\n%%EOF\n";
+        std::fs::write(&pdf, replaced).unwrap();
+        guard.release();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if run2.outcome().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(run2.outcome(), Some(&Outcome::FileChanged));
+        assert_eq!(
+            cx.read(|cx| document.read(cx).ocr.status.clone()),
+            Status::Finished(Outcome::FileChanged)
+        );
+        assert!(!cx.read(|cx| document.read(cx).dirty()));
+        assert_eq!(
+            cx.read(|cx| document.read(cx).edits.as_ref().unwrap().file_revision()),
+            1
+        );
+        assert_eq!(std::fs::read(&pdf).unwrap(), replaced);
+        drop(guard);
+
+        // Text review apply also stays off the window thread and refuses a file changed while waiting.
+        let pdf2 = root.join("book2.pdf");
+        std::fs::write(&pdf2, b"%PDF-1.7 original-2\n%%EOF\n").unwrap();
+        let rev2 = crate::engine::file_revision(&pdf2).unwrap();
+        let store2 = crate::store::Store::open(&root.join("store2")).unwrap();
+        let edits2 = PilotEdit::new(pdf2.clone(), Some(store2));
+        let doc2 = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut doc = SharedDocument::new(pdf2.clone(), rev2, Some(edits2), cx);
+                doc.attach_tab("tab-2");
+                doc
+            })
+        });
+        let review_page = match catalog::from_evb_ocr_lines(
+            1,
+            &[layout::Line {
+                block: 0,
+                text: "Hello scan".into(),
+                left: 10.0,
+                right: 110.0,
+                baseline: 200.0,
+                size: 12.0,
+                role: None,
+                heading_level: None,
+                paragraph_break: None,
+                table_cell: None,
+            }],
+        ) {
+            catalog::Read::Page(page) => page,
+            _ => panic!("expected review page"),
+        };
+        let mut guard2 = files::testing::Guard::new(4, Duration::from_secs(3600));
+        for n in 1..=3 {
+            guard2.hold(root.join(format!("hold2-{n}.pdf")));
+        }
+        let apply_task = doc2.update(cx, |doc, cx| {
+            let task = doc
+                .apply_correction(review_page.clone(), json!({}), cx)
+                .unwrap();
+            assert!(doc.correcting && doc.correction_queued());
+            assert!(
+                doc.apply_correction(review_page.clone(), json!({}), cx)
+                    .is_none()
+            );
+            task
+        });
+        assert_eq!(guard2.waiting_count(), 1);
+        let apply_result = Rc::new(RefCell::new(None));
+        let apply_out = apply_result.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |_| {
+                *apply_out.borrow_mut() = Some(apply_task.await);
+            })
+            .detach();
+        });
+        std::fs::write(&pdf2, replaced).unwrap();
+        guard2.release();
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if apply_result.borrow().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            apply_result.borrow().as_ref(),
+            Some(&Err("file-changed".into()))
+        );
+        assert!(!cx.read(|cx| doc2.read(cx).correcting));
+        assert!(!cx.read(|cx| doc2.read(cx).dirty()));
+        assert_eq!(std::fs::read(&pdf2).unwrap(), replaced);
+        drop(guard2);
+
+        // Closing the tab while OCR waits for the drive cancels immediately.
+        let mut guard3 = files::testing::Guard::new(4, Duration::from_secs(3600));
+        for n in 1..=3 {
+            guard3.hold(root.join(format!("hold3-{n}.pdf")));
+        }
+        let run3 = doc2.update(cx, |doc, cx| {
+            doc.start_ocr(Pages::All { count: 1 }, cx).unwrap()
+        });
+        assert_eq!(guard3.waiting_count(), 1);
+        doc2.update(cx, |doc, cx| doc.detach_tab("tab-2", false, cx));
+        assert_eq!(guard3.waiting_count(), 0);
+        cx.run_until_parked();
+        assert_eq!(run3.outcome(), Some(&Outcome::Cancelled));
+
+        drop(guard3);
         let _ = std::fs::remove_dir_all(root);
     }
 }
