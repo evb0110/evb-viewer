@@ -2024,6 +2024,9 @@ impl Viewer {
                         crate::workspace::attention::Reason::from_scope(scope),
                         cx,
                     );
+                    if scope == Scope::UpdateRestart {
+                        update::decline_restart(cx);
+                    }
                     cx.emit(super::TabEvent::Cancelled(scope));
                     if let Some(redo) = dialog.deferred {
                         self.history(redo, cx);

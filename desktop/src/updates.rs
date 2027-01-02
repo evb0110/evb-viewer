@@ -977,102 +977,111 @@ impl Updates {
         Some(staging)
     }
 
-    /// The check that nobody asked for. An offer or a download stays as it is until
-    /// there is an answer, and without one.
+    /// The check that nobody asked for. An offer or a download stays as it is until there is
+    /// another one, or none any more, and without an answer.
     pub fn check_quietly(&mut self) -> Option<Job> {
-        let ready = match &self.state {
+        let standing = match &self.state {
             State::Ready(tag) => Some(tag.clone()),
-            State::Available(..) => None,
-            _ => return self.check(),
+            State::Available(offer, _) => Some(offer.tag.clone()),
+            _ => None,
         };
-        let attempt = self.new_attempt();
-        let engine = self.engine.clone()?;
-        Some(Job {
-            attempt,
-            staging: None,
-            gate: None,
-            work: Box::new(move |_| {
-                Ok(match engine.ask() {
-                    Ok(selection) if !ready.is_some_and(|tag| selection.selects(&tag)) => {
-                        engine.checked(selection)
-                    }
-                    _ => Done::Cancelled,
-                })
-            }),
-        })
+        self.check_beside(standing)
     }
 
     pub fn check(&mut self) -> Option<Job> {
-        if self.stopping()
-            || !matches!(
-                self.state,
-                State::Idle | State::Available(..) | State::Suppressed(_)
-            )
+        self.check_beside(None)
+    }
+
+    /// `standing`: the offer that the result must replace to count.
+    fn check_beside(&mut self, standing: Option<ReleaseTag>) -> Option<Job> {
+        let alone = standing.is_none();
+        if alone
+            && (self.stopping()
+                || !matches!(
+                    self.state,
+                    State::Idle | State::Available(..) | State::Suppressed(_)
+                ))
         {
             return None;
         }
-        let open = (self.startup_report()?.previous_handoff.as_ref())
-            .is_some_and(PreviousHandoff::is_open);
-        let waits = self.look_again().is_some();
+        // What the last update left open does not touch an offer that stands.
+        let open = alone
+            && (self.startup_report()?.previous_handoff.as_ref())
+                .is_some_and(PreviousHandoff::is_open);
+        let waits = alone && self.look_again().is_some();
         let usable = self.usable;
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
         let passed_over = self.passed_over();
-        self.state = State::Checking;
-        self.way = Way::Itself;
+        if alone {
+            self.state = State::Checking;
+            self.way = Way::Itself;
+        }
+        let beside = standing.clone();
+        let look = move || {
+            // Its result has one reader, see [`Updates::look_again`].
+            if waits {
+                return Err(Refusal::Busy);
+            }
+            if open && !engine.installer.ends_by_itself() {
+                let previous = if usable {
+                    engine.installer.confirm(&engine.running)
+                } else {
+                    engine.installer.recover(&engine.running)
+                };
+                settled(previous)?;
+            }
+            let copy = engine.newer_copy();
+            let copy = copy.and_then(|copy| Some((copy.version?, copy.app)));
+            let stopped =
+                (copy.as_ref()).is_some_and(|(_, app)| engine.installer.did_not_start(app));
+            let local = copy.and_then(|(tag, app)| {
+                let way = if stopped {
+                    Way::CopyDidNotStart {
+                        folder: app.parent()?.to_owned(),
+                        for_me: false,
+                    }
+                } else if !passed_over.iter().any(|v| v == tag.version()) {
+                    Way::NewerCopy(false)
+                } else {
+                    return None;
+                };
+                Some((tag, way))
+            });
+            // A Nightly subscriber may already have a newer release on either feed.
+            if let Some((tag, Way::NewerCopy(_))) = &local
+                && engine.native_nightly != Some(true)
+                && beside.is_none_or(|standing| *tag > standing)
+            {
+                return Ok(Done::NewerCopy(tag.clone(), Way::NewerCopy(false)));
+            }
+            let instead = |selection: Result<&Selection, &Refusal>| {
+                let (tag, way) = local.as_ref()?;
+                match selection {
+                    Ok(Selection::Available(newest)) if newest.tag > *tag => None,
+                    Err(refusal) if Problem::from(refusal) != Problem::Network => None,
+                    _ => Some(Done::NewerCopy(tag.clone(), way.clone())),
+                }
+            };
+            let selection = engine.ask();
+            if let Some(copy) = instead(selection.as_ref()) {
+                return Ok(copy);
+            }
+            Ok(engine.checked(selection?))
+        };
         Some(Job {
             attempt,
             staging: None,
             gate: None,
-            work: Box::new(move |_| {
-                // Its result has one reader, see [`Updates::look_again`].
-                if waits {
-                    return Err(Refusal::Busy);
+            work: Box::new(move |_| match (look(), standing) {
+                (Ok(Done::NewerCopy(tag, _)), Some(standing)) if tag <= standing => {
+                    Ok(Done::Cancelled)
                 }
-                if open && !engine.installer.ends_by_itself() {
-                    let previous = if usable {
-                        engine.installer.confirm(&engine.running)
-                    } else {
-                        engine.installer.recover(&engine.running)
-                    };
-                    settled(previous)?;
+                (Ok(Done::Checked(found, ..)), Some(standing)) if found.selects(&standing) => {
+                    Ok(Done::Cancelled)
                 }
-                let copy = engine.newer_copy();
-                let copy = copy.and_then(|copy| Some((copy.version?, copy.app)));
-                let stopped =
-                    (copy.as_ref()).is_some_and(|(_, app)| engine.installer.did_not_start(app));
-                let local = copy.and_then(|(tag, app)| {
-                    let way = if stopped {
-                        Way::CopyDidNotStart {
-                            folder: app.parent()?.to_owned(),
-                            for_me: false,
-                        }
-                    } else if !passed_over.iter().any(|v| v == tag.version()) {
-                        Way::NewerCopy(false)
-                    } else {
-                        return None;
-                    };
-                    Some((tag, way))
-                });
-                // A Nightly subscriber may already have a newer release on either feed.
-                if let Some((tag, Way::NewerCopy(_))) = &local
-                    && engine.native_nightly != Some(true)
-                {
-                    return Ok(Done::NewerCopy(tag.clone(), Way::NewerCopy(false)));
-                }
-                let instead = |selection: Result<&Selection, &Refusal>| {
-                    let (tag, way) = local.as_ref()?;
-                    match selection {
-                        Ok(Selection::Available(newest)) if newest.tag > *tag => None,
-                        Err(refusal) if Problem::from(refusal) != Problem::Network => None,
-                        _ => Some(Done::NewerCopy(tag.clone(), way.clone())),
-                    }
-                };
-                let selection = engine.ask();
-                if let Some(copy) = instead(selection.as_ref()) {
-                    return Ok(copy);
-                }
-                Ok(engine.checked(selection?))
+                (Err(_), Some(_)) => Ok(Done::Cancelled),
+                (result, _) => result,
             }),
         })
     }

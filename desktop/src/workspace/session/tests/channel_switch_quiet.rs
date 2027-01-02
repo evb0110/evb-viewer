@@ -504,6 +504,68 @@ fn a_ready_update_restarts_by_itself_or_says_what_it_waits_for(cx: &mut gpui::Te
     shared.update(cx, |doc, _| doc.protected = false);
     assert_eq!(quiet(3., cx), [Command::Install]);
 
+    // A restart that somebody clicked: what comes after it is not the next quiet moment.
+    let perform = |command, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| update::perform(command, cx));
+    };
+    let arrives = |version: &str, cx: &mut gpui::TestAppContext| {
+        let version = version.into();
+        cx.update(|cx| {
+            let state = StateSummary::Ready { version };
+            test_support::simulate_event(Event::Ready, state, Origin::Auto, true, false, false, cx);
+        });
+    };
+    // Cancel is meant for this version, also if it is offered again. A newer one restarts.
+    ready("0.2.6", Origin::Auto, cx);
+    perform(Command::Install, cx);
+    perform(Command::Cancel, cx);
+    arrives("0.2.6", cx);
+    let cancelled = [Command::Install, Command::Cancel];
+    for _ in 0..400 {
+        assert_eq!(quiet(3., cx), cancelled);
+    }
+    assert!(cx.read(|cx| Command::Install.enabled(cx)), "a click works");
+    arrives("0.2.7", cx);
+    assert_eq!(quiet(3., cx).len(), 3);
+    // A file that is opened meanwhile only puts it off.
+    ready("0.2.6", Origin::Auto, cx);
+    perform(Command::Install, cx);
+    cx.update(update::interrupt_install);
+    for _ in 0..298 {
+        assert_eq!(quiet(3., cx), cancelled, "not at once");
+    }
+    quiet(3., cx);
+    assert_eq!(quiet(3., cx).len(), 3);
+    // It could not keep everything.
+    ready("0.2.6", Origin::Auto, cx);
+    perform(Command::Install, cx);
+    cx.update(|cx| {
+        let (version, key) = ("0.2.6".into(), "updates.restartHeldDescription");
+        test_support::set_state(StateSummary::Held { version, key }, cx);
+        test_support::hold(key, cx);
+    });
+    for _ in 0..59 {
+        assert_eq!(quiet(3., cx).len(), 1, "not at once");
+    }
+    quiet(3., cx);
+    assert_eq!(quiet(3., cx), [Command::Install; 2]);
+    // The offer is withdrawn.
+    ready("0.2.6", Origin::Auto, cx);
+    assert!(cx.read(test_support::waits));
+    cx.update(|cx| {
+        let none = Event::UpToDate(ReleaseTag::parse_version(APP_VERSION));
+        test_support::simulate_event(
+            none,
+            StateSummary::Idle,
+            Origin::Auto,
+            false,
+            false,
+            false,
+            cx,
+        );
+    });
+    assert!(!cx.read(test_support::waits));
+
     ready("0.2.6", Origin::Auto, cx);
     view.update(|window, cx| {
         viewer.update(cx, |v, cx| {
