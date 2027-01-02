@@ -571,7 +571,7 @@ impl HealthStore {
         })
     }
 
-    /// The first window shows a usable page. Records launch or clean-start
+    /// The start is usable (`application::update::page_ready`). Records launch or clean-start
     /// evidence, then clears a legacy marker that names the running version.
     pub fn record_launch(&self, ticket: &StartTicket) -> Result<LaunchReport, HealthError> {
         let _guard = self.guard();

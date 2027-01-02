@@ -6107,8 +6107,6 @@ impl Viewer {
             self.rested_unavailable = true;
             self.rested = true;
             self.health.clear_rest_watch();
-            // The engine answered and its card is painted, so this app works.
-            crate::application::update::page_ready(cx);
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
             return;
@@ -6126,7 +6124,7 @@ impl Viewer {
         }
         // A first tile can be white margin. Dismiss the marker after the
         // visible plan has painted, and wait for that clean frame before
-        // logging rest or update readiness. `check_rest` runs during paint,
+        // logging rest. `check_rest` runs during paint,
         // where GPUI ignores `cx.notify()`, so returning while `rested` stays
         // false keeps `busy()` true and triggers the dismissal repaint via
         // `request_animation_frame()`.
@@ -6136,7 +6134,6 @@ impl Viewer {
         }
         self.rested_unavailable = false;
         self.rested = true;
-        crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
         if self.log.is_some() {
             let document = self.document.as_ref().expect("checked");

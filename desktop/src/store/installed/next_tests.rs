@@ -2552,11 +2552,11 @@ fn a_settled_import_waits_for_a_usable_start(cx: &mut gpui::TestAppContext) {
             test_support::install_mock(StateSummary::Idle, cx);
             let work = pair.clone();
             update::after_next_import(cx, move |_| show_completion(&work));
-            update::card_shown(cx);
+            update::window_made(cx);
         });
         assert!(complete(&pair).unwrap());
     }
-    cx.update(update::window_painted);
+    cx.update(update::page_ready);
     assert!(!complete(&pair).unwrap());
 }
 

@@ -1667,7 +1667,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     );
 }
 
-/// The app calls `confirm_start` at its first drawn page or Start page.
+/// The app calls `confirm_start` once it is usable.
 #[test]
 fn an_update_is_confirmed_only_when_asked_even_if_updates_are_unavailable() {
     let probe = Probe::new();
@@ -1691,7 +1691,7 @@ fn an_update_is_confirmed_only_when_asked_even_if_updates_are_unavailable() {
     }
 }
 
-/// What the app does when it quits before a usable page, such as minimised.
+/// What the app does when it quits before it is usable.
 #[test]
 fn normal_quits_without_a_page_are_no_failed_starts() {
     let (probe, server) = (Probe::new(), feed());
@@ -2655,7 +2655,7 @@ fn a_check_leaves_the_result_to_the_look_that_tells_it() {
     assert_eq!(app.finish(job.run()), Event::Available);
 }
 
-/// Neither a copy that still waits for its first page nor an app or an image that
+/// Neither a copy that still waits for its usable start nor an app or an image that
 /// did not open is a setup at work or an installation that is not complete.
 #[test]
 fn the_own_copy_of_a_user_never_waits_for_a_setup() {

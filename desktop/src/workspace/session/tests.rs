@@ -510,32 +510,28 @@ fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpu
     });
 }
 
+/// The system asks for no frame while the display sleeps or the window is covered. The draw that
+/// makes a window comes before its document has a tile, so nothing here is drawn.
 #[gpui::test]
-fn update_health_waits_for_a_painted_start_without_a_document_request(
-    cx: &mut gpui::TestAppContext,
-) {
-    use crate::application::update::{self, StateSummary, test_support};
-
-    cx.update(|cx| {
-        let options = test_session(cx);
-        test_support::install_mock(StateSummary::Idle, cx);
-        window::open(options, vec![Seed::blank()], None, cx);
-    });
-    cx.run_until_parked();
-    let (_, mut view) = first_window(cx);
-    view.update(|window, cx| {
-        update::set_empty_start(false, cx);
-        update::set_empty_start(true, cx);
-        window.refresh();
-        window.draw(cx).clear(cx);
-        assert!(!test_support::launched(cx));
-        test_support::install_mock(StateSummary::Idle, cx);
-        update::set_empty_start(true, cx);
-        assert!(!test_support::launched(cx));
-        window.refresh();
-        window.draw(cx).clear(cx);
-        assert!(test_support::launched(cx));
-    });
+fn an_open_document_is_a_usable_start_before_its_page_is_drawn(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    let root = tempfile::tempdir().unwrap();
+    for with_document in [false, true] {
+        cx.update(|cx| {
+            let options = test_session(cx);
+            test_support::install_mock(StateSummary::Idle, cx);
+            let seed = if with_document {
+                seed_dirty_for_restart(root.path(), "note.pdf", false, cx).1
+            } else {
+                Seed::blank()
+            };
+            assert!(!test_support::launched(cx));
+            window::open(options, vec![seed], None, cx);
+            assert_eq!(test_support::launched(cx), with_document);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(test_support::launched), with_document);
+    }
 }
 
 #[gpui::test]
@@ -6475,7 +6471,7 @@ fn an_open_failure_at_launch_reaches_the_window(cx: &mut gpui::TestAppContext) {
 /// After an update the restored file can be gone or locked. The app works all the
 /// same, so the update stays. An engine that does not start is another matter.
 #[gpui::test]
-fn a_painted_card_about_the_file_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+fn a_card_about_the_file_is_a_usable_start(cx: &mut gpui::TestAppContext) {
     use crate::application::update::{StateSummary, test_support};
     let root = tempfile::tempdir().unwrap();
     for (code, usable) in [
@@ -6499,7 +6495,7 @@ fn a_painted_card_about_the_file_is_a_usable_start(cx: &mut gpui::TestAppContext
 }
 
 #[gpui::test]
-fn a_painted_combine_page_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+fn a_combine_page_is_a_usable_start(cx: &mut gpui::TestAppContext) {
     use crate::application::update::{StateSummary, file_card_shown, test_support};
     for engine_failed in [false, true] {
         let (_root, _handle, view) = window_of("combine-start", &[], cx);
@@ -6515,8 +6511,7 @@ fn a_painted_combine_page_is_a_usable_start(cx: &mut gpui::TestAppContext) {
     }
 }
 
-/// A file can still be opening, and a restored window can be minimised. The user
-/// who quits then has seen an app that works. No other end shows that.
+/// A file can still be opening. The user who quits then has seen an app that works. No other end shows that.
 #[gpui::test]
 fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppContext) {
     use crate::{
@@ -6543,13 +6538,14 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         test_support::confirm_by_quit(cx);
         assert!(!test_support::launched(cx));
     });
-    let (root, _handle, mut view) = window_of("quit-start", &[], cx);
-    let paint = |view: &mut gpui::VisualTestContext| {
-        view.update(|window, cx| {
+    let root = tempfile::tempdir().unwrap();
+    let start = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            let options = test_session(cx);
             test_support::install_mock(StateSummary::Idle, cx);
-            window.refresh();
-            window.draw(cx).clear(cx);
+            window::open(options, vec![Seed::blank()], None, cx);
         });
+        cx.run_until_parked();
     };
 
     for reason in [
@@ -6557,11 +6553,11 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         Reason::RecoveryRelaunch,
         Reason::Fatal,
     ] {
-        paint(&mut view);
+        start(cx);
         assert!(!launched(None, reason, cx), "{reason:?}");
     }
     // The system ends the session while a quit still waits for its last write.
-    paint(&mut view);
+    start(cx);
     let now = std::rc::Rc::new(std::cell::Cell::new(Reason::Graceful));
     let reason = now.clone();
     let until = std::time::Instant::now() + Duration::from_secs(60);
@@ -6573,24 +6569,24 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         "system end after the exit"
     );
     // A log-off on the Mac takes the reader's way, unless a prompt called it off.
-    paint(&mut view);
+    start(cx);
     shutdown::test_support::log_off();
     assert!(!launched(None, Reason::Graceful, cx), "log-off");
     shutdown::quit_cancelled();
 
     crate::engine::ANSWERED_HERE.set(false);
-    paint(&mut view);
+    start(cx);
     assert!(!launched(None, Reason::Graceful, cx), "no engine");
     crate::engine::ANSWERED_HERE.set(true);
 
     // The work did not reach the disk: the reader quits anyway, or the last write fails.
-    paint(&mut view);
+    start(cx);
     assert!(
         !launched(Some(false), Reason::Graceful, cx),
         "accepted loss"
     );
-    paint(&mut view);
-    let checkpoints = Checkpoints::new(Store::open(&root.join("failing-store")).unwrap());
+    start(cx);
+    let checkpoints = Checkpoints::new(Store::open(&root.path().join("failing-store")).unwrap());
     let writer = Writer {
         sender: mpsc::channel().0,
         ledger: Ledger::new(checkpoints),
@@ -6601,7 +6597,7 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
 
     // Traces that hang use up the time of the end. The start was confirmed before.
     for finish_quit in [None, Some(true)] {
-        paint(&mut view);
+        start(cx);
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (confirmed, at_traces) = (asked.clone(), asked);
         let (saw, seen) = std::sync::mpsc::channel();
@@ -6626,14 +6622,14 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         drop(go_on);
     }
 
-    paint(&mut view);
+    start(cx);
     assert!(launched(None, Reason::Graceful, cx), "last window closed");
-    paint(&mut view);
+    start(cx);
     assert!(launched(Some(true), Reason::Graceful, cx), "quit");
 }
 
 #[gpui::test]
-fn a_painted_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) {
+fn a_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) {
     use crate::application::update::{StateSummary, test_support};
     let (root, handle, mut view) = window_of("password-start", &[], cx);
     let viewer = gpui::TestAppContext::read(&view, |cx| {
@@ -6644,10 +6640,8 @@ fn a_painted_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) 
         viewer.update(cx, |viewer, cx| {
             viewer.show_password_for_test(root.join("locked.pdf"), false, window, cx);
         });
-        assert!(!test_support::launched(cx));
+        assert!(test_support::launched(cx));
     });
-    view.run_until_parked();
-    assert!(cx.read(test_support::launched));
 }
 
 fn wait_for_open(view: &mut gpui::VisualTestContext, seen: &mut u64) {

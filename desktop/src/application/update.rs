@@ -253,7 +253,7 @@ struct LastError {
     retry: Option<Command>,
 }
 
-/// A clean early quit proves update health, but only a usable page can
+/// A clean early quit proves update health, but only a usable start can
 /// accept a handover from Next.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LaunchHealth {
@@ -292,18 +292,14 @@ struct Owner {
     health: LaunchHealth,
     next_cleanup: Option<NextCleanup>,
     startup: Option<super::instance::Startup>,
-    empty_start: Option<bool>,
-    /// A card about a file, a question for its password or the Combine page is on
-    /// its way to the screen. Each proves an app that works.
-    card: bool,
     /// The engine did not answer when a file was opened. It can have answered
     /// before or since.
     engine_failed: bool,
-    /// A window has painted, whatever it showed.
-    painted: bool,
+    /// A window of the reader was made, whatever it shows.
+    window_made: bool,
 }
 
-/// Session restoration and the first usable paint can finish in either order.
+/// Session restoration and the first usable page can finish in either order.
 pub(super) fn activation_ready(startup: super::instance::Startup, cx: &mut App) {
     if cx.has_global::<Owner>() {
         let owner = cx.global_mut::<Owner>();
@@ -733,10 +729,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         health: LaunchHealth::Pending,
         next_cleanup: None,
         startup: None,
-        empty_start: None,
-        card: false,
         engine_failed: false,
-        painted: false,
+        window_made: false,
     };
     if let Some(kind) = initial {
         owner.failed(kind);
@@ -823,27 +817,11 @@ pub(super) fn observe_session(cx: &mut App) {
     );
 }
 
-pub(crate) fn set_empty_start(eligible: bool, cx: &mut App) {
-    if cx.has_global::<Owner>() {
-        let owner = cx.global_mut::<Owner>();
-        owner.empty_start = Some(eligible && owner.empty_start != Some(false));
-    }
-}
-
-pub(crate) fn empty_start_painted(cx: &mut App) {
-    if cx
-        .try_global::<Owner>()
-        .is_some_and(|owner| owner.empty_start == Some(true))
-    {
-        page_ready(cx);
-    }
-}
-
 /// `key` is what the card says about a file that did not open. The general text
 /// is about an engine that did not answer. If it never did, that proves nothing.
 pub(crate) fn file_card_shown(key: &str, cx: &mut App) {
     if key != "errors.file.open" || crate::engine::answered() {
-        card_shown(cx);
+        page_ready(cx);
     } else if cx.has_global::<Owner>() {
         cx.global_mut::<Owner>().engine_failed = true;
     }
@@ -856,53 +834,27 @@ pub(crate) fn combine_shown(cx: &mut App) {
         .try_global::<Owner>()
         .is_some_and(|owner| !owner.engine_never_answered())
     {
-        card_shown(cx);
-    }
-}
-
-pub(crate) fn card_shown(cx: &mut App) {
-    if cx.has_global::<Owner>() {
-        cx.global_mut::<Owner>().card = true;
-    }
-}
-
-/// Whether the next drawn window has to call [`window_painted`].
-pub(crate) fn start_is_open(cx: &App) -> bool {
-    cx.try_global::<Owner>().is_some_and(|owner| {
-        owner.health == LaunchHealth::Pending && (owner.card || !owner.painted)
-    })
-}
-
-pub(crate) fn window_painted(cx: &mut App) {
-    if !cx.has_global::<Owner>() {
-        return;
-    }
-    let owner = cx.global_mut::<Owner>();
-    owner.painted = true;
-    if owner.card {
         page_ready(cx);
     }
 }
 
+pub(crate) fn window_made(cx: &mut App) {
+    if cx.has_global::<Owner>() {
+        cx.global_mut::<Owner>().window_made = true;
+    }
+}
+
 /// The reader quits or has closed the last window, which can no longer be
-/// cancelled. Without a usable page so far, as in a minimised window or while a
-/// file still opens, that shows that the app works, once its engine has
-/// answered. `shutdown::leave` calls this for no other end.
+/// cancelled. Without a usable page so far, as while a file still opens, that
+/// shows that the app works, once its engine has answered. `shutdown::leave`
+/// calls this for no other end.
 pub(super) fn confirm_by_quit(cx: &mut App) {
     if !cx.has_global::<Owner>() {
         return;
     }
     let owner = cx.global_mut::<Owner>();
-    if owner.health != LaunchHealth::Pending {
-        owner.health = LaunchHealth::Quit;
-        // What the first page had to say may not have got through yet.
-        if let Some(Err(error)) = owner.source.live().map(Updates::report_start) {
-            let safe = crate::app_log::redact_private_paths(&error.to_string());
-            stderr_line!("Cannot confirm the update: {safe}");
-        }
-        return;
-    }
-    if !owner.painted || !crate::engine::answered() {
+    // What a usable page had to say may not have got through yet.
+    if owner.health == LaunchHealth::Pending && (!owner.window_made || !crate::engine::answered()) {
         return;
     }
     owner.health = LaunchHealth::Quit;
@@ -927,9 +879,11 @@ pub(crate) fn after_next_import(cx: &mut App, cleanup: impl FnOnce(&mut App) + '
     }
 }
 
-/// The one milestone of a usable start: a document's tile plan, an eligible
-/// Start page, the Combine page, or a card about a file or its password has
-/// painted. Only updater health can also be confirmed by an early quit.
+/// The one milestone of a usable start: a document is open, the Start page or the
+/// Combine page stands, or a card says something about a file or its password.
+/// None of them waits for a frame, because the system asks for none while the
+/// display sleeps or the window is covered. Only updater health can also be
+/// confirmed by an early quit.
 pub(crate) fn page_ready(cx: &mut App) {
     if cx
         .try_global::<Owner>()
@@ -944,27 +898,36 @@ pub(crate) fn page_ready(cx: &mut App) {
     if let Some(cleanup) = cx.global_mut::<Owner>().next_cleanup.take() {
         cleanup(cx);
     }
-    cx.defer(|cx| {
-        confirm_start(cx);
-        let owner = cx.global_mut::<Owner>();
-        let result = owner.source.live().and_then(Updates::record_launch);
-        match result {
-            Some(Err(error)) => {
-                let safe = crate::app_log::redact_private_paths(&error.to_string());
-                stderr_line!("Cannot record update launch: {safe}");
-                owner.failed(LastError {
-                    key: "updates.installPreparationFailed",
-                    version: None,
-                    reason: format!("update launch health recording failed: {safe}"),
-                    step: UpdateStep::Install,
-                    occurred_at: local_time_now(),
-                    retry: None,
-                });
-            }
-            _ => return,
+    // A version that ends at the first frames of its page is still a failed start.
+    const FIRST_FRAMES: Duration = Duration::from_secs(5);
+    let drawn = cx.background_executor().timer(FIRST_FRAMES);
+    cx.spawn(async move |cx| {
+        drawn.await;
+        cx.update(record_start);
+    })
+    .detach();
+}
+
+fn record_start(cx: &mut App) {
+    confirm_start(cx);
+    let owner = cx.global_mut::<Owner>();
+    let result = owner.source.live().and_then(Updates::record_launch);
+    match result {
+        Some(Err(error)) => {
+            let safe = crate::app_log::redact_private_paths(&error.to_string());
+            stderr_line!("Cannot record update launch: {safe}");
+            owner.failed(LastError {
+                key: "updates.installPreparationFailed",
+                version: None,
+                reason: format!("update launch health recording failed: {safe}"),
+                step: UpdateStep::Install,
+                occurred_at: local_time_now(),
+                retry: None,
+            });
         }
-        cx.refresh_windows();
-    });
+        _ => return,
+    }
+    cx.refresh_windows();
 }
 
 fn confirm_start(cx: &mut App) {
@@ -2468,10 +2431,8 @@ pub(crate) mod test_support {
             health: LaunchHealth::Pending,
             next_cleanup: None,
             startup: None,
-            empty_start: None,
-            card: false,
             engine_failed: false,
-            painted: false,
+            window_made: false,
         });
     }
 
@@ -2895,7 +2856,7 @@ mod tests {
             let id = std::fs::read_to_string(dir.path().join("native-instance")).unwrap();
             cx.update(|cx| {
                 test_support::install_mock(StateSummary::Idle, cx);
-                window_painted(cx);
+                window_made(cx);
                 if !quit_first {
                     activation_ready(instance.startup(true).unwrap(), cx);
                 }
