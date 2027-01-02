@@ -5,12 +5,18 @@
 use evb_engine::{run, Control};
 use evb_native_support::job::Host;
 use evb_pdf_page_ops::ocr_job::OcrPdfSession;
+use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground};
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use serde_json::{json, Value};
 use std::{
     fs,
     io::{self, Read, Write},
+    ops::Range,
     path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
 };
 
 /// One page whose only content is a scan, plus the scratch folder of its job.
@@ -352,6 +358,47 @@ fn a_scan_shown_row_by_row_looks_as_it_does_at_once() {
             assert!(part == same, "{} from row {top}", codec.name);
         }
     }
+}
+
+/// The decoder asks again and again whether it shall end, so the number of its
+/// questions tells how much it decodes.
+#[test]
+fn a_picture_shown_row_by_row_is_decoded_once_if_it_is_kept() {
+    const DECODED: usize = 128 * 128 * 3;
+    let tiles = CODECS.iter().find(|codec| codec.name == "tiles.j2k");
+    let scan = Scan::codec("once", tiles.unwrap(), 1.);
+    // The questions for the first row of tiles, and those of the other seven
+    // that are not asked when they are drawn again.
+    let decode = |cache_bytes: usize| {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let budget = ImageBudget::new(128 << 20, move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            false
+        });
+        let pdf = fs::read(scan.dir.join("scan.pdf")).unwrap();
+        let budget = budget.with_cache_bytes(cache_bytes);
+        let mut page = SinglePageSlice::open_with_image_budget(pdf, budget).unwrap();
+        page.hold_oversized_picture(true);
+        let mut draw = |rows: Range<u32>| {
+            asked.store(0, Ordering::Relaxed);
+            for row in rows {
+                let matrix = [4., 0., 0., -4., 0., 512. - f64::from(row) * 64.];
+                let tile = page.render_tile(512, 64, TileBackground::OpaqueWhite, matrix);
+                tile.unwrap().complete().unwrap();
+            }
+            asked.load(Ordering::Relaxed)
+        };
+        let first = draw(0..1);
+        let others = draw(1..8);
+        (first, others - draw(1..8))
+    };
+    let (kept_first, kept_others) = decode(DECODED);
+    let (large_first, large_others) = decode(DECODED - 1);
+    let asked = format!("kept {kept_first} + {kept_others}, large {large_first} + {large_others}");
+    assert_eq!(kept_others, 0, "{asked}");
+    // One that is too large for that gets only the rows in view.
+    assert!(large_first < kept_first && large_others > 0, "{asked}");
 }
 
 #[test]
