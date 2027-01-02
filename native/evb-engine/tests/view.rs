@@ -1195,8 +1195,9 @@ fn combine_jpeg_at_stable_limit() {
         &[
             (1024, 7999, true),
             (1024, 8001, false),
-            (4096, 16000, true),
-            (4096, 16900, false),
+            (2048, 16100, false),
+            (4096, 16900, true),
+            (4096, 26844, false),
         ],
         |height| {
             let mut jpeg = Vec::new();
