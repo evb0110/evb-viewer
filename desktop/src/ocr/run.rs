@@ -423,6 +423,8 @@ fn pinned<'a>(
     basis.pin(|| !handle.cancelled()).map_err(|error| {
         Box::new(if handle.cancelled() {
             Finish::Cancelled
+        } else if matches!(error.code.as_str(), "file-changed" | "no-document") {
+            failed(&error.code, Outline::default())
         } else {
             engine_failed("start", Some(error))
         })

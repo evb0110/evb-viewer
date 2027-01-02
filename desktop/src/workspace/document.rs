@@ -994,6 +994,17 @@ impl SharedDocument {
         self.version.as_deref()
     }
 
+    pub(super) fn expected_file_revision(&self) -> Option<String> {
+        let witness = self
+            .version
+            .as_deref()
+            .or_else(|| self.grant.as_ref().map(Grant::version));
+        witness
+            .and_then(crate::engine::witness_revision)
+            .or_else(|| self.scan.on_disk.as_ref().map(|d| d.file.revision.clone()))
+            .or_else(|| (!self.revision.is_empty()).then(|| self.revision.clone()))
+    }
+
     /// What a reading place needs to mean the same after a restart. A document without a file is its directory.
     pub(crate) fn pages_version(&self) -> Option<super::navigation::Pages> {
         let edits = self.edits.as_ref();

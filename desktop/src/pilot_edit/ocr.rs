@@ -36,7 +36,7 @@ pub struct OcrBasis {
     pub(crate) stop: jobs::Stop,
     pinned: std::sync::OnceLock<Pinned>,
     opened: Arc<super::Slot>,
-    admitted: Option<String>,
+    admitted: std::sync::OnceLock<String>,
     /// The working revision read, or none when the run read the file as opened.
     pub expected: Option<u64>,
     /// The file's revision when the run read it as opened.
@@ -51,6 +51,11 @@ struct Pinned {
 }
 
 impl OcrBasis {
+    /// Whether this basis already has an admitted source (a working lease, or a disk file verified on the worker).
+    pub(crate) fn was_admitted(&self) -> bool {
+        self.lease.is_some() || self.admitted.get().is_some()
+    }
+
     /// Workers reopen the same private bytes for every engine phase.
     pub fn pin(&self, wanted: impl Fn() -> bool) -> Result<&PathBuf, Error> {
         if self.lease.is_some() {
@@ -59,12 +64,43 @@ impl OcrBasis {
         if let Some(pin) = self.pinned.get() {
             return Ok(&pin.copy.path);
         }
-        let changed = || Error::new("revision", "The file changed before OCR");
-        let seen = witness::Seen::at_path(&self.input, false)?.ok_or_else(changed)?;
+        let deferred = self.admitted.get().is_none();
+        let changed = || {
+            Error::new(
+                if deferred { "file-changed" } else { "revision" },
+                "The file changed before OCR",
+            )
+        };
+        let seen = witness::Seen::at_path(&self.input, false)?.ok_or_else(|| {
+            if deferred {
+                Error::new("no-document", "The file is no longer readable")
+            } else {
+                changed()
+            }
+        })?;
+        if !wanted() {
+            return Err(Error::new("cancelled", "OCR stopped"));
+        }
         let fact = seen.fact();
         let (length, _) = witness::size_and_mtime(fact).ok_or_else(changed)?;
-        let retimed = Some(seen.approval()) != self.admitted.as_deref();
+        let retimed = self
+            .admitted
+            .get()
+            .is_some_and(|admitted| admitted != seen.approval());
         let trusted_opening = self.opened.trusted(seen.approval());
+        let same_fact = self.opened.approval.as_ref().map_or_else(
+            || {
+                if deferred {
+                    engine::witness_revision(fact) == self.file_revision
+                } else {
+                    !retimed
+                }
+            },
+            |opened| witness::same(Some(opened.fact()), Some(fact)),
+        );
+        if !trusted_opening && self.opened.content.get().is_none() && !same_fact {
+            return Err(changed());
+        }
         // A weak opening clock can miss a same-tick rewrite outside a large PDF's sample.
         let full = |e: &std::io::Error| {
             matches!(
@@ -74,6 +110,7 @@ impl OcrBasis {
         };
         let no_room = || {
             if trusted_opening && !retimed {
+                let _ = self.admitted.set(seen.approval().to_owned());
                 Ok(&self.input)
             } else {
                 Err(super::scratch_error(std::io::ErrorKind::StorageFull.into()))
@@ -104,18 +141,15 @@ impl OcrBasis {
         if std::fs::metadata(path)?.len() != length {
             return Err(changed());
         }
-        if !trusted_opening {
-            let same_fact = self.opened.approval.as_ref().map_or(!retimed, |opened| {
-                witness::same(Some(opened.fact()), Some(fact))
-            });
-            if !self
+        if !trusted_opening
+            && !self
                 .opened
                 .check_opening(&mut std::fs::File::open(path)?, None, None)?
                 .holds(same_fact)
-            {
-                return Err(changed());
-            }
+        {
+            return Err(changed());
         }
+        let _ = self.admitted.set(seen.approval().to_owned());
         let pin = self.pinned.get_or_init(|| Pinned {
             copy: scratch,
             lasting: seen.lasting(),
@@ -126,7 +160,7 @@ impl OcrBasis {
     /// Compare outside the directory lock. Only paths and cancellation cross
     /// into the watched read, so a late answer cannot change the store.
     fn proof(&self) -> Option<(String, String, Option<String>)> {
-        let admitted = self.admitted.clone()?;
+        let admitted = self.admitted.get()?.clone();
         let path = self.input.clone();
         let stop = self.stop.clone();
         let pin = self
@@ -175,6 +209,26 @@ impl OcrBasis {
 }
 
 impl PilotEdit {
+    fn build_basis(
+        &self,
+        input: PathBuf,
+        expected: Option<u64>,
+        file_revision: Option<String>,
+        admitted: Option<String>,
+        lease: Option<ReadLease>,
+    ) -> OcrBasis {
+        OcrBasis {
+            stop: Default::default(),
+            pinned: Default::default(),
+            opened: self.document.clone(),
+            admitted: admitted.map_or_else(Default::default, std::sync::OnceLock::from),
+            file_revision,
+            input,
+            expected,
+            lease,
+        }
+    }
+
     /// The bytes an OCR run reads now: what the views show.
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
         let slot = self.document.hold();
@@ -183,16 +237,13 @@ impl PilotEdit {
             && let Some(current) = document.state().current
             && let Some(lease) = document.lease_current()
         {
-            return Ok(OcrBasis {
-                stop: Default::default(),
-                pinned: Default::default(),
-                opened: self.document.clone(),
-                input: lease.path.clone(),
-                expected: Some(current.id),
-                admitted: None,
-                file_revision: None,
-                lease: Some(lease),
-            });
+            return Ok(self.build_basis(
+                lease.path.clone(),
+                Some(current.id),
+                None,
+                None,
+                Some(lease),
+            ));
         }
         let input = document
             .and_then(|document| document.state().destination)
@@ -203,16 +254,18 @@ impl PilotEdit {
         let revision = witness::approved_fact(&admitted)
             .and_then(engine::witness_revision)
             .ok_or_else(super::changed)?;
-        Ok(OcrBasis {
-            stop: Default::default(),
-            pinned: Default::default(),
-            opened: self.document.clone(),
-            admitted: Some(admitted),
-            file_revision: Some(revision),
-            input,
-            expected: None,
-            lease: None,
-        })
+        Ok(self.build_basis(input, None, Some(revision), Some(admitted), None))
+    }
+
+    /// What an OCR run will read, taken from memory without touching the drive.
+    /// `OcrBasis::pin` admits the on-disk file on the worker and compares `expected_file_revision`.
+    pub fn ocr_basis_for(&self, expected_file_revision: Option<String>) -> Option<OcrBasis> {
+        let shown = self.document.shown();
+        if let Some((id, lease)) = shown.current {
+            return Some(self.build_basis(lease.path.clone(), Some(id), None, None, Some(lease)));
+        }
+        let input = shown.destination.unwrap_or_else(|| self.source.clone());
+        Some(self.build_basis(input, None, Some(expected_file_revision?), None, None))
     }
 
     /// Whether the document is still the one the run read, for a result that commits nothing.
@@ -461,11 +514,12 @@ impl PilotEdit {
         page: &crate::ocr::review::Page,
         correction: &serde_json::Value,
     ) -> Result<(engine::Scratch, PathBuf), Error> {
+        let input = basis.pin(|| true)?;
         let job = serde_json::json!({"kind": "pdf-operation", "options": {
             "operation": "saveMutations", "payload": {"ocrCorrection": correction}
         }});
         let scratch = engine::Scratch::create()?;
-        let result = engine::run(&[basis.pin(|| true)?], &scratch, job)?;
+        let result = engine::run(&[input], &scratch, job)?;
         let output = result
             .output
             .ok_or_else(|| Error::new("correction", "No corrected PDF was produced"))?;

@@ -167,6 +167,12 @@ impl SharedDocument {
         Some(request)
     }
 
+    fn ocr_basis(&self) -> Option<OcrBasis> {
+        self.edits
+            .as_ref()?
+            .ocr_basis_for(self.expected_file_revision())
+    }
+
     /// Starts OCR of `pages` with the document's chosen settings. Returns the run, or the error
     /// key on refusal.
     pub fn start_ocr(
@@ -183,11 +189,7 @@ impl SharedDocument {
         if self.changing_bytes() || self.ocr_save.is_some() {
             return Err("errors.ocr.disabled");
         }
-        let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
-        let basis = edits.ocr_basis().map_err(|error| {
-            crate::app_log::error(&format!("cannot start OCR (document basis): {error}"));
-            "errors.ocr.noDocument"
-        })?;
+        let basis = self.ocr_basis().ok_or("errors.ocr.noDocument")?;
         let supervisor = jobs::app().map_err(|error| {
             crate::app_log::error(&format!("cannot start OCR (job supervisor): {error}"));
             "errors.ocr.start"
@@ -274,19 +276,23 @@ impl SharedDocument {
                     }
                     // Without a copy to commit, the verdict still speaks of the admitted bytes only.
                     other => {
-                        let Ok(edits) = this.read_with(cx, |document, _| document.edits.clone())
-                        else {
-                            return;
-                        };
-                        // A page change made here leaves a verdict on the pages read as it is.
-                        let current = cx
-                            .background_executor()
-                            .spawn(async move {
-                                edits.is_some_and(|edits| {
-                                    edits.file_revision() != read || edits.ocr_holds(&basis)
+                        let current = if !basis.was_admitted() {
+                            true
+                        } else {
+                            let Ok(edits) =
+                                this.read_with(cx, |document, _| document.edits.clone())
+                            else {
+                                return;
+                            };
+                            // A page change made here leaves a verdict on the pages read as it is.
+                            cx.background_executor()
+                                .spawn(async move {
+                                    edits.is_some_and(|edits| {
+                                        edits.file_revision() != read || edits.ocr_holds(&basis)
+                                    })
                                 })
-                            })
-                            .await;
+                                .await
+                        };
                         let _ = this.update(cx, |document, cx| {
                             if handle.cancelled() {
                                 document.finish_ocr(&run, Outcome::Cancelled, cx);
@@ -456,7 +462,7 @@ impl SharedDocument {
             return None;
         }
         let moved = self.kept_since(started).ok()?;
-        let next = edits.ocr_basis().ok()?;
+        let next = self.ocr_basis()?;
         (next.revision() == edits.file_revision()).then_some((next, moved))
     }
 
@@ -501,7 +507,7 @@ impl SharedDocument {
         }
         let mut edits = self.edits.clone()?;
         edits.review = self.review.snapshot();
-        let basis = edits.ocr_basis().ok()?;
+        let basis = self.ocr_basis()?;
         self.correction_seq += 1;
         let attempt = self.correction_seq;
         self.correcting = true;
@@ -670,6 +676,7 @@ impl SharedDocument {
         let outcome = match finish {
             Finish::Cancelled => Outcome::Cancelled,
             Finish::NothingToDo(outline) => Outcome::NothingToDo { outline },
+            Finish::Failed { code, .. } if code == "file-changed" => Outcome::FileChanged,
             Finish::Failed { code, outline } => Outcome::Failed { code, outline },
             Finish::Written(..) => unreachable!("a written result is adopted"),
         };
@@ -1226,6 +1233,248 @@ mod tests {
             ),
             "covering the remaining page closes the offer"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn disk_document(
+        name: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        gpui::Entity<SharedDocument>,
+    ) {
+        let root = crate::store::testing::scratch(name);
+        let pdf = root.join("book.pdf");
+        std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let store = crate::store::Store::open(&root.join("store")).unwrap();
+        let edits = PilotEdit::new(pdf.clone(), Some(store));
+        edits.remember_content(u64::MAX);
+        let document = cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            let options = crate::viewport::Options {
+                pilot: false,
+                file: None,
+                tile: 512,
+                log: None,
+                cycles: None,
+                script: Vec::new(),
+                pause: std::time::Duration::ZERO,
+                edits: None,
+                memory: None,
+            };
+            session::install(
+                Some(root.join("profile")),
+                None,
+                Recent::load(None, false).unwrap(),
+                options,
+                (800., 600.),
+                cx,
+            );
+            cx.new(|cx| {
+                let mut document = SharedDocument::new(pdf.clone(), revision, Some(edits), cx);
+                document.attach_tab("tab-1");
+                document
+            })
+        });
+        (root, pdf, document)
+    }
+
+    fn wait_until_ocr_idle(document: &gpui::Entity<SharedDocument>, cx: &mut gpui::TestAppContext) {
+        for _ in 0..600 {
+            cx.run_until_parked();
+            if !cx.read(|cx| document.read(cx).ocr.active()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("OCR run did not settle in time");
+    }
+
+    #[gpui::test]
+    fn start_ocr_defers_admission_and_refuses_changed_file_without_writing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (root, pdf, document) = disk_document("ocr-deferred-changed", cx);
+
+        // Moving only mtime (same bytes) still pins and admits the deferred basis.
+        let modified = std::fs::metadata(&pdf).unwrap().modified().unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&pdf)
+            .unwrap()
+            .set_modified(modified + Duration::from_secs(10))
+            .unwrap();
+        cx.read(|cx| {
+            let doc = document.read(cx);
+            let basis = doc.ocr_basis().unwrap();
+            assert!(!basis.was_admitted());
+            assert!(basis.pin(|| true).is_ok());
+            assert!(basis.was_admitted());
+            assert!(doc.edits.as_ref().unwrap().ocr_holds(&basis));
+        });
+
+        // Replacing the bytes refuses with FileChanged and writes nothing.
+        std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
+
+        let run = document.update(cx, |doc, cx| {
+            let run = doc.start_ocr(Pages::All { count: 1 }, cx).unwrap();
+            assert!(doc.ocr.active());
+            assert_eq!(doc.ocr.status, Status::Running(run::Phase::Preparing));
+            assert_eq!(
+                doc.start_ocr(Pages::All { count: 1 }, cx).err(),
+                Some("errors.ocr.alreadyRunning")
+            );
+            run
+        });
+
+        wait_until_ocr_idle(&document, cx);
+        assert!(matches!(run.outcome(), Some(Outcome::FileChanged)));
+        cx.read(|cx| {
+            let edits = document.read(cx).edits.as_ref().unwrap();
+            assert!(!edits.dirty());
+            assert_eq!(edits.file_revision(), 1);
+        });
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn start_ocr_reports_no_document_when_source_was_removed(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (root, pdf, document) = disk_document("ocr-deferred-missing", cx);
+        std::fs::remove_file(&pdf).unwrap();
+
+        let run = document.update(cx, |doc, cx| {
+            doc.start_ocr(Pages::All { count: 1 }, cx).unwrap()
+        });
+
+        wait_until_ocr_idle(&document, cx);
+        assert!(matches!(
+            run.outcome(),
+            Some(Outcome::Failed { code, .. }) if code == "no-document"
+        ));
+        let strings = crate::shell::catalog::Strings::default();
+        assert_eq!(
+            ocr_session::outcome(run.outcome().unwrap(), &strings, false).0,
+            strings.text("errors.ocr.noDocument")
+        );
+        assert!(!cx.read(|cx| document.read(cx).edits.as_ref().unwrap().dirty()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn start_ocr_stop_and_tab_close_cancel_while_worker_waits(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (root, _pdf, document) = disk_document("ocr-deferred-stop", cx);
+
+        let run = document.update(cx, |doc, cx| {
+            run::HOLD_UNTIL_CANCELLED.set(true);
+            let run = doc.start_ocr(Pages::All { count: 1 }, cx).unwrap();
+            assert!(doc.ocr.active() && doc.ocr.stoppable());
+            assert_eq!(
+                doc.start_ocr(Pages::All { count: 1 }, cx).err(),
+                Some("errors.ocr.alreadyRunning")
+            );
+            doc.stop_ocr(cx);
+            assert!(!doc.ocr.stoppable());
+            assert!(run.handle.cancelled());
+            run
+        });
+        wait_until_ocr_idle(&document, cx);
+        assert!(matches!(run.outcome(), Some(Outcome::Cancelled)));
+
+        let run2 = document.update(cx, |doc, cx| {
+            run::HOLD_UNTIL_CANCELLED.set(true);
+            let run = doc.start_ocr(Pages::All { count: 1 }, cx).unwrap();
+            doc.detach_tab("tab-1", false, cx);
+            assert!(run.handle.cancelled());
+            run
+        });
+        wait_until_ocr_idle(&document, cx);
+        assert!(matches!(run2.outcome(), Some(Outcome::Cancelled)));
+        assert!(!cx.read(|cx| document.read(cx).edits.as_ref().unwrap().dirty()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn apply_correction_defers_admission_and_refuses_changed_file_while_lane_waits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ocr::{catalog, layout, review};
+
+        cx.executor().allow_parking();
+        let (root, pdf, document) = disk_document("ocr-apply-deferred-changed", cx);
+        let page = match catalog::from_evb_ocr_lines(
+            1,
+            &[layout::Line {
+                block: 0,
+                text: "Hello scan".into(),
+                left: 10.0,
+                right: 110.0,
+                baseline: 200.0,
+                size: 12.0,
+                role: None,
+                heading_level: None,
+                paragraph_break: None,
+                table_cell: None,
+            }],
+        ) {
+            catalog::Read::Page(page) => page,
+            _ => panic!("expected review page"),
+        };
+        document.update(cx, |doc, _| {
+            let mut draft = review::Draft::new(&page);
+            draft.edit(0, "Corrected scan".into(), review::Choice::Auto);
+            doc.review.put(&page, draft);
+        });
+
+        let folder = pdf.parent().unwrap().to_path_buf();
+        let mut guard = files::testing::Guard::new(4, Duration::from_secs(3600));
+        for n in 1..=3 {
+            guard.hold(folder.join(format!("{n}.pdf")));
+        }
+
+        let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let slot = result.clone();
+        document.update(cx, |doc, cx| {
+            let task = doc
+                .apply_correction(page.clone(), json!({}), cx)
+                .expect("correction starts off window thread");
+            assert!(doc.correcting);
+            assert!(
+                doc.apply_correction(page.clone(), json!({}), cx).is_none(),
+                "a second Apply is refused while one is waiting"
+            );
+            cx.spawn(async move |_, _| {
+                *slot.lock().unwrap() = Some(task.await);
+            })
+            .detach();
+        });
+        assert_eq!(guard.waiting_count(), 1);
+
+        // Replace the file while the correction waits on the held folder lane.
+        std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        guard.release();
+
+        for _ in 0..600 {
+            cx.run_until_parked();
+            if result.lock().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            result.lock().unwrap().as_ref(),
+            Some(&Err("file-changed".to_owned()))
+        );
+        cx.read(|cx| {
+            let doc = document.read(cx);
+            assert!(!doc.correcting);
+            assert!(doc.review.pending().is_some());
+            assert!(!doc.edits.as_ref().unwrap().dirty());
+        });
         let _ = std::fs::remove_dir_all(root);
     }
 }

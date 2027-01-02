@@ -671,6 +671,8 @@ pub fn outcome(outcome: &Outcome, strings: &Strings, unsaved: bool) -> (String, 
                 "errors.ocr.checkSource"
             } else if code.starts_with("check:") {
                 "errors.ocr.checkCopy"
+            } else if code == "no-document" {
+                "errors.ocr.noDocument"
             } else if code == "start" {
                 "errors.ocr.start"
             } else {
