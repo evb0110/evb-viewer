@@ -152,7 +152,7 @@ describe('PDF navigation request resolver', () => {
         });
         expect(
             resolvePdfNavigationAnchor(
-                request({ source: 'link' }),
+                request({ source: 'annotation' }),
                 {
                     page: 2,
                     rect: { left: 72 / 612, top: 0.25, width: 0, height: 0 },
