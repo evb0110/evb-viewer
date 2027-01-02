@@ -697,9 +697,9 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
 fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) -> bool {
     update::set_empty_start(false, cx);
     update::interrupt_install(cx);
-    if update::sealed(cx) {
+    if !update::accepting(cx) {
         crate::app_log::info(&format!(
-            "combine activation refused: update handoff already committed ({} file(s))",
+            "combine activation refused: app is leaving ({} file(s))",
             paths.len()
         ));
         return false;
@@ -740,9 +740,9 @@ fn submit_with(
     // Do not acknowledge a forwarded open only to quit before presenting it.
     update::set_empty_start(false, cx);
     update::interrupt_install(cx);
-    if update::sealed(cx) {
+    if !update::accepting(cx) {
         crate::app_log::info(&format!(
-            "activation refused: update handoff already committed ({} file(s))",
+            "activation refused: app is leaving ({} file(s))",
             paths.len()
         ));
         return None;
@@ -1205,9 +1205,8 @@ pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
     }
     let paths = match event {
         Activation::Forwarded(request, reply) => {
-            // Another process can keep the request through restart. An OS URL has no sender
-            // to take it back, so it still interrupts a cancellable install in submit_with.
-            let accepted = update::accepting(cx) && handle_activation(*request, cx);
+            // The same Open or Combine that interrupts a pending restart decides the reply.
+            let accepted = handle_activation(*request, cx);
             let _ = reply.send(accepted);
             return accepted;
         }
