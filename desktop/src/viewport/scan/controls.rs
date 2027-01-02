@@ -1280,7 +1280,7 @@ fn placement_picker(
     let pop_toggle = pop.clone();
     let trigger = div()
         .id(SharedString::from(format!("{id_prefix}-trigger")))
-        .role(Role::Button)
+        .keyboard_control_when(Role::Button, !disabled, *theme)
         .aria_label(SharedString::from(format!("{label}: {trigger_text}")))
         .aria_expanded(is_open)
         .flex()
@@ -1299,8 +1299,7 @@ fn placement_picker(
         })
         .when(disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
         .when(!disabled, |el| {
-            el.keyboard_control(*theme)
-                .control_states(theme.raised, if is_open { Held::Open } else { Held::Off })
+            el.control_states(theme.raised, if is_open { Held::Open } else { Held::Off })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| {
                     pop_toggle.update(cx, |p, cx| p.toggle(window, cx));
@@ -1338,7 +1337,6 @@ fn placement_picker(
     let choose_ink = on_choose.clone();
     let ink_btn = div()
         .id(SharedString::from(format!("{id_prefix}-ink")))
-        .role(Role::RadioButton)
         .aria_label(SharedString::from(
             strings.text(alignment_key(Alignment::Ink)).to_owned(),
         ))
@@ -1362,7 +1360,7 @@ fn placement_picker(
         } else {
             theme.text
         })
-        .keyboard_control(*theme)
+        .keyboard_control(Role::RadioButton, *theme)
         .control_states(theme.raised, ink_selected)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
@@ -2550,10 +2548,9 @@ impl Viewer {
         let output_details_trigger = div()
             .id("scan-output-details-btn")
             .debug_selector(|| "scan-output-details-btn".into())
-            .role(Role::Button)
             .aria_label(SharedString::from(format!("{notice} {details}")))
             .aria_expanded(info_pop.read(cx).is_open())
-            .keyboard_control(*theme)
+            .keyboard_control(Role::Button, *theme)
             .track_focus(&handles.output_info_focus)
             .app_tooltip(tip.clone(), "")
             .flex()
@@ -2881,11 +2878,10 @@ impl Viewer {
                         .child(
                             div()
                                 .id(("scan-matched-size-driver", idx))
-                                .role(Role::Button)
                                 .aria_label(SharedString::from(page_label.clone()))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.primary)
-                                .keyboard_control(*theme)
+                                .keyboard_control(Role::Button, *theme)
                                 .map(crate::ui::navigation_cursor)
                                 .hover(|st| st.underline())
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -3391,7 +3387,7 @@ impl Viewer {
                     div()
                         .id("scan-page-reset-overrides")
                         .debug_selector(|| "scan-page-reset-overrides".into())
-                        .role(Role::Button)
+                        .keyboard_control_when(Role::Button, wait.is_none(), *theme)
                         .aria_label(SharedString::from(reset_page_label.clone()))
                         .flex_none()
                         .rounded(s(tokens::RADIUS_XS))
@@ -3406,7 +3402,6 @@ impl Viewer {
                         })
                         .when(wait.is_none(), |el| {
                             el.map(crate::ui::navigation_cursor)
-                                .keyboard_control(*theme)
                                 .hover(|st| st.underline())
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
@@ -3828,7 +3823,7 @@ impl Viewer {
                                 div()
                                     .id("scan-page-split-clear")
                                     .debug_selector(|| "scan-page-split-clear".into())
-                                    .role(Role::Button)
+                                    .keyboard_control_when(Role::Button, wait.is_none(), *theme)
                                     .aria_label(SharedString::from(find_auto_label.clone()))
                                     .rounded(s(tokens::RADIUS_XS))
                                     .text_size(s(tokens::TEXT_SIZE_SECONDARY))
@@ -3845,7 +3840,6 @@ impl Viewer {
                                     })
                                     .when(wait.is_none(), |el| {
                                         el.map(crate::ui::navigation_cursor)
-                                            .keyboard_control(*theme)
                                             .hover(|st| st.underline())
                                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                                 window.prevent_default()
@@ -3945,7 +3939,7 @@ impl Viewer {
         let apply_trigger = div()
             .id("scan-page-apply-scope-btn")
             .debug_selector(|| "scan-page-apply-scope-btn".into())
-            .role(Role::Button)
+            .keyboard_control_when(Role::Button, wait.is_none(), *theme)
             .aria_label(SharedString::from(apply_label.clone()))
             .aria_expanded(apply_menu_open)
             .relative()
@@ -3975,14 +3969,14 @@ impl Viewer {
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                     .app_tooltip(wait, ""),
                 #[expect(clippy::disallowed_methods, reason = "to move: state")]
-                None => el
-                    .keyboard_control(*theme)
-                    .hover(move |st| st.text_color(hover_fg))
-                    .on_click(move |_, window, cx| {
-                        viewer_apply_menu.update(cx, |viewer, cx| {
-                            viewer.scan_open_apply_scope_menu(window, cx);
-                        });
-                    }),
+                None => {
+                    el.hover(move |st| st.text_color(hover_fg))
+                        .on_click(move |_, window, cx| {
+                            viewer_apply_menu.update(cx, |viewer, cx| {
+                                viewer.scan_open_apply_scope_menu(window, cx);
+                            });
+                        })
+                }
             })
             .child(
                 div()

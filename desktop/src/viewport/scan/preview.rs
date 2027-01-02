@@ -1188,7 +1188,6 @@ impl Viewer {
                 div()
                     .id("scan-preview-zoomreset")
                     .debug_selector(|| "scan-zoomreset".into())
-                    .role(Role::Button)
                     .aria_label(SharedString::from(toggle_zoom_label.clone()))
                     .flex()
                     .flex_none()
@@ -1204,7 +1203,7 @@ impl Viewer {
                     .text_color(theme.text)
                     .whitespace_nowrap()
                     .app_tooltip(toggle_zoom_label, "")
-                    .keyboard_control(theme_copy)
+                    .keyboard_control(Role::Button, theme_copy)
                     .control_states(theme_copy.raised, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.prevent_default();
@@ -1244,7 +1243,6 @@ impl Viewer {
             div()
                 .id(id)
                 .debug_selector(move || id.into())
-                .role(Role::Button)
                 .aria_label(SharedString::from(label.clone()))
                 .flex_none()
                 .flex()
@@ -1255,7 +1253,7 @@ impl Viewer {
                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                 .text_color(theme.text)
                 .whitespace_nowrap()
-                .keyboard_control(theme_copy)
+                .keyboard_control(Role::Button, theme_copy)
                 .control_states(theme_copy.raised, selected)
                 .child(label)
         };
