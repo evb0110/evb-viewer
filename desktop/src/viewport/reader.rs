@@ -2161,7 +2161,7 @@ mod tests {
                 height: 792,
                 ..tile
             };
-            client.render(key, tile, Vec::new()).unwrap();
+            client.render(key, tile, vec![], vec![]).unwrap();
             replies.recv_timeout(Duration::from_secs(30)).unwrap()
         };
         let draw = |generation| match request(generation).reply.unwrap() {
@@ -2214,7 +2214,7 @@ mod tests {
             height: 792,
             ..tile
         };
-        client.render(key, tile, Vec::new()).unwrap();
+        client.render(key, tile, vec![], vec![]).unwrap();
         let message = replies.recv_timeout(Duration::from_secs(30)).unwrap();
         let Reply::Tile(tile) = message.reply.unwrap() else {
             panic!("expected the page")
@@ -2628,7 +2628,7 @@ mod tests {
                 page: 1,
                 ..tile
             };
-            client.render(key, tile, Vec::new()).unwrap();
+            client.render(key, tile, vec![], vec![]).unwrap();
             replies.recv_timeout(Duration::from_secs(30)).unwrap().reply
         };
         assert!(matches!(draw(1), Ok(Reply::Tile(_))));
@@ -2749,7 +2749,7 @@ mod tests {
         let mut key = key(1);
         key.page = 1;
         client
-            .render(key, TileRequest { page: 1, ..tile }, Vec::new())
+            .render(key, TileRequest { page: 1, ..tile }, vec![], vec![])
             .unwrap();
         let reply = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply;
         assert!(matches!(reply, Ok(Reply::Tile(Tile { reused: true, .. }))));
