@@ -670,6 +670,7 @@ describe('createPdfTextLayer', () => {
                 const page = await doc.getPage(1);
                 const rawContent = (await page.getTextContent({
                     ...PDF_SELECTABLE_TEXT_OPTIONS,
+                    textBox: 'view',
                     includeCharMetrics: true,
                 })) as IPdfTextContent;
                 const coalesced = coalescePdfTextLayerContent(rawContent);

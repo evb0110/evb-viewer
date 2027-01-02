@@ -74,7 +74,15 @@ describe('word boxes from Rust native text items', () => {
             const data = await extractBrowserSearchPageData(
                 {
                     view: page.view,
-                    getTextContent: (opts) => page.getTextContent(opts),
+                    getTextContent: (opts) =>
+                        page.getTextContent({
+                            ...(opts?.includeMarkedContent !== undefined
+                                ? { includeMarkedContent: opts.includeMarkedContent }
+                                : {}),
+                            ...(opts?.disableNormalization !== undefined
+                                ? { disableNormalization: opts.disableNormalization }
+                                : {}),
+                        }),
                     cleanup: () => page.cleanup(),
                 },
                 { includeWordBoxes: true },
