@@ -379,7 +379,7 @@ fn settled_chrome_controls_fit() {
                 active.set_scale_override_for_test(Some(scale));
             });
             let cases = widths.into_iter().map(|width| (width, true)).chain(
-                [480, 600, 660, 960, 1120, 1200, 1360, 1920]
+                [480, 600, 660, 960, 1120, 1200, 1360, 1440, 1513, 1600, 1920]
                     .into_iter()
                     .map(|width| (width, false)),
             );
@@ -414,6 +414,12 @@ fn settled_chrome_controls_fit() {
                 );
                 let case = format!("{locale} at {width}px / {scale}× / page {page}");
                 assert!(buttons.iter().any(|(id, _)| *id == "page-navigation"));
+                if english && scale == 1.0 && !stress && width >= 1440 {
+                    assert!(
+                        buttons.iter().any(|(id, _)| *id == "toolbar-pages"),
+                        "{case}: keep Pages before adding the pen to Annotate"
+                    );
+                }
                 check_bar(
                     "reader-toolbar",
                     cx.debug_bounds("reader-toolbar").unwrap(),
