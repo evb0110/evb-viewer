@@ -273,11 +273,7 @@ impl MoreToolsDialog {
 }
 
 fn tool_shown_in_toolbar(tool: &Tool, toolbar: &super::view::ToolbarState) -> bool {
-    match tool.item.value {
-        Choice::Command { action, .. } => toolbar.shows(action),
-        Choice::SplitView => !toolbar.has_document || toolbar.edges,
-        _ => false,
-    }
+    super::view::ToolbarItem::of(&tool.item.value).is_some_and(|item| toolbar.shows(item))
 }
 
 fn menu_entries_from_sets(sets: Vec<Vec<Tool>>) -> Vec<ui::MenuEntry<Choice>> {
@@ -542,21 +538,14 @@ impl Viewer {
             edit.extend(images);
         }
         let page = if focus.pdf {
-            set(vec![
-                plain(Action::AddWhiteboardPage, "annotations.addWhiteboardPage"),
-                plain(Action::InsertPagesBefore, "pageOps.insertBefore"),
-                plain(Action::InsertPagesAfter, "pageOps.insertAfter"),
-                plain(Action::InsertBlankPage, "pageOps.insertBlankPage"),
-                page_command(Action::RotatePagesClockwise),
-                page_command(Action::RotatePagesCounterclockwise),
-                check(reader(Command::Crop), "toolbar.crop"),
-                plain(Action::EqualizePageSizes, "menu.equalizePageSizes"),
-                plain(Action::SplitPages, "menu.splitPages"),
-                plain(Action::CombinePages, "menu.combineTwoPages"),
-                plain(Action::NumberPages, "pageNumbering.numberPages"),
-                page_command(Action::ExtractPages),
-                plain(Action::DeletePages, "menu.deleteSelectedPages"),
-            ])
+            set(super::PAGES_MENU
+                .iter()
+                .map(|&action| match action {
+                    Action::Reader(Command::Crop) => check(action, "toolbar.crop"),
+                    Action::DeletePages => plain(action, "menu.deleteSelectedPages"),
+                    _ => page_command(action),
+                })
+                .collect())
         } else {
             Vec::new()
         };
@@ -1945,7 +1934,13 @@ mod tests {
         // What the `…` menu leaves to the Pages button is all there.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.open_app_menu_section("sidebar.pages", "toolbar-pages", window, cx);
+                viewer.open_command_menu(
+                    super::super::PAGES_MENU,
+                    "toolbar-pages",
+                    "sidebar.pages",
+                    window,
+                    cx,
+                );
             });
         });
         cx.run_until_parked();
@@ -2740,6 +2735,197 @@ mod tests {
             panel.right() < stale_menu_bounds.left(),
             "command search ({panel:?}) must be centered, not anchored to stale reader menu bounds ({stale_menu_bounds:?})"
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn toolbar_and_more_tools_partition_every_tool_across_all_widths(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::view::{ToolbarItem, diagnostic_id};
+
+        fn collect_menu_items(entries: &[ui::MenuEntry<Choice>], out: &mut Vec<ToolbarItem>) {
+            for entry in entries {
+                match entry {
+                    ui::MenuEntry::Item(item) => {
+                        if let Some(id) = ToolbarItem::of(&item.value)
+                            && !out.contains(&id)
+                        {
+                            out.push(id);
+                        }
+                    }
+                    ui::MenuEntry::Submenu { entries, .. } => collect_menu_items(entries, out),
+                    _ => {}
+                }
+            }
+        }
+
+        fn catalog_items(catalog: &MoreToolsCatalog) -> Vec<ToolbarItem> {
+            let mut out = Vec::new();
+            for group in [
+                &catalog.workspace,
+                &catalog.save,
+                &catalog.pdf_export,
+                &catalog.sidebar,
+                &catalog.scan,
+                &catalog.file,
+                &catalog.edit,
+                &catalog.page,
+                &catalog.annotate,
+            ]
+            .into_iter()
+            .chain(catalog.view.iter())
+            {
+                for tool in group {
+                    if let Some(item) = ToolbarItem::of(&tool.item.value)
+                        && !out.contains(&item)
+                    {
+                        out.push(item);
+                    }
+                }
+            }
+            out
+        }
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-partition", cx);
+        view.update(cx, |viewer, _| viewer.tab.context.can_split = true);
+
+        let mut cases: Vec<(f32, Option<f32>)> = vec![(650., Some(1.25)), (720., Some(1.25))];
+        cases.extend((650..=1700).step_by(40).map(|w| (w as f32, None)));
+
+        let mut saw_empty_bar = false;
+        let mut saw_full_bar = false;
+        for (width, scale_override) in cases {
+            cx.update(|_, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(scale_override);
+            });
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            let (all, more_tools, bar_items, has_pages) = cx.update(|window, cx| {
+                view.update(cx, |viewer, _| viewer.buttons.clear());
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                let btns: Vec<&'static str> = viewer.buttons.iter().map(|(id, _)| *id).collect();
+                let focus = viewer.focus_state(window, cx);
+                let all = catalog_items(&viewer.more_tools_catalog(false, window, cx));
+                let (entries, _) = viewer.more_tools_wide_menu(window, cx);
+                let mut more_tools = Vec::new();
+                collect_menu_items(&entries, &mut more_tools);
+
+                // Direct toolbar buttons painted in this frame (excluding the zoom % popover display).
+                let mut bar_items = Vec::new();
+                for &item in &all {
+                    let drawn = match item {
+                        ToolbarItem::SplitView => btns.contains(&"split-view"),
+                        ToolbarItem::Action(Action::Reader(Command::ActualSize)) => false,
+                        ToolbarItem::Action(action) => btns.contains(&diagnostic_id(action)),
+                    };
+                    if drawn && !bar_items.contains(&item) {
+                        bar_items.push(item);
+                    }
+                }
+                // Actions offered by every currently painted toolbar dropdown menu.
+                for (id, actions) in [
+                    ("save", super::super::SAVE_MENU),
+                    ("toolbar-pages", super::super::PAGES_MENU),
+                    ("toolbar-annotate", super::super::ANNOTATE_MENU),
+                    ("toolbar-scan-ocr", super::super::SCAN_OCR_MENU),
+                ] {
+                    if btns.contains(&id) {
+                        let entries = viewer.command_entries(actions, focus, cx);
+                        collect_menu_items(&entries, &mut bar_items);
+                    }
+                }
+                (all, more_tools, bar_items, btns.contains(&"toolbar-pages"))
+            });
+
+            if bar_items.is_empty() {
+                saw_empty_bar = true;
+            }
+            if has_pages {
+                saw_full_bar = true;
+            }
+
+            let overlap: Vec<_> = bar_items
+                .iter()
+                .copied()
+                .filter(|item| more_tools.contains(item))
+                .collect();
+            assert!(
+                overlap.is_empty(),
+                "width={width} scale={scale_override:?}: toolbar and More tools overlap on {overlap:?}"
+            );
+            let missing: Vec<_> = all
+                .iter()
+                .copied()
+                .filter(|item| !bar_items.contains(item) && !more_tools.contains(item))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "width={width} scale={scale_override:?}: neither toolbar nor More tools offers {missing:?}"
+            );
+            let extra: Vec<_> = bar_items
+                .iter()
+                .chain(more_tools.iter())
+                .copied()
+                .filter(|item| !all.contains(item))
+                .collect();
+            assert!(
+                extra.is_empty(),
+                "width={width} scale={scale_override:?}: unexpected items outside catalog {extra:?}"
+            );
+        }
+        assert!(
+            saw_empty_bar,
+            "sweep must cover a width with all groups folded"
+        );
+        assert!(
+            saw_full_bar,
+            "sweep must cover a width with Pages on the toolbar"
+        );
+
+        // Start page: painted right-edge controls and More tools partition workspace items too.
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        let (all, more_tools, bar_items) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.buttons.clear();
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            let btns: Vec<&'static str> = viewer.buttons.iter().map(|(id, _)| *id).collect();
+            let all = catalog_items(&viewer.more_tools_catalog(false, window, cx));
+            let (entries, _) = viewer.more_tools_wide_menu(window, cx);
+            let mut more_tools = Vec::new();
+            collect_menu_items(&entries, &mut more_tools);
+            let bar_items: Vec<_> = all
+                .iter()
+                .copied()
+                .filter(|&item| match item {
+                    ToolbarItem::SplitView => btns.contains(&"split-view"),
+                    ToolbarItem::Action(action) => btns.contains(&diagnostic_id(action)),
+                })
+                .collect();
+            (all, more_tools, bar_items)
+        });
+        for item in &all {
+            assert_ne!(
+                bar_items.contains(item),
+                more_tools.contains(item),
+                "Start page must offer {item:?} on toolbar or in More tools exactly once"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(dir);
     }
