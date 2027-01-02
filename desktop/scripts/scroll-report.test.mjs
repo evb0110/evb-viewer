@@ -22,6 +22,7 @@ test('interaction events summarize motions by cause and rest memory', () => {
             period_ms: 16.7,
             zoom_pct: 400,
             continuous: true,
+            idle_paints: 0,
         }),
         JSON.stringify({
             event: 'motion',
@@ -40,6 +41,7 @@ test('interaction events summarize motions by cause and rest memory', () => {
             period_ms: 16.7,
             zoom_pct: 450,
             continuous: true,
+            idle_paints: 3,
         }),
         JSON.stringify({
             event: 'rest-memory',
@@ -61,6 +63,7 @@ test('interaction events summarize motions by cause and rest memory', () => {
     assert.equal(summary.overall.dropped, 1);
     assert.equal(summary.overall.worstFrameMs, 33.4);
     assert.equal(summary.overall.worstWorkMs, 4.1);
+    assert.equal(summary.overall.idlePaints, 3);
     assert.deepEqual(summary.overall.clocks, ['presented']);
     assert.equal(summary.causes.wheel.motions, 1);
     assert.equal(summary.causes.zoom.dropped, 1);
@@ -70,7 +73,7 @@ test('interaction events summarize motions by cause and rest memory', () => {
     assert.equal(summary.frameIssues['paint-error'], 1);
     const out = text(summary);
     assert.match(out, /sharp 70\.0% \(min 50\.0%\), longest unsharp 100 ms/u);
-    assert.match(out, /worst 33\.4 ms \(work 4\.1 ms\), clock presented/u);
+    assert.match(out, /worst 33\.4 ms \(work 4\.1 ms\), clock presented, idle paints 3/u);
     assert.match(out, /rest memory \(1, footprint, tiers medium\): app p50 200\.0/u);
     assert.match(out, /frame paint-error: 1/u);
 });

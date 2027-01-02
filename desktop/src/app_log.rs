@@ -4,9 +4,9 @@
 //! profile. Diagnostic and test runs that claim no profile write no file.
 
 mod interactions;
-#[cfg(test)]
-pub(crate) use interactions::capture_interactions;
 pub(crate) use interactions::{Event, View, interaction, interactions_enabled, job, rest_memory};
+#[cfg(test)]
+pub(crate) use interactions::{capture_interactions, captured_count};
 
 use crate::{store::fsio, version::Identity};
 use regex::Regex;

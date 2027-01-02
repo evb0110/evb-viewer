@@ -14,7 +14,7 @@ pub struct Tick {
     pub target: f64,
 }
 
-const SHOWN_CAP: usize = 512;
+pub const SHOWN_CAP: usize = 512;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static SHOWN: Mutex<VecDeque<(u64, Option<f64>)>> = Mutex::new(VecDeque::new());

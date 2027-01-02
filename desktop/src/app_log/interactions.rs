@@ -86,6 +86,7 @@ pub(crate) enum Event {
         period_ms: f32,
         zoom_pct: u32,
         continuous: bool,
+        idle_paints: u32,
     },
     RestMemory {
         app_kib: u64,
@@ -218,6 +219,11 @@ pub(super) fn init(logs: &Path) {
 #[cfg(test)]
 std::thread_local! {
     static CAPTURE: std::cell::RefCell<Option<Vec<Event>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn captured_count() -> usize {
+    CAPTURE.with(|c| c.borrow().as_ref().map_or(0, Vec::len))
 }
 
 #[cfg(test)]

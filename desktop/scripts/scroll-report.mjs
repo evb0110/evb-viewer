@@ -51,6 +51,7 @@ function summarizeGroup(rows) {
     let dropped = 0;
     let worstFrameMs = 0;
     let worstWorkMs = 0;
+    let idlePaints = 0;
     const clocks = new Set();
     for (const m of rows) {
         const weight = Math.max(1, m.duration_ms ?? 0);
@@ -61,6 +62,7 @@ function summarizeGroup(rows) {
         frames += m.frames ?? 0;
         late += m.late ?? 0;
         dropped += m.dropped ?? 0;
+        idlePaints += m.idle_paints ?? 0;
         if ((m.worst_frame_ms ?? 0) >= worstFrameMs) {
             worstFrameMs = m.worst_frame_ms ?? 0;
             worstWorkMs = m.worst_work_ms ?? 0;
@@ -79,6 +81,7 @@ function summarizeGroup(rows) {
         dropped,
         worstFrameMs,
         worstWorkMs,
+        idlePaints,
         clocks: [...clocks].toSorted(),
     };
 }
@@ -112,7 +115,7 @@ export function text(result) {
     const fmt = (name, g) =>
         `${name}: ${g.motions} motions, ${g.frames} frames, sharp ${g.sharpPct.toFixed(1)}% (min ${g.worstSharpPct.toFixed(1)}%), longest unsharp ${g.longestUnsharpMs} ms, late ${g.late}, dropped ${g.dropped}, worst ${g.worstFrameMs.toFixed(1)} ms (work ${g.worstWorkMs.toFixed(1)} ms), clock ${g.clocks.join('+') || 'none'}`;
     const lines = [
-        overall.motions > 0 ? fmt('all', overall) : 'no motions in the log',
+        overall.motions > 0 ? `${fmt('all', overall)}, idle paints ${overall.idlePaints}` : 'no motions in the log',
         ...Object.entries(causes).map(([cause, g]) => `  ${fmt(cause, g)}`),
         memory.n > 0
             ? `rest memory (${memory.n}, ${memory.metrics.join('+') || 'unknown'}, tiers ${memory.tiers.join(',') || 'none'}): app p50 ${memory.appMib.p50.toFixed(1)} max ${memory.appMib.max.toFixed(1)} MiB; readers (up to ${memory.maxReaders}) p50 ${memory.readersMib.p50.toFixed(1)} max ${memory.readersMib.max.toFixed(1)} MiB`
