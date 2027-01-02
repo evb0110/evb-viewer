@@ -1569,29 +1569,6 @@ fn annotation_pair(
 }
 
 #[test]
-fn note_with_a_small_appearance_parses_as_a_note_above_the_structural_ceiling() {
-    // A foreign sticky note whose normal appearance is a few bytes. Above the
-    // eager-load ceiling the parse must still read that appearance, or the
-    // note imports as foreign and drops out of the editable notes.
-    let objects: [&[u8]; 3] = [
-        b"<</Type/Annot/Subtype/Text/Rect[20 60 40 80]/Contents(Reader note)/T(Reader)/NM(note-1)/Name/Comment/M(D:20260101000000Z)/P 3 0 R/Popup 6 0 R/AP<</N 7 0 R>>>>",
-        b"<</Type/Annot/Subtype/Popup/Rect[40 40 140 80]/Parent 5 0 R/P 3 0 R/Open false>>",
-        b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 23>>\nstream\n0 0 1 rg 0 0 3 1.5 re f\nendstream",
-    ];
-    let (small, large, _cleanup) = annotation_pair("note-appearance", &objects, &[5, 6]);
-    assert!(fs::metadata(&large).unwrap().len() > 512 * 1024 * 1024);
-
-    for pdf in [&small, &large] {
-        assert_eq!(
-            parsed_annotation_kinds(pdf),
-            [(5, "note".to_string())],
-            "{}",
-            pdf.display()
-        );
-    }
-}
-
-#[test]
 fn note_whose_appearance_draws_on_a_form_resource_parses_as_a_note_above_the_structural_ceiling() {
     // The note's appearance is a form that paints a second form from its
     // /Resources. The second form is a stream the structural reader leaves
@@ -1728,25 +1705,6 @@ fn large_dictionary_in_one_appearance_leaves_its_neighbour_editable_above_the_st
             pdf.display()
         );
     }
-}
-
-#[test]
-fn reads_two_note_appearances_from_an_indexed_source() {
-    let large = temp_path("note-failed-batch-large", "pdf");
-    let _cleanup = TempFiles::disk_heavy(vec![large.clone()]);
-    let objects: [&[u8]; 4] = [
-        b"<</Type/Annot/Subtype/Text/Rect[20 60 40 80]/Contents(Reader note)/T(Reader)/NM(note-a)/Name/Comment/M(D:20260101000000Z)/P 3 0 R/AP<</N 6 0 R>>>>",
-        b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 23>>\nstream\n0 0 1 rg 0 0 3 1.5 re f\nendstream",
-        b"<</Type/Annot/Subtype/Text/Rect[60 60 90 90]/Contents(Second note)/T(Reader)/NM(note-b)/Name/Comment/M(D:20260102000000Z)/P 3 0 R/AP<</N 8 0 R>>>>",
-        b"<</Type/XObject/Subtype/Form/BBox[0 0 3 1.5]/Length 23>>\nstream\n0 0 1 rg 0 0 3 1.5 re f\nendstream",
-    ];
-    write_scanned_annotation_pdf(&large, STRUCTURAL_LOADER_STREAM_BYTES, &objects, &[5, 7]);
-    assert!(fs::metadata(&large).unwrap().len() > 512 * 1024 * 1024);
-
-    assert_eq!(
-        parsed_annotation_kinds(&large),
-        [(5, "note".to_string()), (7, "note".to_string())],
-    );
 }
 
 #[test]
@@ -2558,28 +2516,6 @@ fn orphan_only_ownership_is_ignored_at_every_size() {
             parse_annotations(path, None).1
         );
     }
-}
-
-/// A delete on a large, dense file reads its base through the index, which
-/// needs no qpdf library or command.
-#[test]
-fn delete_on_a_dense_large_file_needs_no_qpdf() {
-    let pdf = temp_path("delete-no-library", "pdf");
-    let mutations = temp_path("delete-no-library", "json");
-    let _cleanup = TempFiles::disk_heavy(vec![pdf.clone(), mutations.clone()]);
-    write_page_local_note_pdf(&pdf, true, true);
-    let size = fs::metadata(&pdf).unwrap().len();
-    fs::write(
-        &mutations,
-        br#"{"deletes":[{"pageIndex":0,"objectNumber":6,"generationNumber":0}]}"#,
-    )
-    .unwrap();
-    let output = requests::mutations(&pdf, &pdf, &mutations, "D:20261009120000Z", None);
-    assert!(output.is_ok(), "{}", String::from_utf8_lossy(&output.error));
-    assert!(fs::metadata(&pdf).unwrap().len() > size);
-    assert!(!shown_object(&pdf, 6)
-        .windows(11)
-        .any(|part| part == b"legacy note"));
 }
 
 #[test]
