@@ -1991,16 +1991,16 @@ mod print_tests {
         );
         assert_eq!(png_size(&png_pages(&rot_pdf, &[1], false)[0]), (64, 2339));
 
-        // 4. Anisotropic 200x100 DPI fax scan still resamples to square pixels (128x128).
-        let fax_bitmap = vec![0xffu8; 16 * 64];
+        // 4. Anisotropic 200x100 DPI fax scan still resamples to square pixels (200x200).
+        let fax_bitmap = vec![0xffu8; (200usize.div_ceil(8)) * 100];
         let fax_pdf = build_raw_pdf_with_extras(
             "",
             &[(
-                "/MediaBox [0 0 46.08 46.08] /Resources << /XObject << /Im 5 0 R >> >>",
-                "q 46.08 0 0 46.08 0 0 cm /Im Do Q",
+                "/MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >>",
+                "q 72 0 0 72 0 0 cm /Im Do Q",
             )],
-            &[bilevel_xobject(128, 64, &fax_bitmap)],
+            &[bilevel_xobject(200, 100, &fax_bitmap)],
         );
-        assert_eq!(png_size(&png_pages(&fax_pdf, &[1], false)[0]), (128, 128));
+        assert_eq!(png_size(&png_pages(&fax_pdf, &[1], false)[0]), (200, 200));
     }
 }
