@@ -431,19 +431,19 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 return false;
             }
         })();
-        writerParseTask = {
+        const task: NonNullable<typeof writerParseTask> = {
             matches: (candidate, path, version) =>
                 candidate === document && path === parsePath && version === fence.documentVersion && isCurrent(),
             abortController,
             promise,
         };
+        writerParseTask = task;
         void promise.finally(() => {
-            if (targetStore === application.value.store) {
-                const publishFailure = fullReadFailed && isSameDocumentContext();
+            if (isSameDocumentContext() && (writerParseTask === task || (fullReadFailed && writerParseTask === null))) {
                 read.value = {
                     store: targetStore,
                     document,
-                    ...(publishFailure ? { failed: true } : {}),
+                    ...(fullReadFailed ? { failed: true } : {}),
                 };
             }
         });
