@@ -353,7 +353,9 @@ impl SettingsPage {
             && assistant.detail.is_some();
         let keeps = in_view(search) || models_stay && in_view(assistant.model_filter.read(cx));
         keeps.then(|| {
-            let reach = port.size.height - self.scroll.offset().y - padding;
+            // A wheel step runs past the end until the next frame stops it there.
+            let scrolled = (-self.scroll.offset().y).min(self.scroll.max_offset().y);
+            let reach = port.size.height + scrolled - padding;
             div().absolute().top_0().left_0().w(px(1.)).h(reach)
         })
     }
