@@ -117,6 +117,12 @@ fn wheel_zoom_grace(delta: gpui::ScrollDelta) -> Duration {
 }
 
 const LINE: f32 = 20.0;
+
+/// Chromium's step of one screen: it keeps the last lines in sight.
+fn screen_step(length: f64) -> f64 {
+    (length * 0.875).max(length - 40.0)
+}
+
 /// A zoom-to-area drag smaller than this in either direction is a click.
 const AREA_MIN: f64 = 4.0;
 const ARROW_STEP: f64 = 40.0;
@@ -3728,8 +3734,7 @@ impl Viewer {
             }
             return;
         }
-        // Chromium's step for the same key.
-        let screen = (height * 0.875).max(height - 40.0);
+        let screen = screen_step(height);
         self.scroll_by(0.0, if forward { screen } else { -screen });
         self.quiet.scrolled = false;
     }
@@ -3860,6 +3865,12 @@ impl Viewer {
                     (-dy, 0.0)
                 } else {
                     (-dx, -dy)
+                };
+                // The system measures the screen of such a notch by the whole window.
+                let (dx, dy) = match wheel::screen_notches(event.delta) {
+                    Some(screens) if dy == 0.0 => (-screens * screen_step(self.viewport.0), 0.0),
+                    Some(screens) => (0.0, -screens * screen_step(self.viewport.1)),
+                    None => (dx, dy),
                 };
                 let notches = wheel::notches(event.delta);
                 let shown = self.scroll;

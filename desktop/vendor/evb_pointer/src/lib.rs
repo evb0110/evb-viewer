@@ -35,6 +35,9 @@ thread_local! {
     pub static SCROLL_ENDED: Cell<bool> = const { Cell::new(false) };
     /// How long the scroll event being delivered waited for the program, where the system tells.
     pub static SCROLL_WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// The wheel notches in the scroll event being delivered, where each moves a whole screen and
+    /// so arrives in pixels, as a touchpad's packets do.
+    pub static SCREEN_NOTCHES: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 /// Outside a native callback there is no tablet data.
